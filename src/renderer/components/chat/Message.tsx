@@ -520,7 +520,11 @@ const _Message: FC<Props> = (props) => {
           // and each step's reported rate equals its own n/ms exactly (verified
           // against the engine), so tokens/decodeMs reproduces the chip number.
           const fmtSec = (ms?: number) =>
-            ms === undefined ? '' : ms < 60000 ? `${(ms / 1000).toFixed(1)}s` : `${Math.floor(ms / 60000)}m${String(Math.round((ms % 60000) / 1000)).padStart(2, '0')}s`
+            ms === undefined
+              ? ''
+              : ms < 60000
+                ? `${(ms / 1000).toFixed(1)}s`
+                : `${Math.floor(ms / 60000)}m${String(Math.round((ms % 60000) / 1000)).padStart(2, '0')}s`
           const measured =
             tokenDisplay.engineSpeed && tokenDisplay.engineDecodeMs && tokenDisplay.outputTokens
               ? t(
@@ -530,7 +534,10 @@ const _Message: FC<Props> = (props) => {
                     n: formatNumber(tokenDisplay.outputTokens),
                     d: fmtSec(tokenDisplay.engineDecodeMs),
                     steps: tokenDisplay.stepCount ?? 1,
-                    p: tokenDisplay.engineProcessedTokens !== undefined ? formatNumber(tokenDisplay.engineProcessedTokens) : '?',
+                    p:
+                      tokenDisplay.engineProcessedTokens !== undefined
+                        ? formatNumber(tokenDisplay.engineProcessedTokens)
+                        : '?',
                     pm: fmtSec(tokenDisplay.enginePromptMs) || '?',
                     think: THINK_LEVEL_LABEL[tokenDisplay.thinkingEffort ?? 'default'],
                   }
@@ -539,9 +546,7 @@ const _Message: FC<Props> = (props) => {
                 ? t(
                     'Average engine decode speed across every step of this reply: tokens generated divided by generation time only. Excludes prompt processing and tool time; not reply speed - see the model + tools split for that.'
                   )
-                : t(
-                    'Average output tokens per second over the whole reply, including prompt processing and tools'
-                  )
+                : t('Average output tokens per second over the whole reply, including prompt processing and tools')
           tips.push({
             label: `${Math.round(tokenDisplay.outputTokensPerSecond)} t/s`,
             tooltip: measured as string,
@@ -555,12 +560,16 @@ const _Message: FC<Props> = (props) => {
     }
     if (showFirstTokenLatency && msg.role === 'assistant' && !msg.generating) {
       const toolMs = (msg.contentParts || []).reduce(
-        (sum: number, part: any) => (part.type === 'tool-call' && typeof part.duration === 'number' ? sum + part.duration : sum),
+        (sum: number, part: any) =>
+          part.type === 'tool-call' && typeof part.duration === 'number' ? sum + part.duration : sum,
         0
       )
       const modelMs = msg.generationDuration ? Math.max(0, msg.generationDuration - toolMs) : 0
       // Nou format: total wall time first, split in parens: "56s (50 model / 6 tools)".
-      const fmt = (ms: number) => (ms < 60000 ? Math.max(1, Math.round(ms / 1000)) + 's' : `${Math.floor(ms / 60000)}:${String(Math.round((ms % 60000) / 1000)).padStart(2, '0')}`)
+      const fmt = (ms: number) =>
+        ms < 60000
+          ? Math.max(1, Math.round(ms / 1000)) + 's'
+          : `${Math.floor(ms / 60000)}:${String(Math.round((ms % 60000) / 1000)).padStart(2, '0')}`
       if (msg.generationDuration && toolMs > 0) {
         // Work Mode: command wall time was billed to the reply; separate it
         // from the model's own time (same split the web page shows).
@@ -946,7 +955,7 @@ const _Message: FC<Props> = (props) => {
             ? cn(
                 'px-4 py-1 rounded-lg',
                 msg.role === 'user'
-                  ? 'bg-[var(--mantine-color-chatbox-brand-filled)] text-white'
+                  ? 'bg-[var(--chatbox-bubble-user-fill,var(--mantine-color-chatbox-brand-filled))] text-[color:var(--chatbox-bubble-user-ink,white)]'
                   : msg.role === 'assistant'
                     ? isErrorOnlyMessage(msg)
                       ? '!p-0 !bg-transparent'
