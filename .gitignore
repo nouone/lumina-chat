@@ -216,5 +216,6 @@ tmp_*.*
 # Wao: machine-local build probes and logs
 /probe/
 /build*.log
+/.dev-profile/
 /tmp/
 src/renderer/buildInfo.ts

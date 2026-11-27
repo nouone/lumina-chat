@@ -365,27 +365,26 @@ it('updates a streamed message in place and follows only when already near the b
   expect(frame).toHaveBeenCalledOnce()
 })
 
-it('shows a Generating pill while waiting and reply dots while streaming, then clears both on completion, failure and disconnect', async () => {
+it('shows reply dots while waiting and streaming, then clears them on completion, failure and disconnect', async () => {
   const { sockets } = await setup()
   const update = (chat: Record<string, unknown>) => sockets[0].onmessage!({data:JSON.stringify({type:'chat.snapshot',status:200,chat:{id:'existing-chat',...chat}})})
   const activeDots = () => Array.from(document.querySelectorAll<HTMLElement>('.reply-dots')).filter(d => !d.hidden && !d.closest('[hidden]'))
-  const activePills = () => Array.from(document.querySelectorAll<HTMLElement>('.gen-pill')).filter(p => !p.closest('[hidden]'))
   update({generating:true,messages:[{id:'user',role:'user',text:'ping'}]})
-  expect(activePills()).toHaveLength(1)
+  expect(activeDots()).toHaveLength(1)
+  expect(activeDots()[0].children).toHaveLength(3)
   update({generating:true,messages:[{id:'reply',role:'assistant',text:'Partial',generating:true}]})
   expect(activeDots()).toHaveLength(1)
-  expect(activePills()).toHaveLength(0)
   expect(document.querySelector('.message-content')!.textContent).toBe('Partial')
   update({generating:false,messages:[{id:'reply',role:'assistant',text:'Done',generating:false}]})
   expect(activeDots()).toHaveLength(0)
   update({generating:true,error:'Provider failed',messages:[]})
-  expect(activePills()).toHaveLength(0)
+  expect(activeDots()).toHaveLength(0)
   update({generating:true,waitingForApproval:true,messages:[]})
-  expect(activePills()).toHaveLength(0)
+  expect(activeDots()).toHaveLength(0)
   update({generating:true,messages:[]})
-  expect(activePills()).toHaveLength(1)
+  expect(activeDots()).toHaveLength(1)
   sockets[0].onclose!()
-  expect(activePills()).toHaveLength(0)
+  expect(activeDots()).toHaveLength(0)
 })
 
 it('offers Steer on queued items only when the desktop snapshot says the chat is steerable', async () => {
@@ -418,6 +417,17 @@ it('groups chats under folder headings and optgroups from the list payload', asy
   const optgroup = document.querySelector('#mobile-chats optgroup') as HTMLOptGroupElement | null
   expect(optgroup?.label).toBe('Project X')
   expect(optgroup?.querySelector('option')?.textContent).toBe('Filed chat')
+})
+
+it('collapses and re-expands the conversation nav on wide screens', async () => {
+  await setup()
+  const toggle = document.getElementById('nav-toggle')!
+  fireEvent.click(toggle)
+  expect(document.body.classList.contains('nav-collapsed')).toBe(true)
+  expect(toggle.getAttribute('aria-expanded')).toBe('false')
+  fireEvent.click(toggle)
+  expect(document.body.classList.contains('nav-collapsed')).toBe(false)
+  expect(toggle.getAttribute('aria-expanded')).toBe('true')
 })
 
 it('offers phone audio controls when Safari requires a second playback tap, and releases audio on chat changes',async()=>{

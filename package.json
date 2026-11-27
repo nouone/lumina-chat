@@ -11,7 +11,7 @@
   "main": "out/main/main.js",
   "scripts": {
     "generate:model-snapshot": "pnpm exec tsx scripts/generate-model-snapshot.ts",
-    "build": "pnpm run build:main && pnpm run build:preload && pnpm run build:renderer",
+    "build": "concurrently -n main,preload,renderer -c yellow,cyan,green \"pnpm run build:main\" \"pnpm run build:preload\" \"pnpm run build:renderer\"",
     "build:main": "cross-env CHATBOX_ELECTRON_VITE_TARGET=main electron-vite build",
     "build:preload": "cross-env CHATBOX_ELECTRON_VITE_TARGET=preload electron-vite build",
     "build:renderer": "cross-env CHATBOX_ELECTRON_VITE_TARGET=renderer electron-vite build",
