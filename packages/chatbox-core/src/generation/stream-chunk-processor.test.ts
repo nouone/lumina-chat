@@ -1,7 +1,10 @@
 import type { ModelStreamPart } from '@shared/models/types'
-import type { MessageReasoningPart, MessageToolCallPart } from '@shared/types/session'
+import type { Message, MessageReasoningPart, MessageToolCallPart } from '@shared/types/session'
+import { MessageSchema } from '@shared/types/session'
 import type { ToolSet } from 'ai'
 import { describe, expect, it, vi } from 'vitest'
+import { convertToModelMessages } from '@shared/services/model-message-converter'
+import { modelMessageSchema } from 'ai'
 import { generationStreamFixture } from '../testing/generation-stream'
 import {
   createInitialState,
@@ -1228,5 +1231,184 @@ describe('assistant part step identity', () => {
       { type: 'image', stepIndex: 0 },
     ])
     expect(createInitialState(state.contentParts).stepIndex).toBe(1)
+  })
+})
+
+describe('live tool-result capture (canonical model-facing text)', () => {
+  const FORMATTED = 'Exit code: 0\n\nStdout:\nhello\n'
+  const capturedPart = (part: Record<string, unknown>) => part as { modelOutputText?: string; state?: string }
+
+  const runCaptured = async (rawResult: unknown) => {
+    const tool = {
+      toModelOutput: () => ({ type: 'text' as const, value: FORMATTED }),
+    }
+    const captureCallbacks: StreamProcessorCallbacks = {
+      onFileReceived: vi.fn(async () => 'mock-storage-key'),
+      tools: { run_command: tool } as never,
+    }
+    let state = createInitialState()
+    state = (await processStreamChunk(chunk('tool-call', { toolCallId: 'call-1', toolName: 'run_command', input: { command: 'echo hi' } }), state, captureCallbacks)).state
+    state = (await processStreamChunk(chunk('tool-result', { toolCallId: 'call-1', toolName: 'run_command', input: { command: 'echo hi' }, result: rawResult }), state, captureCallbacks)).state
+    const part = state.contentParts[0] as Record<string, unknown>
+    return part
+  }
+
+  it('captures the exact model-facing text the SDK would produce for the same result', async () => {
+    const part = await runCaptured({ success: true, exitCode: 0, stdout: 'hello\n', stderr: '' })
+    expect(part.state).toBe('result')
+    expect(part.modelOutputText).toBe(FORMATTED)
+  })
+
+  it('preserves the captured text through persistence and reload', async () => {
+    const message = {
+      id: 'm1',
+      role: 'assistant' as const,
+      contentParts: [await runCaptured({ success: true, exitCode: 0, stdout: 'hello\n', stderr: '' })],
+    }
+    // The renderer persists a shallow snapshot and the session reloads it from storage.
+    const reloaded = MessageSchema.parse(JSON.parse(JSON.stringify(message)))
+    expect(reloaded.contentParts[0]).toMatchObject({ state: 'result', modelOutputText: FORMATTED })
+  })
+
+  it('replays the persisted text byte-identically as the serialized tool-result message', async () => {
+    const message = {
+      id: 'm1',
+      role: 'assistant' as const,
+      contentParts: [await runCaptured({ success: true, exitCode: 0, stdout: 'hello\n', stderr: '' })],
+    }
+    const reloaded = MessageSchema.parse(JSON.parse(JSON.stringify(message)))
+    const output = await convertToModelMessages([reloaded], () => Promise.resolve(null))
+    for (const m of output) {
+      expect(() => modelMessageSchema.parse(m)).not.toThrow()
+    }
+    const toolMessage = output.find((m) => m.role === 'tool')
+    const toolPart = (toolMessage?.content as Array<{ type: string; output: unknown }>)[0]
+    expect(toolPart.type).toBe('tool-result')
+    expect(toolPart.output).toEqual({ type: 'text', value: FORMATTED })
+  })
+
+  it('falls back to raw-result replay for parts captured before modelOutputText existed', async () => {
+    const legacyMessages: Message[] = [
+      {
+        id: 'a1',
+        role: 'assistant',
+        contentParts: [
+          {
+            type: 'tool-call',
+            state: 'result',
+            toolCallId: 'call-1',
+            toolName: 'run_command',
+            args: { command: 'echo hi' },
+            result: { success: true, exitCode: 0, stdout: 'hello\n', stderr: '' },
+          },
+        ],
+      },
+    ]
+    const output = await convertToModelMessages(legacyMessages, () => Promise.resolve(null))
+    const toolMessage = output.find((m) => m.role === 'tool')
+    const toolPart = (toolMessage?.content as Array<{ type: string; output: { type: string; value: unknown } }>)[0]
+    expect(toolPart.output).toEqual({
+      type: 'json',
+      value: { success: true, exitCode: 0, stdout: 'hello\n', stderr: '' },
+    })
+  })
+
+  it('keeps image-carrying parts on the legacy image re-injection path', async () => {
+    const part = await runCaptured({
+      success: true,
+      exitCode: 0,
+      image_storage_key: 'view-image:s1:call-1',
+      media_type: 'image/png',
+      file_path: '/workspace/view.png',
+    })
+    expect(part.resultImageStorageKey).toBe('view-image:s1:call-1')
+    expect(part.modelOutputText).toBeUndefined()
+  })
+})
+
+describe('live vs historical replay: identical inference messages', () => {
+  // A realistic stand-in for the app's real serializers (e.g. run_command): formats the
+  // output deterministically from the raw result, so a capture that used the wrong input or
+  // output would be caught by the byte-identity assertion below.
+  const rawResult = { success: true, exitCode: 0, stdout: 'hello\n', stderr: '' }
+  const tool = {
+    toModelOutput: ({ output }: { output: typeof rawResult }) => ({
+      type: 'text' as const,
+      value: `Exit code: ${output.exitCode}\n\nStdout:\n${output.stdout}`,
+    }),
+  }
+  const captureCallbacks: StreamProcessorCallbacks = {
+    onFileReceived: vi.fn(async () => 'mock-storage-key'),
+    tools: { run_command: tool } as never,
+  }
+
+  const buildLiveMessage = async () => {
+    let state = createInitialState()
+    state = (await processStreamChunk(chunk('tool-call', { toolCallId: 'call-1', toolName: 'run_command', input: { command: 'echo hi' } }), state, captureCallbacks)).state
+    state = (await processStreamChunk(chunk('tool-result', { toolCallId: 'call-1', toolName: 'run_command', input: { command: 'echo hi' }, result: rawResult }), state, captureCallbacks)).state
+    const liveMessage = { id: 'm1', role: 'assistant' as const, contentParts: state.contentParts }
+    return liveMessage
+  }
+
+  it('produces identical inference messages for live and persisted+reloaded tool results', async () => {
+    const liveMessage = await buildLiveMessage()
+
+    // Ground truth: the SDK serializes a tool result via the tool's toModelOutput with
+    // exactly these args (see createToolModelOutput in the ai package).
+    const sdkToolOutput = await Promise.resolve(
+      tool.toModelOutput({ toolCallId: 'call-1', input: { command: 'echo hi' }, output: rawResult })
+    )
+
+    // Live: the message as it exists right after the turn.
+    const liveMessages = await convertToModelMessages([liveMessage], () => Promise.resolve(null))
+
+    // Historical replay: persist + reload, then re-serialize.
+    const reloaded = MessageSchema.parse(JSON.parse(JSON.stringify(liveMessage)))
+    const replayedMessages = await convertToModelMessages([reloaded], () => Promise.resolve(null))
+
+    // Byte-identical inference messages, with the tool-result output equal to the SDK's
+    // own serialization of the same part.
+    expect(replayedMessages).toEqual(liveMessages)
+    const liveToolMessage = liveMessages.find((m) => m.role === 'tool')
+    const liveToolPart = (liveToolMessage?.content as Array<{ type: string; output: unknown }>)[0]
+    expect(liveToolPart.type).toBe('tool-result')
+    expect(liveToolPart.output).toEqual(sdkToolOutput)
+    expect(liveToolPart.output).toEqual({ type: 'text', value: 'Exit code: 0\n\nStdout:\nhello\n' })
+  })
+
+  it('keeps offloaded (large) results on the truncated replay path', async () => {
+    const largeResult = 'x'.repeat(TOOL_RESULT_SIZE_LIMIT + 100)
+    const onLargeToolResult = vi.fn(async () => 'tool-result:sess:tc1')
+    const offloadCallbacks: StreamProcessorCallbacks = {
+      onFileReceived: vi.fn(async () => 'mock-storage-key'),
+      onLargeToolResult,
+      tools: { run_command: { toModelOutput: () => ({ type: 'text' as const, value: 'full-formatted-text-that-must-not-leak' }) } } as never,
+    }
+
+    let state = createInitialState()
+    state = (await processStreamChunk(chunk('tool-call', { toolCallId: 'tc1', toolName: 'run_command', input: { command: 'big' } }), state, offloadCallbacks)).state
+    state = (await processStreamChunk(chunk('tool-result', { toolCallId: 'tc1', toolName: 'run_command', input: { command: 'big' }, result: largeResult }), state, offloadCallbacks)).state
+
+    expect(onLargeToolResult).toHaveBeenCalledWith('tc1', largeResult)
+    const part = state.contentParts[0] as { modelOutputText?: string; resultStorageKey?: string; result: unknown }
+    // The capture must not ride along with the offloaded part: no full text persisted.
+    expect(part.modelOutputText).toBeUndefined()
+    expect(part.resultStorageKey).toBe('tool-result:sess:tc1')
+    expect(part.result).toBe(largeResult.slice(0, TOOL_RESULT_PREVIEW_LENGTH))
+
+    const liveMessage = { id: 'm1', role: 'assistant' as const, contentParts: state.contentParts }
+    const reloaded = MessageSchema.parse(JSON.parse(JSON.stringify(liveMessage)))
+    const replayedMessages = await convertToModelMessages([reloaded], () => Promise.resolve(null))
+
+    const toolMessage = replayedMessages.find((m) => m.role === 'tool')
+    const toolPart = (toolMessage?.content as Array<{ type: string; output: { type: string; value: unknown } }>)[0]
+    // The replay emits the truncated-result JSON, never the full text.
+    expect(toolPart.output.type).toBe('json')
+    expect(toolPart.output.value).toMatchObject({
+      _truncated: true,
+      preview: largeResult.slice(0, TOOL_RESULT_PREVIEW_LENGTH),
+      fullResultFileKey: 'tool-result:sess:tc1',
+    })
+    expect(JSON.stringify(replayedMessages)).not.toContain('x'.repeat(TOOL_RESULT_PREVIEW_LENGTH + 1))
   })
 })

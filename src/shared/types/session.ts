@@ -289,6 +289,13 @@ export const MessageToolCallPartSchema = z.object({
     .optional(),
   /** When the original result exceeded the size limit, the full result is stored in blob storage under this key. */
   resultStorageKey: z.string().optional(),
+  /**
+   * The exact model-facing output produced by the tool's toModelOutput() at execution time,
+   * persisted alongside the raw result. Replayed unchanged on history resends so live and
+   * historical serializations are identical. Absent on parts from before this existed; those
+   * fall back to the raw-result replay.
+   */
+  modelOutputText: z.string().optional().catch(undefined),
   /** Image produced by this tool result, promoted out of private result JSON for generic consumers. */
   resultImageStorageKey: z.string().optional(),
   resultImageMediaType: z.string().optional(),
@@ -581,6 +588,7 @@ export type MessageToolCallPart<Args = unknown, Result = unknown> = Omit<
   args?: Args
   result?: Result
   resultStorageKey?: string
+  modelOutputText?: string
   resultImageStorageKey?: string
   resultImageMediaType?: string
 }

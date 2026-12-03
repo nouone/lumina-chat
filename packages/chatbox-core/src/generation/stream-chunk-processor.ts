@@ -40,6 +40,12 @@ export interface StreamProcessorCallbacks {
    * Should persist the full result string and return a storage key.
    */
   onLargeToolResult?: (toolCallId: string, serialized: string) => Promise<string>
+  /**
+   * Tools available to this generation, keyed by name. Used to capture the exact
+   * model-facing text (the same output the SDK produces via toModelOutput when the
+   * next step is prepared) onto the tool-call part, so history replays it unchanged.
+   */
+  tools?: ToolSet
 }
 
 export interface StreamProcessorState {
@@ -310,6 +316,35 @@ export async function processStreamChunk(
         existing.resultImageMediaType = extractedImage?.reference.mediaType
         existing.resultProviderMetadata = chunk.providerMetadata
 
+        // Capture the exact model-facing text (the same output the SDK produces via the
+        // tool's toModelOutput when the next step is prepared) onto the part, so history
+        // replays it unchanged. Skip image-carrying parts: they keep the legacy image
+        // re-injection path on history replay instead.
+        if (!extractedImage && callbacks.tools) {
+          const tool = callbacks.tools[chunk.toolName] as
+            | { toModelOutput?: (options: { toolCallId: string; input: unknown; output: unknown }) => unknown }
+            | undefined
+          const formatter = tool?.toModelOutput
+          if (formatter) {
+            try {
+              const modelOutput = await Promise.resolve(
+                formatter({
+                  toolCallId: chunk.toolCallId,
+                  input: 'input' in chunk ? chunk.input : undefined,
+                  output: rawResult,
+                })
+              )
+              const output = modelOutput as { type?: unknown; value?: unknown } | undefined
+              if (output && output.type === 'text' && typeof output.value === 'string') {
+                existing.modelOutputText = output.value
+              }
+            } catch {
+              // Never fail the turn over the marker. The part keeps no capture; the replay
+              // path falls back to the existing raw-result behavior.
+            }
+          }
+        }
+
         // Check if the result is too large and should be offloaded to blob storage
         if (callbacks.onLargeToolResult) {
           let serialized: string
@@ -324,6 +359,10 @@ export async function processStreamChunk(
               const storageKey = await callbacks.onLargeToolResult(chunk.toolCallId, serialized)
               existing.resultStorageKey = storageKey
               existing.result = serialized.slice(0, TOOL_RESULT_PREVIEW_LENGTH)
+              // Offloaded results keep the truncated-result notice on replay, not the
+              // full captured text: drop the capture so the full text stays out of the
+              // session file and out of the prompt on every history resend.
+              existing.modelOutputText = undefined
               break
             } catch {
               // Blob storage failed — fall through to store the raw result in the message

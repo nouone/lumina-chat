@@ -951,6 +951,7 @@ export class GenerationService<TContext> {
 
       const streamCallbacks = {
         memoryToolContext: prepared.memoryToolContext,
+        tools: chatOptions.tools,
         onFileReceived: async (mediaType: string, base64: string) => {
           const storageKey = host.createPictureStorageKey(session.id, targetMessage.id)
           await this.dependencies.blobs.set(storageKey, `data:${mediaType};base64,${base64}`)

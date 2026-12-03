@@ -549,6 +549,10 @@ async function emitAssistantMessages(
         let injection: ViewImageInjection | undefined
         if (tc.state === 'error') {
           toolOutput = { type: 'error-text' as const, value: stringifyErrorResult(tc.result) }
+        } else if (tc.modelOutputText !== undefined && !getToolResultImageReference(tc)) {
+          // Canonical model-facing representation captured at execution time: replay it
+          // unchanged so historical serialization is byte-identical to the live path.
+          toolOutput = { type: 'text' as const, value: tc.modelOutputText }
         } else {
           const toolResultImageOutput = await toToolResultImageOutput(tc, resolveImage, {
             modelSupportVision: options?.modelSupportVision,
