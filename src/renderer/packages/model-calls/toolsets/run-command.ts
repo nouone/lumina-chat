@@ -1,3 +1,13 @@
+import {
+  applyCommandOutputFilter,
+  type CommandOutputFilter,
+  type CommandOutputFilterSummary,
+  MAX_COMMAND_OUTPUT_FILTER_CONTEXT_LINES,
+  MAX_COMMAND_OUTPUT_FILTER_PATTERN_LENGTH,
+  MAX_COMMAND_OUTPUT_FILTER_PATTERNS,
+  normalizeCommandOutputFilter,
+  type RawCommandOutputFilter,
+} from '@shared/command-output-filter'
 import type { SandboxProvider } from '@shared/sandbox-provider'
 import type { CommandApprovalMode, RunCommandShell } from '@shared/types/command-execution'
 import type { UserExecApprovalSource } from '@shared/types/user-exec'
@@ -35,6 +45,7 @@ interface RunCommandInput {
   workdir?: string
   shell?: RunCommandShell
   timeout?: number
+  output_filter?: RawCommandOutputFilter
   sandbox_permissions?: 'danger-full-access'
   justification?: string
 }
@@ -50,6 +61,7 @@ interface RunCommandResult {
   retryAvailable?: boolean
   cancelled?: boolean
   outputFile?: string
+  outputFilter?: CommandOutputFilterSummary
   escalationIgnored?: 'full_access' | 'no_matching_failure'
 }
 
@@ -65,6 +77,8 @@ function formatRunCommandOutput(output: unknown): string {
   const escalationIgnoredReason = stringField(record, 'escalationIgnored')
   const sections = [`Exit code: ${exitCode ?? 'unknown'}`]
   if (cwd) sections.push(`Working directory: ${cwd}`)
+  const filter = asRecord(record?.outputFilter)
+  if (filter) sections.push(formatOutputFilterNotice(filter, outputFile !== undefined))
   if (stdout) sections.push(`Stdout:\n${stdout}`)
   if (stderr) sections.push(`Stderr:\n${stderr}`)
   if (!stdout && !stderr) sections.push('(no output)')
@@ -87,6 +101,55 @@ function formatRunCommandOutput(output: unknown): string {
     )
   }
   return sections.join('\n\n')
+}
+
+function formatOutputFilterNotice(filter: Record<string, unknown>, hasOutputCapture: boolean): string {
+  const patterns = Array.isArray(filter.patterns)
+    ? filter.patterns.filter((pattern): pattern is string => typeof pattern === 'string')
+    : []
+  const contextLines = numberField(filter, 'contextLines') ?? 0
+  const matchedLines = numberField(filter, 'matchedLines') ?? 0
+  const keptLines = numberField(filter, 'keptLines') ?? 0
+  const totalLines = numberField(filter, 'totalLines') ?? 0
+  const lineCount = (count: number) => `${count} output line${count === 1 ? '' : 's'}`
+  const options = [
+    patterns.length ? `patterns: ${patterns.map((pattern) => `"${pattern}"`).join(', ')}` : 'patterns: (none)',
+    contextLines > 0 ? `${contextLines} context line${contextLines === 1 ? '' : 's'}` : 'no context lines',
+    filter.ignoreCase === true ? 'case-insensitive' : 'case-sensitive',
+  ].join('; ')
+  if (matchedLines === 0) {
+    return (
+      `Output filter applied (${options}): none of the ${lineCount(totalLines)} matched, so stdout and stderr are ` +
+      'empty here. The exit code is unchanged.' +
+      (hasOutputCapture
+        ? ' The full output capture is unfiltered.'
+        : ' Re-run without output_filter, or broaden the patterns, if this is unexpected.')
+    )
+  }
+  return (
+    `Output filter applied (${options}): showing ${keptLines} of ${totalLines} lines; ${matchedLines} matched. ` +
+    'Kept lines are verbatim and [... N lines skipped ...] marks omitted ranges. ' +
+    'The exit code is unchanged.' +
+    (hasOutputCapture ? ' The full output capture is unfiltered.' : '')
+  )
+}
+
+/**
+ * Host calls are filtered in the main process, where the complete raw output still exists, and
+ * report the summary back. Executors that ignore the parameter fall back to filtering the text
+ * they did return, so the counts always describe the output the filter actually saw.
+ */
+function prepareCommandOutput(
+  stdout: string,
+  stderr: string,
+  outputFile: string | undefined,
+  filter: CommandOutputFilter | undefined,
+  applied?: CommandOutputFilterSummary
+): { stdout: string; stderr: string; outputFile?: string; outputFilter?: CommandOutputFilterSummary } {
+  if (applied) return { ...compactCommandOutput(stdout, stderr, outputFile), outputFilter: applied }
+  if (!filter) return compactCommandOutput(stdout, stderr, outputFile)
+  const filtered = applyCommandOutputFilter(stdout, stderr, filter)
+  return { ...compactCommandOutput(filtered.stdout, filtered.stderr, outputFile), outputFilter: filtered.summary }
 }
 
 function normalizedTimeout(timeout: number | undefined): number {
@@ -151,6 +214,7 @@ Use \`run_command\` for project commands, shell commands, commands required by l
 - Commands start in the selected workdir; do not prepend ${isWindows ? 'cd or Set-Location' : 'cd'}.
 ${executionGuidance}
 - Do not append \`| head\` or \`| tail\` merely to limit output; output is already bounded.
+- Use \`output_filter\` for noisy commands: \`patterns\` are literal substrings, \`context_lines\` keeps surrounding lines verbatim, and filtering happens before truncation. Omit it when the full output matters.
 - For reusable Node.js work, write the code to a file, then run it with \`node path/to/script.mjs\`.
 `
 
@@ -161,7 +225,8 @@ ${executionGuidance}
         ? 'This session has Full Access, so commands run directly on the host without an approval step.'
         : sandboxAvailable
           ? 'Commands run in the sandbox first; an exact failed call can request a one-time host retry.'
-          : 'No OS command sandbox is available in this session, so host execution follows the session approval policy.'),
+          : 'No OS command sandbox is available in this session, so host execution follows the session approval policy.') +
+      ' Optional output_filter keeps only the lines matching literal patterns, with surrounding context, before inline truncation.',
     inputSchema: validatedToolSchema({
       type: 'object',
       properties: {
@@ -173,6 +238,32 @@ ${executionGuidance}
         },
         shell: { type: 'string', enum: [shell], description: `Must be ${shell} on this platform.` },
         timeout: { type: 'number', description: `Timeout in milliseconds, capped at ${MAX_TIMEOUT_MS}.` },
+        output_filter: {
+          type: 'object',
+          description:
+            'Optional line filter applied to raw stdout and stderr before truncation. Use it for noisy build or test logs; the exit code and the full output capture stay unfiltered.',
+          properties: {
+            patterns: {
+              type: 'array',
+              minItems: 1,
+              maxItems: MAX_COMMAND_OUTPUT_FILTER_PATTERNS,
+              description: 'Literal substrings, not regular expressions. A line is kept when it contains any pattern.',
+              items: { type: 'string', minLength: 1, maxLength: MAX_COMMAND_OUTPUT_FILTER_PATTERN_LENGTH },
+            },
+            context_lines: {
+              type: 'integer',
+              minimum: 0,
+              maximum: MAX_COMMAND_OUTPUT_FILTER_CONTEXT_LINES,
+              description: 'Verbatim lines kept before and after each match, like grep -C. Defaults to 0.',
+            },
+            ignore_case: {
+              type: 'boolean',
+              description: 'Match patterns case-insensitively. Defaults to false.',
+            },
+          },
+          required: ['patterns'],
+          additionalProperties: false,
+        },
         ...(hostRetryAvailable
           ? {
               sandbox_permissions: {
@@ -200,6 +291,12 @@ ${executionGuidance}
       }
       if (input.shell !== undefined && input.shell !== shell) {
         return Promise.reject(new Error(`run_command uses ${shell} on this platform`))
+      }
+      let outputFilter: CommandOutputFilter | undefined
+      try {
+        outputFilter = normalizeCommandOutputFilter(input.output_filter)
+      } catch (error) {
+        return Promise.reject(error instanceof Error ? error : new Error(String(error)))
       }
       const escalationFields = [input.sandbox_permissions, input.justification]
       const escalationRequested = escalationFields.some((value) => value !== undefined)
@@ -289,7 +386,7 @@ ${executionGuidance}
               toolCallId: toolOptions.toolCallId,
             })
             const executedCwd = result.cwd ?? cwd
-            const output = compactCommandOutput(result.stdout, result.stderr, result.outputFile)
+            const output = prepareCommandOutput(result.stdout, result.stderr, result.outputFile, outputFilter)
             context.onUsed?.()
             return {
               success: result.exitCode === 0,
@@ -299,6 +396,7 @@ ${executionGuidance}
               cwd: executedCwd,
               sandboxed: true,
               ...(output.outputFile ? { outputFile: output.outputFile } : {}),
+              ...(output.outputFilter ? { outputFilter: output.outputFilter } : {}),
               ...(result.sandbox?.denied ? { sandboxDenied: true } : {}),
               ...(result.retryOf ? { retryAvailable: true } : {}),
               ...(escalationIgnoredReason ? { escalationIgnored: escalationIgnoredReason } : {}),
@@ -360,11 +458,18 @@ ${executionGuidance}
             sessionId: context.sessionId,
             toolCallId: toolOptions.toolCallId,
             approvalSource,
+            ...(outputFilter ? { outputFilter } : {}),
             ...(retryOf ? { retryOf, shell } : {}),
             ...(baseCwd ? { baseCwd } : {}),
             injectBundledNode: true,
           })
-          const output = compactCommandOutput(result.stdout, result.stderr, result.outputFile)
+          const output = prepareCommandOutput(
+            result.stdout,
+            result.stderr,
+            result.outputFile,
+            outputFilter,
+            result.outputFilter
+          )
           context.onUsed?.()
           return {
             success: result.success,
@@ -374,6 +479,7 @@ ${executionGuidance}
             cwd: result.cwd ?? cwd ?? '(user home)',
             sandboxed: false,
             ...(output.outputFile ? { outputFile: output.outputFile } : {}),
+            ...(output.outputFilter ? { outputFilter: output.outputFilter } : {}),
             ...(result.cancelled ? { cancelled: true } : {}),
             ...(escalationIgnoredReason ? { escalationIgnored: escalationIgnoredReason } : {}),
           }

@@ -1,6 +1,12 @@
 import { spawn } from 'node:child_process'
 import os from 'node:os'
 import path from 'node:path'
+import {
+  applyCommandOutputFilter,
+  type CommandOutputFilterSummary,
+  normalizeCommandOutputFilter,
+  type RawCommandOutputFilter,
+} from '@shared/command-output-filter'
 import type { RunCommandShell } from '@shared/types/command-execution'
 import type { UserExecApprovalSource } from '@shared/types/user-exec'
 import { consumeFailedCommandRetry } from '../command-execution-policy'
@@ -8,6 +14,7 @@ import {
   COMMAND_OUTPUT_CAPTURE_FAILED_MESSAGE,
   createCommandOutputCapture,
   createCommandOutputCapturePath,
+  MAX_COMMAND_OUTPUT_CAPTURE_BYTES,
 } from '../command-output-capture'
 import { buildOperationFinishLog, buildOperationStartLog, createOperationId } from '../operation-log'
 import { killProcessTree } from '../process-tree'
@@ -29,6 +36,11 @@ export interface UserExecParams {
   shell?: RunCommandShell
   baseCwd?: string
   injectBundledNode?: boolean
+  /**
+   * Optional line filter applied to the complete raw output in this process, before the inline
+   * preview limit is reached. Invalid filters fall back to an unfiltered failure result.
+   */
+  outputFilter?: RawCommandOutputFilter
 }
 
 export interface UserExecResult {
@@ -39,6 +51,8 @@ export interface UserExecResult {
   cancelled?: boolean
   cwd?: string
   outputFile?: string
+  /** Present only when this process filtered the output; describes the complete raw output. */
+  outputFilter?: CommandOutputFilterSummary
 }
 
 interface ActiveUserExecCommand {
@@ -52,6 +66,7 @@ interface UserExecEntry {
   shell?: RunCommandShell
   baseCwd?: string
   injectBundledNode?: boolean
+  outputFilter?: RawCommandOutputFilter
   promise: Promise<UserExecResult>
   completedAt?: number
 }
@@ -121,7 +136,11 @@ export async function executeUserExecCommand(params: UserExecParams): Promise<Us
       if (!retry.valid) throw new Error(retry.error)
     }
     const timeoutMs = timeout || 120_000
-    const maxOutputBytes = 6_000
+    // An invalid filter throws here and becomes the normal failed-result diagnostics below.
+    const outputFilter = normalizeCommandOutputFilter(params.outputFilter)
+    // A filtered call needs the complete raw output, so the in-memory text keeps the same bound
+    // the capture file already enforces instead of the short inline preview.
+    const maxOutputBytes = outputFilter ? MAX_COMMAND_OUTPUT_CAPTURE_BYTES : 6_000
     const operationId = createOperationId()
     const startedAt = Date.now()
 
@@ -180,6 +199,8 @@ export async function executeUserExecCommand(params: UserExecParams): Promise<Us
       let stderr = ''
       let stdoutBytes = 0
       let stderrBytes = 0
+      let stdoutTextBytes = 0
+      let stderrTextBytes = 0
       let settled = false
       let cancelled = false
       let timedOut = false
@@ -204,26 +225,44 @@ export async function executeUserExecCommand(params: UserExecParams): Promise<Us
         settleHandles.clear()
       }
 
-      const resolveOnce = (result: UserExecResult) => {
+      const resolveOnce = (result: UserExecResult, diagnostics: string[] = []) => {
         if (settled) return
         settled = true
         clearTimeout(timeoutHandle)
         clearSettleTimers()
         if (activeKey) activeUserExecCommands.delete(activeKey)
         void (async () => {
-          const outputFile = await outputCapture.finish()
+          // Filtering is lossy, so the complete unfiltered output stays retrievable on disk even
+          // when the call was small enough that nothing needed truncating.
+          const outputFile = await outputCapture.finish(outputFilter ? { retain: true } : undefined)
           const capturedResult = {
             ...result,
-            ...(outputCapture.isFailed()
-              ? {
-                  stderr: `${result.stderr}${result.stderr ? '\n' : ''}${COMMAND_OUTPUT_CAPTURE_FAILED_MESSAGE}`,
-                }
-              : {}),
             ...(outputFile ? { outputFile } : {}),
           }
-          const finalResult = injectBundledNode
+          const cleanedResult = injectBundledNode
             ? { ...capturedResult, stderr: stripCodesignNoise(capturedResult.stderr) }
             : capturedResult
+          const filteredResult = outputFilter
+            ? (() => {
+                const filtered = applyCommandOutputFilter(cleanedResult.stdout, cleanedResult.stderr, outputFilter)
+                return {
+                  ...cleanedResult,
+                  stdout: filtered.stdout,
+                  stderr: filtered.stderr,
+                  outputFilter: filtered.summary,
+                }
+              })()
+            : cleanedResult
+          const captureFailedNote = outputCapture.isFailed() ? [COMMAND_OUTPUT_CAPTURE_FAILED_MESSAGE] : []
+          const finalResult =
+            diagnostics.length || captureFailedNote.length
+              ? {
+                  ...filteredResult,
+                  stderr: `${filteredResult.stderr}${
+                    filteredResult.stderr ? '\n' : ''
+                  }${[...diagnostics, ...captureFailedNote].join('\n')}`,
+                }
+              : filteredResult
           const finishLog = buildOperationFinishLog({
             operationId,
             success: finalResult.success,
@@ -333,8 +372,12 @@ export async function executeUserExecCommand(params: UserExecParams): Promise<Us
           outputLimitExceeded = true
           terminateProcessTree('SIGTERM')
         }
-        const remaining = maxOutputBytes - Buffer.byteLength(stdout)
-        if (remaining > 0) stdout += data.subarray(0, remaining).toString()
+        const remaining = maxOutputBytes - stdoutTextBytes
+        if (remaining > 0) {
+          const kept = data.subarray(0, remaining)
+          stdout += kept.toString()
+          stdoutTextBytes += kept.byteLength
+        }
       })
       stderrStream.on('data', (data: Buffer) => {
         stderrBytes += data.byteLength
@@ -350,29 +393,34 @@ export async function executeUserExecCommand(params: UserExecParams): Promise<Us
           outputLimitExceeded = true
           terminateProcessTree('SIGTERM')
         }
-        const remaining = maxOutputBytes - Buffer.byteLength(stderr)
-        if (remaining > 0) stderr += data.subarray(0, remaining).toString()
+        const remaining = maxOutputBytes - stderrTextBytes
+        if (remaining > 0) {
+          const kept = data.subarray(0, remaining)
+          stderr += kept.toString()
+          stderrTextBytes += kept.byteLength
+        }
       })
       const resolveFromTermination = (code: number | null, signal: NodeJS.Signals | null) => {
-        resolveOnce(
-          cancelled
-            ? { success: false, stdout, stderr, exitCode: 130, cancelled: true }
-            : outputLimitExceeded
-              ? {
-                  success: false,
-                  stdout,
-                  stderr: `${stderr}${stderr ? '\n' : ''}[Command terminated: output exceeded the 10MB capture limit]`,
-                  exitCode: 1,
-                }
-              : timedOut || signal === 'SIGTERM'
-                ? {
-                    success: false,
-                    stdout,
-                    stderr: stderr || `Command timed out (${timeoutMs / 1000}s)`,
-                    exitCode: null,
-                  }
-                : { success: code === 0, stdout, stderr, exitCode: code }
-        )
+        if (cancelled) {
+          resolveOnce({ success: false, stdout, stderr, exitCode: 130, cancelled: true })
+          return
+        }
+        if (outputLimitExceeded) {
+          resolveOnce({ success: false, stdout, stderr, exitCode: 1 }, [
+            '[Command terminated: output exceeded the 10MB capture limit]',
+          ])
+          return
+        }
+        if (timedOut || signal === 'SIGTERM') {
+          // A filtered call keeps the timeout note even with existing stderr: filtering could
+          // otherwise remove the only line that said why the command stopped.
+          resolveOnce(
+            { success: false, stdout, stderr, exitCode: null },
+            stderr && !outputFilter ? [] : [`Command timed out (${timeoutMs / 1000}s)`]
+          )
+          return
+        }
+        resolveOnce({ success: code === 0, stdout, stderr, exitCode: code })
       }
 
       child.on('error', (error) => {
@@ -453,7 +501,8 @@ export function createUserExecRunner(
           existing.retryOf !== params.retryOf ||
           existing.shell !== params.shell ||
           existing.baseCwd !== params.baseCwd ||
-          existing.injectBundledNode !== params.injectBundledNode
+          existing.injectBundledNode !== params.injectBundledNode ||
+          JSON.stringify(existing.outputFilter ?? null) !== JSON.stringify(params.outputFilter ?? null)
         ) {
           return Promise.resolve({
             success: false,
@@ -472,6 +521,7 @@ export function createUserExecRunner(
         shell: params.shell,
         baseCwd: params.baseCwd,
         injectBundledNode: params.injectBundledNode,
+        outputFilter: params.outputFilter,
         promise: Promise.resolve().then(() => execute(params)),
       }
       entries.set(key, entry)

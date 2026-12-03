@@ -1,5 +1,6 @@
 import { ipcMain } from 'electron'
-import type { SandboxExecLanguage } from '../../shared/sandbox-provider'
+import { SANDBOX_EXEC_INLINE_OUTPUT_LIMIT, type SandboxExecLanguage } from '../../shared/sandbox-provider'
+import { createCommandOutputCapturePath } from '../command-output-capture'
 import { getLogger } from '../util'
 import {
   checkAvailability,
@@ -46,7 +47,18 @@ export function registerSandboxIPCHandlers() {
     ) => {
       try {
         log.debug(`sandbox:exec-code language=${params.language} bytes=${params.code.length}`)
-        return await execCode(params)
+        // A tool call can retrieve its complete output from disk, so stream it while the inline
+        // result stays exactly as bounded as before. Internal calls without a tool call identity
+        // keep the existing uncaptured path.
+        return await execCode({
+          ...params,
+          ...(params.toolCallId
+            ? {
+                outputFilePath: createCommandOutputCapturePath(params.toolCallId),
+                captureRetainAboveBytes: SANDBOX_EXEC_INLINE_OUTPUT_LIMIT,
+              }
+            : {}),
+        })
       } catch (error: unknown) {
         const msg = error instanceof Error ? error.message : String(error)
         log.error('sandbox:exec-code failed', msg)

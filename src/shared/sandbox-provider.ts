@@ -10,6 +10,9 @@ export const SANDBOX_EXEC_ERROR_CODES = {
   POWERSHELL_NOT_AVAILABLE: 'POWERSHELL_NOT_AVAILABLE',
 } as const
 
+/** Characters of each stream the code_execution tool keeps inline before it shortens the text. */
+export const SANDBOX_EXEC_INLINE_OUTPUT_LIMIT = 50_000
+
 export type SandboxExecErrorCode = (typeof SANDBOX_EXEC_ERROR_CODES)[keyof typeof SANDBOX_EXEC_ERROR_CODES]
 export type SandboxExecLanguage = 'node' | 'powershell' | 'bash'
 
@@ -20,6 +23,8 @@ export interface SandboxExecResult {
   errorCode?: SandboxExecErrorCode
   /** Complete output streamed to disk when the inline preview is truncated. */
   outputFile?: string
+  /** True when any part of the inline result was shortened by the executor. */
+  outputTruncated?: boolean
 }
 
 export interface SandboxRunCommandResult extends SandboxExecResult {

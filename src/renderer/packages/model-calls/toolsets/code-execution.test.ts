@@ -500,6 +500,85 @@ describe('buildCodeExecutionTools', () => {
     expect(mockProvider.readFileOut).toHaveBeenCalledWith('icon.svg', expect.anything())
   })
 
+  test('code_execution surfaces the output capture path when the executor shortened the inline result', async () => {
+    const capturePath = 'C:\\Users\\me\\AppData\\Roaming\\Wao\\command-output\\tool-call-large-1.txt'
+    mockProvider.exec.mockResolvedValue({
+      stdout: `[Output truncated. Showing last 800 of 1200 lines.]\n\n${'tail line\n'.repeat(800)}`,
+      stderr: '',
+      exitCode: 0,
+      outputFile: capturePath,
+      outputTruncated: true,
+    })
+    const { tools } = buildCodeExecutionTools({ sessionId: 'test-session', files: [], provider: mockProvider })
+    const tool = tools.code_execution as {
+      execute: (
+        input: Record<string, unknown>,
+        opts: Record<string, unknown>
+      ) => Promise<{ stdout: string; stderr: string; exitCode: number; outputFile?: string }>
+    }
+
+    const result = await tool.execute({ code: 'console.log(1)', language: 'node' }, { toolCallId: 'tool-call-large' })
+
+    expect(result.exitCode).toBe(0)
+    expect(result.outputFile).toBe(capturePath)
+    const text = await toModelOutput(tools.code_execution, result)
+    expect(text).toEqual({
+      type: 'text',
+      value: expect.stringContaining(`Output capture: ${capturePath}`),
+    })
+    expect((text as { value: string }).value).toContain('complete untruncated stdout and stderr')
+    expect((text as { value: string }).value).toContain('read_file (offset/limit)')
+  })
+
+  test('code_execution surfaces the capture path when it shortens output the executor returned whole', async () => {
+    const capturePath = 'C:\\temp\\command-output\\tool-call-renderer-cut.txt'
+    mockProvider.exec.mockResolvedValue({
+      stdout: 'y'.repeat(52_000),
+      stderr: '',
+      exitCode: 0,
+      outputFile: capturePath,
+    })
+    const { tools } = buildCodeExecutionTools({ sessionId: 'test-session', files: [], provider: mockProvider })
+    const tool = tools.code_execution as {
+      execute: (
+        input: Record<string, unknown>,
+        opts: Record<string, unknown>
+      ) => Promise<{ stdout: string; stderr: string; exitCode: number; outputFile?: string }>
+    }
+
+    const result = await tool.execute(
+      { code: 'console.log(1)', language: 'node' },
+      { toolCallId: 'tool-call-renderer-cut' }
+    )
+
+    expect(result.stdout.length).toBeLessThan(52_000)
+    expect(result.stdout).toContain('... [truncated 2000 characters] ...')
+    expect(result.outputFile).toBe(capturePath)
+  })
+
+  test('code_execution omits the capture path when the inline output was already complete', async () => {
+    mockProvider.exec.mockResolvedValue({
+      stdout: 'short output',
+      stderr: 'short warning',
+      exitCode: 0,
+      outputFile: 'C:\\temp\\command-output\\unused.txt',
+    })
+    const { tools } = buildCodeExecutionTools({ sessionId: 'test-session', files: [], provider: mockProvider })
+    const tool = tools.code_execution as {
+      execute: (
+        input: Record<string, unknown>,
+        opts: Record<string, unknown>
+      ) => Promise<{ stdout: string; stderr: string; exitCode: number; outputFile?: string }>
+    }
+
+    const result = await tool.execute({ code: 'console.log(1)', language: 'node' }, { toolCallId: 'tool-call-small' })
+
+    expect(result).toMatchObject({ stdout: 'short output', stderr: 'short warning' })
+    expect(result).not.toHaveProperty('outputFile')
+    const text = await toModelOutput(tools.code_execution, result)
+    expect((text as { value: string }).value).not.toContain('Output capture:')
+  })
+
   test('code_execution tool handles non-zero exit code', async () => {
     mockProvider.exec.mockResolvedValue({ stdout: '', stderr: 'ReferenceError: x is not defined', exitCode: 1 })
     const { tools } = buildCodeExecutionTools({ sessionId: 'test-session', files: [], provider: mockProvider })

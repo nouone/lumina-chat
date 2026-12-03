@@ -36,10 +36,12 @@ import { shellQuote } from '../../shared/utils/shell'
 import { normalizeWindowsAbsolutePath } from '../../shared/utils/windows-path'
 import { clearFailedCommandRetries, recordFailedSandboxCommand } from '../command-execution-policy'
 import {
+  COMMAND_INLINE_PREVIEW_BYTES,
   COMMAND_OUTPUT_CAPTURE_FAILED_MESSAGE,
   createCommandOutputCapture,
   createCommandOutputCapturePath,
   getCommandOutputCaptureRoot,
+  MAX_COMMAND_OUTPUT_CAPTURE_BYTES,
 } from '../command-output-capture'
 import { editTextFile, writeTextFile } from '../file-mutations'
 import { buildOperationFinishLog, buildOperationStartLog, createOperationId } from '../operation-log'
@@ -1026,6 +1028,15 @@ export async function execCode(params: {
   sessionId?: string
   toolCallId?: string
   outputFilePath?: string
+  /**
+   * Bytes of each stream kept in memory for the inline result. Defaults to the full capture
+   * bound, so callers that only want a disk copy keep their existing inline output.
+   */
+  inlineBufferBytes?: number
+  /** Retention threshold passed to the capture; see CommandOutputCaptureOptions. */
+  captureRetainAboveBytes?: number
+  /** Stop the command once the capture limit is reached instead of keeping its real exit code. */
+  terminateOnCaptureLimit?: boolean
 }): Promise<ExecResult> {
   const session = getSession(params.sessionId)
   if (!session || session.state !== 'initialized') {
@@ -1191,8 +1202,10 @@ export async function execCode(params: {
   // process.execPath is not executable inside WSL. PowerShell reads its script directly.
   // macOS/Linux Bash needs the bundled-node shim.
   const script = buildSandboxStdinScript(params.code, params.language, process.execPath, !isWindows, isWindows)
-  const MAX_BUFFER_BYTES = params.outputFilePath ? 6_000 : 10 * 1024 * 1024
-  const outputCapture = params.outputFilePath ? createCommandOutputCapture(params.outputFilePath) : undefined
+  const MAX_BUFFER_BYTES = params.inlineBufferBytes ?? 10 * 1024 * 1024
+  const outputCapture = params.outputFilePath
+    ? createCommandOutputCapture(params.outputFilePath, { retainAboveBytes: params.captureRetainAboveBytes })
+    : undefined
 
   return new Promise((resolve, reject) => {
     const stdoutChunks: string[] = []
@@ -1218,6 +1231,7 @@ export async function execCode(params: {
 
     let timedOut = false
     let settled = false
+    let captureCapped = false
     const timer = setTimeout(() => {
       timedOut = true
       killProcessTree(child, 'SIGTERM')
@@ -1231,8 +1245,11 @@ export async function execCode(params: {
         outputCapture.onDrain(() => child.stdout.resume())
       }
       if (outputCapture?.isLimitExceeded() && !outputLimitExceeded) {
-        outputLimitExceeded = true
-        terminateTrackedChild(child)
+        captureCapped = true
+        if (params.terminateOnCaptureLimit) {
+          outputLimitExceeded = true
+          terminateTrackedChild(child)
+        }
       }
       if (!stdoutCapped) {
         const remaining = MAX_BUFFER_BYTES - (stdoutBytes - chunk.byteLength)
@@ -1247,8 +1264,11 @@ export async function execCode(params: {
         outputCapture.onDrain(() => child.stderr.resume())
       }
       if (outputCapture?.isLimitExceeded() && !outputLimitExceeded) {
-        outputLimitExceeded = true
-        terminateTrackedChild(child)
+        captureCapped = true
+        if (params.terminateOnCaptureLimit) {
+          outputLimitExceeded = true
+          terminateTrackedChild(child)
+        }
       }
       if (!stderrCapped) {
         const remaining = MAX_BUFFER_BYTES - (stderrBytes - chunk.byteLength)
@@ -1282,11 +1302,19 @@ export async function execCode(params: {
       if (settled) return
       settled = true
       void (async () => {
-        const outputFile = await outputCapture?.finish()
-        const captureFailed = outputCapture?.isFailed() === true
-        let stdout = tailTruncate(stdoutChunks.join('') + stdoutDecoder.end())
-        let stderr = tailTruncate(stripCodesignNoise(stderrChunks.join('') + stderrDecoder.end()))
+        const rawStdout = stdoutChunks.join('') + stdoutDecoder.end()
+        const rawStderr = stripCodesignNoise(stderrChunks.join('') + stderrDecoder.end())
+        let stdout = tailTruncate(rawStdout)
+        let stderr = tailTruncate(rawStderr)
         const exitCode = timedOut ? 124 : outputLimitExceeded ? 1 : (code ?? 1)
+        // The inline text is shortened whenever the buffer cap or the line/byte tail cut applies.
+        // Whatever the inline result drops must stay recoverable, so the capture is retained on
+        // that condition instead of on its byte size alone: thousands of short lines can exceed
+        // the line limit while staying below every byte threshold.
+        const outputTruncated =
+          stdoutCapped || stderrCapped || outputLimitExceeded || stdout !== rawStdout || stderr !== rawStderr
+        const outputFile = await outputCapture?.finish({ retain: outputTruncated })
+        const captureFailed = outputCapture?.isFailed() === true
         if (stdoutCapped) {
           stdout +=
             params.outputFilePath && !captureFailed
@@ -1302,6 +1330,8 @@ export async function execCode(params: {
         if (captureFailed) stderr += `\n${COMMAND_OUTPUT_CAPTURE_FAILED_MESSAGE}`
         if (timedOut) stderr += `\n[Process timed out after ${timeout}ms]`
         if (outputLimitExceeded) stderr += '\n[Command terminated: output exceeded the 10MB capture limit]'
+        else if (captureCapped)
+          stderr += `\n[Output capture truncated: exceeded ${MAX_COMMAND_OUTPUT_CAPTURE_BYTES / 1024 / 1024}MB capture limit]`
         const finishLog = buildOperationFinishLog({
           operationId,
           success: exitCode === 0,
@@ -1315,7 +1345,13 @@ export async function execCode(params: {
         })
         if (exitCode === 0) log.info(finishLog)
         else log.warn(finishLog)
-        resolve({ stdout, stderr, exitCode, ...(outputFile ? { outputFile } : {}) })
+        resolve({
+          stdout,
+          stderr,
+          exitCode,
+          ...(outputFile ? { outputFile } : {}),
+          ...(outputTruncated ? { outputTruncated: true } : {}),
+        })
       })()
     })
 
@@ -1381,6 +1417,9 @@ export async function runSandboxCommand(params: {
     sessionId: params.sessionId,
     toolCallId: params.toolCallId,
     outputFilePath: createCommandOutputCapturePath(params.toolCallId),
+    // A sandboxed command keeps only a short inline preview; the capture file holds the rest.
+    inlineBufferBytes: COMMAND_INLINE_PREVIEW_BYTES,
+    terminateOnCaptureLimit: true,
   })
   const retryOf =
     result.exitCode !== 0

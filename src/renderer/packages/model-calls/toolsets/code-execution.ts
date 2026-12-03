@@ -8,6 +8,7 @@ import {
 } from '@shared/sandbox/attachment-path'
 import {
   DEFAULT_EXEC_TIMEOUT,
+  SANDBOX_EXEC_INLINE_OUTPUT_LIMIT,
   type SandboxExecLanguage,
   type SandboxProvider,
   type SandboxReadResult,
@@ -108,11 +109,19 @@ function formatCodeExecutionOutput(output: unknown): string {
   const stderr = stringField(record, 'stderr') ?? ''
   const errorCode = stringField(record, 'errorCode')
   const exitCode = numberField(record, 'exitCode')
+  const outputFile = stringField(record, 'outputFile')
   const sections = [`Exit code: ${exitCode ?? 'unknown'}`]
   if (errorCode) sections.push(`Error code: ${errorCode}`)
   if (stdout) sections.push(`Stdout:\n${stdout}`)
   if (stderr) sections.push(`Stderr:\n${stderr}`)
   if (!stdout && !stderr) sections.push('(no output)')
+  if (outputFile) {
+    sections.push(
+      `Output capture: ${outputFile}\n` +
+        'The inline output above was shortened; this file holds the complete untruncated stdout and stderr. ' +
+        'Read it with read_file (offset/limit) at that absolute path, or with a Node.js script through code_execution.'
+    )
+  }
   return sections.join('\n\n')
 }
 
@@ -327,12 +336,17 @@ export function buildCodeExecutionTools(context: CodeExecutionContext): {
         abortSignal?.removeEventListener('abort', cancelExecution)
       }
 
+      const stdout = truncateOutput(result.stdout, SANDBOX_EXEC_INLINE_OUTPUT_LIMIT)
+      const stderr = truncateOutput(result.stderr, SANDBOX_EXEC_INLINE_OUTPUT_LIMIT)
+      // The capture is only useful once something was cut, either in the executor or here.
+      const outputWasShortened = result.outputTruncated === true || stdout !== result.stdout || stderr !== result.stderr
       return {
-        stdout: truncateOutput(result.stdout),
-        stderr: truncateOutput(result.stderr),
+        stdout,
+        stderr,
         exitCode: cancelled ? 130 : result.exitCode,
         errorCode: result.errorCode,
         ...(cancelled ? { cancelled: true } : {}),
+        ...(result.outputFile && outputWasShortened ? { outputFile: result.outputFile } : {}),
       }
     },
     toModelOutput: toTextModelOutput(formatCodeExecutionOutput),
@@ -500,7 +514,8 @@ process.stdout.write(fs.realpathSync(filePath))
     toModelOutput: toTextModelOutput(formatDownloadOutput),
   }
 
-  const runtimeList = '- Bash\n- Node.js\n- PowerShell (Windows only; PowerShell 7 preferred, Windows PowerShell fallback)'
+  const runtimeList =
+    '- Bash\n- Node.js\n- PowerShell (Windows only; PowerShell 7 preferred, Windows PowerShell fallback)'
   const runtimeNames = 'Node.js, PowerShell, or Bash'
   const scriptLanguageGuidance = '- Use Node.js for most file-processing tasks.'
   const description = `

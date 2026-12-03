@@ -113,6 +113,120 @@ console.log(JSON.stringify(payload))
     expect(result).toEqual({ stdout: '', stderr: 'expected Windows stderr\n', exitCode: 7 })
   })
 
+  test('captures the complete exec output when the inline result is cut', async () => {
+    const capturePath = path.join(tmpdir(), `chatbox-exec-capture-${randomUUID()}.txt`)
+    const code = [
+      "const pad = 'x'.repeat(50)",
+      "for (let i = 1; i <= 1200; i++) console.log('line ' + i + ' ' + pad)",
+    ].join('\n')
+
+    const result = await execCode({
+      code,
+      language: 'node',
+      sessionId,
+      outputFilePath: capturePath,
+      captureRetainAboveBytes: 50_000,
+    })
+
+    try {
+      // The inline result keeps the existing tail-truncated shape, and the exit code is untouched.
+      expect(result.exitCode).toBe(0)
+      expect(result.outputTruncated).toBe(true)
+      expect(result.stdout).toMatch(/^\[Output truncated\. Showing last \d+ of 1201 lines\.\]/)
+      expect(result.stdout).not.toContain('line 1 xxx')
+      if (!result.outputFile) throw new Error('truncated exec output was not captured')
+      const lines = readFileSync(result.outputFile, 'utf8')
+        .split('\n')
+        .filter((line) => line.startsWith('line '))
+      expect(lines).toHaveLength(1200)
+      expect(lines[0]).toBe(`line 1 ${'x'.repeat(50)}`)
+      expect(lines[1199]).toBe(`line 1200 ${'x'.repeat(50)}`)
+    } finally {
+      rmSync(result.outputFile ?? capturePath, { force: true })
+    }
+  })
+
+  test('retains the capture when line-count truncation applies below the byte threshold', async () => {
+    const capturePath = path.join(tmpdir(), `chatbox-exec-lines-${randomUUID()}.txt`)
+    // 3,000 short lines: past the 2,000-line inline limit, far below the 50 KB byte limits.
+    const lineCount = 3_000
+
+    const result = await execCode({
+      code: `for (let i = 1; i <= ${lineCount}; i++) console.log('L' + i)`,
+      language: 'node',
+      sessionId,
+      outputFilePath: capturePath,
+      captureRetainAboveBytes: 50_000,
+    })
+
+    try {
+      expect(result.exitCode).toBe(0)
+      expect(result.outputTruncated).toBe(true)
+      expect(result.stdout).toMatch(/^\[Output truncated\. Showing last 2000 of 3001 lines\.\]/)
+      expect(Buffer.byteLength(result.stdout)).toBeLessThan(50_000)
+      if (!result.outputFile) throw new Error('line-count truncation left no output capture to recover from')
+      const captured = readFileSync(result.outputFile, 'utf8')
+        .split('\n')
+        .filter((line) => /^L\d+$/.test(line))
+      expect(captured).toEqual(Array.from({ length: lineCount }, (_, index) => `L${index + 1}`))
+      // The inline result keeps 2,000 split segments, one of which is the trailing empty line,
+      // so exactly the first 1,001 real lines are omitted - and all of them are in the capture.
+      const inlineLines = new Set(result.stdout.split('\n').filter((line) => /^L\d+$/.test(line)))
+      const omitted = captured.filter((line) => !inlineLines.has(line))
+      expect(omitted).toEqual(captured.slice(0, 1001))
+      expect(inlineLines.size).toBe(1999)
+    } finally {
+      rmSync(result.outputFile ?? capturePath, { force: true })
+    }
+  })
+
+  test('writes no capture when exec output fits inline', async () => {
+    const capturePath = path.join(tmpdir(), `chatbox-exec-small-${randomUUID()}.txt`)
+
+    const result = await execCode({
+      code: `console.log('short exec output')`,
+      language: 'node',
+      sessionId,
+      outputFilePath: capturePath,
+      captureRetainAboveBytes: 50_000,
+    })
+
+    expect(result).toMatchObject({ stdout: 'short exec output\n', exitCode: 0 })
+    expect(result).not.toHaveProperty('outputFile')
+    expect(result).not.toHaveProperty('outputTruncated')
+    expect(existsSync(capturePath)).toBe(false)
+  })
+
+  test('keeps the short inline preview plus full capture used by sandboxed commands', async () => {
+    const capturePath = path.join(tmpdir(), `chatbox-exec-preview-${randomUUID()}.txt`)
+    const code = [
+      "const pad = 'x'.repeat(50)",
+      "for (let i = 1; i <= 1200; i++) console.log('line ' + i + ' ' + pad)",
+    ].join('\n')
+
+    const result = await execCode({
+      code,
+      language: 'node',
+      sessionId,
+      outputFilePath: capturePath,
+      inlineBufferBytes: 6_000,
+    })
+
+    try {
+      expect(result.exitCode).toBe(0)
+      expect(result.stdout.length).toBeLessThanOrEqual(6_200)
+      expect(result.stdout).toContain('[Inline stdout preview truncated; see full output file]')
+      expect(result.outputTruncated).toBe(true)
+      if (!result.outputFile) throw new Error('sandboxed command output was not captured')
+      const lines = readFileSync(result.outputFile, 'utf8')
+        .split('\n')
+        .filter((line) => line.startsWith('line '))
+      expect(lines).toHaveLength(1200)
+    } finally {
+      rmSync(result.outputFile ?? capturePath, { force: true })
+    }
+  })
+
   test('executes PowerShell from stdin in the native working directory with Unicode paths', async () => {
     expect(resolveWindowsPowerShell()).not.toBeNull()
     const marker = `powershell-native-${randomUUID()}-中文`

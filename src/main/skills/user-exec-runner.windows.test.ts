@@ -168,6 +168,112 @@ describe.skipIf(process.platform !== 'win32')('user_exec on native Windows', () 
     })
   })
 
+  test('filters the complete raw output, not the 6 KB inline preview', async () => {
+    const tokenLine = `ZZ_UNIQUE_TAIL_MATCH ${'x'.repeat(40)}`
+    const command = [
+      'for ($i = 1; $i -le 1000; $i++) {',
+      '  Write-Output ("line $i " + (\'x\' * 40))',
+      '}',
+      `Write-Output '${tokenLine}'`,
+    ].join('\n')
+
+    // Baseline: the unfiltered host result is capped at the inline preview, so the last line
+    // never reaches the renderer. This is the bound output_filter must not inherit.
+    const unfiltered = await executeUserExecCommand({
+      command,
+      cwd: workDir,
+      injectBundledNode: false,
+      toolCallId: 'filter-baseline',
+    })
+    expect(unfiltered).toMatchObject({ success: true, exitCode: 0 })
+    expect(unfiltered.stdout.length).toBeLessThanOrEqual(6_000)
+    expect(unfiltered.stdout).not.toContain('ZZ_UNIQUE_TAIL_MATCH')
+    expect(unfiltered).not.toHaveProperty('outputFilter')
+    if (unfiltered.outputFile) rmSync(unfiltered.outputFile, { force: true })
+
+    const filtered = await executeUserExecCommand({
+      command,
+      cwd: workDir,
+      injectBundledNode: false,
+      toolCallId: 'filter-applied',
+      outputFilter: { patterns: ['ZZ_UNIQUE_TAIL_MATCH'], context_lines: 1 },
+    })
+
+    try {
+      expect(filtered).toMatchObject({ success: true, exitCode: 0 })
+      expect(filtered.stdout.replace(/\r/g, '').split('\n')).toEqual([`line 1000 ${'x'.repeat(40)}`, tokenLine, ''])
+      expect(filtered.stdout).not.toContain('skipped')
+      expect(filtered.outputFilter).toMatchObject({
+        patterns: ['ZZ_UNIQUE_TAIL_MATCH'],
+        contextLines: 1,
+        ignoreCase: false,
+        matchedLines: 1,
+        keptLines: 3,
+        totalLines: 1002,
+      })
+      if (!filtered.outputFile) throw new Error('a filtered command output was not captured')
+      const capture = readFileSync(filtered.outputFile, 'utf8')
+      expect(Buffer.byteLength(capture)).toBeGreaterThan(40_000)
+      expect(capture).toContain('line 1 xxxxxxxx')
+      expect(capture).toContain(tokenLine)
+    } finally {
+      if (filtered.outputFile) rmSync(filtered.outputFile, { force: true })
+    }
+  })
+
+  test('keeps the unfiltered capture when a filter excludes lines from a small output', async () => {
+    const command = "Write-Output 'KEEP_ME_LINE'; Write-Output 'HIDDEN_LINE_A'; Write-Output 'HIDDEN_LINE_B'; exit 7"
+
+    const filtered = await executeUserExecCommand({
+      command,
+      cwd: workDir,
+      injectBundledNode: false,
+      toolCallId: 'filter-small-retention',
+      outputFilter: { patterns: ['KEEP_ME_LINE'] },
+    })
+
+    expect(filtered).toMatchObject({ success: false, exitCode: 7 })
+    expect(filtered.stdout.trim()).toBe('KEEP_ME_LINE')
+    expect(filtered.stdout).not.toContain('HIDDEN_LINE_A')
+    expect(filtered.outputFilter).toMatchObject({ matchedLines: 1, keptLines: 1 })
+    if (!filtered.outputFile) throw new Error('the unfiltered output of a small filtered call was not retained')
+    try {
+      const capture = readFileSync(filtered.outputFile, 'utf8')
+      expect(capture).toContain('KEEP_ME_LINE')
+      expect(capture).toContain('HIDDEN_LINE_A')
+      expect(capture).toContain('HIDDEN_LINE_B')
+    } finally {
+      rmSync(filtered.outputFile, { force: true })
+    }
+
+    // Unfiltered small calls keep the existing contract: nothing was truncated, nothing captured.
+    const plain = await executeUserExecCommand({
+      command,
+      cwd: workDir,
+      injectBundledNode: false,
+      toolCallId: 'filter-small-plain',
+    })
+    expect(plain).toMatchObject({ success: false, exitCode: 7 })
+    expect(plain.stdout).toContain('HIDDEN_LINE_A')
+    expect(plain).not.toHaveProperty('outputFile')
+  })
+
+  test('keeps the timeout diagnostic when a filter excludes every output line', async () => {
+    const result = await executeUserExecCommand({
+      command: "Write-Output 'noisy progress line'; Start-Sleep -Seconds 5",
+      cwd: workDir,
+      injectBundledNode: false,
+      toolCallId: 'filter-timeout-note',
+      timeout: 1_000,
+      outputFilter: { patterns: ['ZZ_NOT_PRESENT'] },
+    })
+
+    expect(result).toMatchObject({ success: false, exitCode: null })
+    expect(result.stdout).toBe('')
+    expect(result.stderr).toContain('Command timed out (1s)')
+    expect(result.outputFilter).toMatchObject({ matchedLines: 0, totalLines: 2 })
+  })
+
   test('propagates the final native executable exit code', async () => {
     await expect(
       executeUserExecCommand({

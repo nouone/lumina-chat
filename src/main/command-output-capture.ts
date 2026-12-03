@@ -3,7 +3,9 @@ import { createWriteStream, existsSync, mkdirSync, readdirSync, rmSync, statSync
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 
-const INLINE_STREAM_PREVIEW_BYTES = 6_000
+/** Retention threshold: a capture is kept only when the inline preview could not hold it all. */
+export const COMMAND_INLINE_PREVIEW_BYTES = 6_000
+const INLINE_STREAM_PREVIEW_BYTES = COMMAND_INLINE_PREVIEW_BYTES
 export const MAX_COMMAND_OUTPUT_CAPTURE_BYTES = 10 * 1024 * 1024
 export const COMMAND_OUTPUT_CAPTURE_FAILED_MESSAGE = '[Full command output could not be saved]'
 const CAPTURE_MAX_AGE_MS = 7 * 24 * 60 * 60 * 1000
@@ -26,7 +28,12 @@ export interface CommandOutputCapture {
   onDrain(callback: () => void): void
   isLimitExceeded(): boolean
   isFailed(): boolean
-  finish(): Promise<string | undefined>
+  /**
+   * `retain: true` keeps the capture even when it is small enough that nothing needed
+   * truncating (a lossy inline result still has to stay recoverable). Otherwise retention falls
+   * back to the byte threshold, where the inline preview was genuinely cut.
+   */
+  finish(options?: { retain?: boolean }): Promise<string | undefined>
 }
 
 export function createCommandOutputCapturePath(toolCallId?: string): string {
@@ -39,6 +46,14 @@ export function createCommandOutputCapturePath(toolCallId?: string): string {
   mkdirSync(captureRoot, { recursive: true, mode: 0o700 })
   const safeToolCallId = toolCallId?.replace(/[^A-Za-z0-9_-]/g, '-').slice(0, 80) || 'command'
   return path.join(captureRoot, `${safeToolCallId}-${randomUUID()}.txt`)
+}
+
+export interface CommandOutputCaptureOptions {
+  /**
+   * Bytes of combined output below which the capture is deleted because the inline result was
+   * already complete. Defaults to the inline preview limit used by command executors.
+   */
+  retainAboveBytes?: number
 }
 
 /** Remove retained output captures after their short-lived session references have expired. */
@@ -58,7 +73,11 @@ export function cleanupStaleCommandOutputCaptures(options?: { now?: number; root
 }
 
 /** Stream complete command output to disk while the caller retains only a short in-memory preview. */
-export function createCommandOutputCapture(outputFilePath: string): CommandOutputCapture {
+export function createCommandOutputCapture(
+  outputFilePath: string,
+  options: CommandOutputCaptureOptions = {}
+): CommandOutputCapture {
+  const retainAboveBytes = options.retainAboveBytes ?? INLINE_STREAM_PREVIEW_BYTES
   mkdirSync(path.dirname(outputFilePath), { recursive: true, mode: 0o700 })
   const stream = createWriteStream(outputFilePath, { flags: 'wx', mode: 0o600 })
   const sourceBytes = { stdout: 0, stderr: 0 }
@@ -119,14 +138,14 @@ export function createCommandOutputCapture(outputFilePath: string): CommandOutpu
     isFailed() {
       return failed
     },
-    async finish() {
+    async finish(options?: { retain?: boolean }) {
       if (!finished) {
         finished = true
         stream.end()
       }
       await completion
-      const previewWasTruncated = Object.values(sourceBytes).some((bytes) => bytes > INLINE_STREAM_PREVIEW_BYTES)
-      if (failed || !previewWasTruncated) {
+      const previewWasTruncated = Object.values(sourceBytes).some((bytes) => bytes > retainAboveBytes)
+      if (failed || (!options?.retain && !previewWasTruncated)) {
         if (!failed || opened) rmSync(outputFilePath, { force: true })
         return undefined
       }

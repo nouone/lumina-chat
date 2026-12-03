@@ -1,3 +1,4 @@
+import type { CommandOutputFilterSummary, RawCommandOutputFilter } from '@shared/command-output-filter'
 import type { MarketplaceSkill, SkillInfo, SkillMetadata } from '@shared/types/skills'
 import type { UserExecApprovalSource } from '@shared/types/user-exec'
 
@@ -9,6 +10,8 @@ interface SkillScriptResult {
   cancelled?: boolean
   cwd?: string
   outputFile?: string
+  /** Set when the main process filtered the complete raw output. */
+  outputFilter?: CommandOutputFilterSummary
 }
 
 interface SkillInstallResult {
@@ -90,6 +93,7 @@ export const skillsController = {
       shell?: 'bash' | 'powershell'
       baseCwd?: string
       injectBundledNode?: boolean
+      outputFilter?: RawCommandOutputFilter
     }
   ): Promise<SkillScriptResult> {
     return window.electronAPI.invoke('skills:user-exec', { command, ...options })

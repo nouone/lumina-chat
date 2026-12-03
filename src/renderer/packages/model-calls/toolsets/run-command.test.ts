@@ -597,6 +597,330 @@ describe('run_command', () => {
   })
 })
 
+interface FilteredCommandResult {
+  success: boolean
+  exitCode: number | null
+  stdout: string
+  stderr: string
+  cwd: string
+  sandboxed: boolean
+  outputFile?: string
+  outputFilter?: Record<string, unknown>
+}
+
+async function executeCommand(
+  tool: unknown,
+  input: Record<string, unknown>,
+  toolCallId: string
+): Promise<FilteredCommandResult> {
+  const runner = tool as { execute?: (input: unknown, options: unknown) => PromiseLike<unknown> }
+  if (!runner.execute) throw new Error('run_command execute missing')
+  return (await runner.execute(input, { toolCallId, messages: [] })) as FilteredCommandResult
+}
+
+async function modelText(tool: unknown, output: unknown): Promise<string> {
+  const result = (await toModelOutput(tool, output)) as { value: string }
+  return result.value
+}
+
+describe('run_command output_filter', () => {
+  const noisyStdout = [
+    'build start',
+    ...Array.from({ length: 100 }, (_, index) => `noise ${index}`),
+    'FAIL src/a.ts:2:3 - expected 1 to be 2',
+    'build end',
+  ].join('\n')
+
+  function hostTool() {
+    return buildRunCommandTool({
+      sessionId: 'session-1',
+      platform: 'win32',
+      workingDirectories: ['C:\\workspace\\project'],
+      approvalMode: 'full_access',
+      requestSmartApproval: vi.fn(),
+    }).tool
+  }
+
+  test('sends the normalized filter to the host executor so it can run on complete raw output', async () => {
+    const tool = hostTool()
+    userExecMock.mockResolvedValueOnce({
+      success: false,
+      exitCode: 1,
+      stdout: 'FAIL src/a.ts:2:3 - expected 1 to be 2',
+      stderr: '',
+      outputFile: 'C:\\temp\\chatbox-command-output\\filtered.txt',
+      outputFilter: {
+        patterns: ['FAIL'],
+        contextLines: 1,
+        ignoreCase: false,
+        matchedLines: 1,
+        keptLines: 1,
+        totalLines: 1000,
+      },
+    })
+
+    const result = await executeCommand(
+      tool,
+      { command: 'pnpm test', output_filter: { patterns: ['FAIL'], context_lines: 1 } },
+      'tool-filter-dispatch'
+    )
+
+    expect(userExecMock.mock.calls[0]?.[1]).toMatchObject({
+      outputFilter: { patterns: ['FAIL'], contextLines: 1, ignoreCase: false },
+    })
+    expect(result).toMatchObject({
+      exitCode: 1,
+      stdout: 'FAIL src/a.ts:2:3 - expected 1 to be 2',
+      outputFile: 'C:\\temp\\chatbox-command-output\\filtered.txt',
+      outputFilter: { matchedLines: 1, keptLines: 1, totalLines: 1000 },
+    })
+    const text = await modelText(tool, result)
+    expect(text).toContain(
+      'Output filter applied (patterns: "FAIL"; 1 context line; case-sensitive): showing 1 of 1000 lines; 1 matched.'
+    )
+    expect(text).toContain('The exit code is unchanged. The full output capture is unfiltered.')
+  })
+
+  test('does not re-filter text the host already filtered, and keeps the inline budget', async () => {
+    const tool = hostTool()
+    // A filter that keeps many long lines still exceeds the inline budget after filtering.
+    const filteredStdout = Array.from({ length: 400 }, (_, index) => `ERROR ${index} ${'y'.repeat(40)}`).join('\n')
+    userExecMock.mockResolvedValueOnce({
+      success: false,
+      exitCode: 1,
+      stdout: filteredStdout,
+      stderr: '',
+      outputFilter: {
+        patterns: ['ERROR'],
+        contextLines: 0,
+        ignoreCase: false,
+        matchedLines: 400,
+        keptLines: 400,
+        totalLines: 5000,
+      },
+    })
+
+    const result = await executeCommand(
+      tool,
+      { command: 'pnpm build', output_filter: { patterns: ['ERROR'] } },
+      'tool-filter-compacts-once'
+    )
+
+    expect(result.stdout.length + result.stderr.length).toBeLessThanOrEqual(12_000)
+    expect(result.stdout).toContain('ERROR 0 ')
+    expect(result.stdout).toContain('truncated')
+    expect(result).toMatchObject({ outputFilter: { matchedLines: 400, keptLines: 400, totalLines: 5000 } })
+  })
+
+  test('behaves exactly as before when output_filter is omitted', async () => {
+    const tool = hostTool()
+    userExecMock.mockResolvedValueOnce({ success: true, exitCode: 0, stdout: noisyStdout, stderr: 'warning line' })
+
+    const result = await executeCommand(tool, { command: 'pnpm test' }, 'tool-no-filter')
+
+    expect(userExecMock.mock.calls[0]?.[1]).not.toHaveProperty('outputFilter')
+    expect(result).toMatchObject({ stdout: noisyStdout, stderr: 'warning line' })
+    expect(result).not.toHaveProperty('outputFilter')
+    const text = await modelText(tool, result)
+    expect(text).not.toContain('Output filter')
+    expect(text).toContain(`Stdout:\n${noisyStdout}`)
+  })
+
+  test('states clearly when the filter matched nothing', async () => {
+    const tool = hostTool()
+    userExecMock.mockResolvedValueOnce({
+      success: true,
+      exitCode: 0,
+      stdout: '',
+      stderr: '',
+      outputFilter: {
+        patterns: ['nope'],
+        contextLines: 0,
+        ignoreCase: false,
+        matchedLines: 0,
+        keptLines: 0,
+        totalLines: 103,
+      },
+    })
+
+    const result = await executeCommand(
+      tool,
+      { command: 'pnpm test', output_filter: { patterns: ['nope'] } },
+      'tool-filter-empty'
+    )
+
+    expect(result).toMatchObject({
+      exitCode: 0,
+      stdout: '',
+      stderr: '',
+      outputFilter: { matchedLines: 0, keptLines: 0, totalLines: 103 },
+    })
+    const text = await modelText(tool, result)
+    expect(text).toContain('Exit code: 0')
+    expect(text).toContain('(no output)')
+    expect(text).toContain('none of the 103 output lines matched')
+    expect(text).toContain('Re-run without output_filter')
+  })
+
+  test('normalizes case-insensitive matching for the executor', async () => {
+    const tool = hostTool()
+    userExecMock.mockResolvedValueOnce({
+      success: false,
+      exitCode: 2,
+      stdout: 'Failure: something',
+      stderr: '',
+      outputFilter: {
+        patterns: ['failure'],
+        contextLines: 0,
+        ignoreCase: true,
+        matchedLines: 1,
+        keptLines: 1,
+        totalLines: 2,
+      },
+    })
+
+    const result = await executeCommand(
+      tool,
+      { command: 'pnpm test', output_filter: { patterns: ['failure'], ignore_case: true } },
+      'tool-filter-ignore-case'
+    )
+
+    expect(userExecMock.mock.calls[0]?.[1]).toMatchObject({
+      outputFilter: { patterns: ['failure'], contextLines: 0, ignoreCase: true },
+    })
+    expect(result).toMatchObject({
+      stdout: 'Failure: something',
+      outputFilter: { matchedLines: 1, keptLines: 1, totalLines: 2, ignoreCase: true },
+    })
+    expect(await modelText(tool, result)).toContain('patterns: "failure"; no context lines; case-insensitive')
+  })
+
+  test('filters locally when the executor did not apply the filter, and preserves the sandbox exit code', async () => {
+    const runCommand = vi.fn().mockResolvedValue({
+      exitCode: 7,
+      stdout: 'noise\nMATCH me\nnoise',
+      stderr: 'err-line',
+      cwd: '/workspace/project',
+    })
+    const { tool } = buildRunCommandTool({
+      sessionId: 'session-1',
+      platform: 'darwin',
+      provider: createProvider(runCommand),
+      ensureSandbox: vi.fn().mockResolvedValue({ success: true }),
+      workingDirectories: ['/workspace/project'],
+      approvalMode: 'smart',
+      requestSmartApproval: vi.fn(),
+    })
+
+    const result = await executeCommand(
+      tool,
+      { command: 'make', output_filter: { patterns: ['MATCH', 'err'], context_lines: 1 } },
+      'tool-sandbox-filter'
+    )
+
+    expect(result).toMatchObject({
+      success: false,
+      exitCode: 7,
+      sandboxed: true,
+      stdout: 'noise\nMATCH me\nnoise',
+      stderr: 'err-line',
+      outputFilter: { matchedLines: 2, keptLines: 4, totalLines: 4 },
+    })
+    expect(runCommand.mock.calls[0]?.[0]).not.toHaveProperty('outputFilter')
+    expect(userExecMock).not.toHaveBeenCalled()
+  })
+
+  test('keeps matching lines verbatim with context and counts what was filtered', async () => {
+    const runCommand = vi.fn().mockResolvedValue({
+      exitCode: 1,
+      stdout: noisyStdout,
+      stderr: '',
+      cwd: '/workspace/project',
+    })
+    const { tool } = buildRunCommandTool({
+      sessionId: 'session-1',
+      platform: 'darwin',
+      provider: createProvider(runCommand),
+      ensureSandbox: vi.fn().mockResolvedValue({ success: true }),
+      workingDirectories: ['/workspace/project'],
+      approvalMode: 'smart',
+      requestSmartApproval: vi.fn(),
+    })
+
+    const result = await executeCommand(
+      tool,
+      { command: 'pnpm test', output_filter: { patterns: ['FAIL', 'build start'], context_lines: 1 } },
+      'tool-filter-context'
+    )
+
+    expect(result).toMatchObject({
+      success: false,
+      exitCode: 1,
+      stdout: [
+        'build start',
+        'noise 0',
+        '[... 98 lines skipped ...]',
+        'noise 99',
+        'FAIL src/a.ts:2:3 - expected 1 to be 2',
+        'build end',
+      ].join('\n'),
+      outputFilter: {
+        patterns: ['FAIL', 'build start'],
+        contextLines: 1,
+        ignoreCase: false,
+        matchedLines: 2,
+        keptLines: 5,
+        totalLines: 103,
+      },
+    })
+    const text = await modelText(tool, result)
+    expect(text).toContain(
+      'Output filter applied (patterns: "FAIL", "build start"; 1 context line; case-sensitive): showing 5 of 103 lines; 2 matched.'
+    )
+    expect(text).toContain('[... N lines skipped ...] marks omitted ranges')
+  })
+
+  test('rejects an invalid filter before the command runs', async () => {
+    const tool = hostTool()
+
+    await expect(
+      executeCommand(tool, { command: 'Get-Location', output_filter: { patterns: [''] } }, 'tool-filter-empty-pattern')
+    ).rejects.toThrow('output_filter.patterns must be non-empty literal substrings')
+    await expect(
+      executeCommand(
+        tool,
+        { command: 'Get-Location', output_filter: { patterns: ['ok'], context_lines: 9 } },
+        'tool-filter-context-range'
+      )
+    ).rejects.toThrow('output_filter.context_lines must be an integer from 0 to 5')
+    expect(userExecMock).not.toHaveBeenCalled()
+  })
+
+  test('documents output_filter in the model-facing schema', async () => {
+    const tool = hostTool()
+    const schema = asSchema(tool.inputSchema)
+    const jsonSchema = await schema.jsonSchema
+    const filterSchema = JSON.stringify(jsonSchema.properties?.output_filter)
+    expect(jsonSchema.properties?.output_filter).toMatchObject({ type: 'object', required: ['patterns'] })
+    expect(filterSchema).toContain('Literal substrings, not regular expressions')
+    expect(filterSchema).toContain('before truncation')
+    expect(filterSchema).toContain('like grep -C')
+
+    const cases: Array<[Record<string, unknown>, boolean]> = [
+      [{ command: 'ls', output_filter: { patterns: ['a', 'b'], context_lines: 2, ignore_case: true } }, true],
+      [{ command: 'ls', output_filter: { patterns: ['a'] } }, true],
+      [{ command: 'ls', output_filter: {} }, false],
+      [{ command: 'ls', output_filter: { patterns: [] } }, false],
+      [{ command: 'ls', output_filter: { patterns: ['a'], context_lines: 6 } }, false],
+      [{ command: 'ls', output_filter: { patterns: ['a'], regex: true } }, false],
+      [{ command: 'ls', output_filter: { patterns: ['x'.repeat(201)] } }, false],
+    ]
+    for (const [input, valid] of cases) {
+      expect((await schema.validate?.(input))?.success).toBe(valid)
+    }
+  })
+})
+
 describe('run_command capability contract', () => {
   const platforms = ['win32', 'darwin', 'linux'] as const
   const approvalModes: CommandApprovalMode[] = ['smart', 'always_ask', 'full_access']
