@@ -133,17 +133,26 @@ export function buildProgrammaticToolCallingTool(context: ProgrammaticToolCallin
 
   const description = `
 ## Programmatic Tool Calling
-Use \`run_program\` when several tool calls form one pipeline: loops over many files, search-then-read chains, batch checks, or any work whose intermediate results would bloat the conversation. The program receives async \`read_file\`, \`search_files\` and \`run_command\` functions with the same arguments, path rules and approval policies as the standalone tools.
+Prefer \`run_program\` without being asked whenever the task involves any of:
+- Multiple file searches or reads (two or more files, or many matches).
+- Repository exploration or dependency tracing (find X, then read where it is used, then read those).
+- Log analysis or bulk data processing across files.
+- Repetitive or dependent tool operations (loops, search-then-read chains, batch checks).
+- Work whose intermediate results are large and only the filtered or final answer matters.
+Prefer the standalone tools for simple, isolated operations: a single lookup, one file read, one command. Do not wrap a trivial one-call task in run_program.
+The program receives async \`read_file\`, \`search_files\` and \`run_command\` functions with the same arguments, path rules and approval policies as the standalone tools.
 - Write an async JavaScript program and \`return\` one final value; that value and the program's console output are all you receive back.
 - Intermediate tool results never enter the conversation. Print progress sparingly with console.log; it is kept with the final result and in the execution log.
 - Each tool call is subject to the session approval policy. A call that needs user approval pauses the whole program; after the answer the program continues from that exact point, and completed calls are not repeated.
-- Limits: ${PTC_MAX_TIMEOUT_MS / 1000}s maximum runtime, bounded tool-call count and output sizes. Prefer standalone tools for a single lookup.
+- Limits: ${PTC_MAX_TIMEOUT_MS / 1000}s maximum runtime, bounded tool-call count and output sizes.
 `
 
   const tool: ToolSet[string] = {
     description:
       'Run a JavaScript program with read_file, search_files and run_command as async functions. ' +
-      'Use for multi-step pipelines (loops, conditionals, parallel batches) so only the final result enters the conversation. ' +
+      'Prefer it for multi-file searches or reads, repository exploration and dependency tracing, log or bulk data processing, ' +
+      'repetitive or dependent tool operations, and tasks where only a filtered final answer matters, so intermediate results stay out of the conversation. ' +
+      'Use the standalone tools for simple, isolated operations. ' +
       'Every call inside the program goes through the normal tool permissions and approval flow.',
     inputSchema: validatedToolSchema({
       type: 'object',

@@ -606,6 +606,10 @@ When you create a Git commit that includes code changes, append this exact trail
         sendBridgeResume: (message) => platform.sandboxPtcBridgeResume!(message),
       })
       tools.run_program = ptcToolSet.tool
+      instructions += `
+## Choosing Between Tools
+Use run_program proactively for multi-file searches or reads, repository exploration and dependency tracing, log or bulk data processing, repetitive or dependent tool operations, and tasks where intermediate results are large and only the final or filtered answer matters. Use standalone tools for simple, isolated operations. Never require the user to ask for run_program, and do not force it on trivial single-call tasks.
+`
       instructions += ptcToolSet.description
     }
   }
