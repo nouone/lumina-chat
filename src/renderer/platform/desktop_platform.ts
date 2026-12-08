@@ -458,6 +458,30 @@ export default class DesktopPlatform implements Platform {
     return this.ipc.invoke('sandbox:kill', params)
   }
 
+  public async sandboxPtcExec(params: import('@shared/ptc/protocol').PtcExecParams) {
+    return this.ipc.invoke('sandbox:ptc-exec', params)
+  }
+
+  public async sandboxPtcCancel(params: import('@shared/ptc/protocol').PtcCancelParams) {
+    return this.ipc.invoke('sandbox:ptc-cancel', params)
+  }
+
+  public onPtcBridgeRequest(callback: (request: import('@shared/ptc/protocol').PtcBridgeRequest) => void) {
+    return this.ipc.onPtcBridgeRequest(callback)
+  }
+
+  public sandboxPtcBridgeResponse(message: import('@shared/ptc/protocol').PtcBridgeResponseMessage) {
+    this.ipc.sendPtcBridgeResponse(message)
+  }
+
+  public sandboxPtcBridgeResume(message: import('@shared/ptc/protocol').PtcBridgeResponseMessage) {
+    this.ipc.sendPtcBridgeResume(message)
+  }
+
+  public async sandboxPtcAttach(params: import('@shared/ptc/protocol').PtcAttachParams) {
+    return this.ipc.invoke('sandbox:ptc-attach', params)
+  }
+
   public async sandboxReset(params?: { sessionId?: string }) {
     return this.ipc.invoke('sandbox:reset', params)
   }

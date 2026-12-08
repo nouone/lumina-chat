@@ -1,5 +1,6 @@
 import type { LocalChatCall, LocalChatResult } from './local-chat-api'
 import type { BuiltInBrowserTabs } from './built-in-browser'
+import type { PtcBridgeRequest, PtcBridgeResponseMessage } from './ptc/protocol'
 
 export interface ElectronIPC {
   onLocalChatApiRequest: (handler: (call: LocalChatCall) => Promise<LocalChatResult>) => () => void
@@ -20,6 +21,12 @@ export interface ElectronIPC {
   // 内置 skill 后台同步完成（有更新）时由 main 推送，renderer 据此刷新 skill 列表与工具缓存
   onSkillsBuiltinUpdated: (callback: () => void) => () => void
   onBuiltInBrowserTabs: (callback: (tabs: BuiltInBrowserTabs) => void) => () => void
+  /** Programmatic Tool Calling: main pushes one bridge request per tool call made inside a running program. */
+  onPtcBridgeRequest: (callback: (request: PtcBridgeRequest) => void) => () => void
+  /** Programmatic Tool Calling: renderer answers one bridge request. */
+  sendPtcBridgeResponse: (message: PtcBridgeResponseMessage) => void
+  /** Programmatic Tool Calling: renderer delivers the post-approval result for a suspended call. */
+  sendPtcBridgeResume: (message: PtcBridgeResponseMessage) => void
 
   // Auto-updater events
   onUpdaterChecking: (callback: () => void) => () => void

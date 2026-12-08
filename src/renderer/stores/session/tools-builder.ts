@@ -28,6 +28,7 @@ import { buildFileTools, fileToolSetDescription } from '@/packages/model-calls/t
 import { buildFilesystemTools } from '@/packages/model-calls/toolsets/filesystem'
 import { getToolSet as getKBToolSet } from '@/packages/model-calls/toolsets/knowledge-base'
 import { asRecord, numberField, stringField, toTextModelOutput } from '@/packages/model-calls/toolsets/model-output'
+import { buildProgrammaticToolCallingTool } from '@/packages/model-calls/toolsets/programmatic-tool-calling'
 import { buildRunCommandTool } from '@/packages/model-calls/toolsets/run-command'
 import { remapPhantomHomePath } from '@/packages/model-calls/toolsets/sandbox-paths'
 import { getToolSet as getSessionAttachmentRagToolSet } from '@/packages/model-calls/toolsets/session-attachment-rag'
@@ -578,6 +579,35 @@ When you create a Git commit that includes code changes, append this exact trail
     })
     instructions += filesystemToolSet.description
     tools = { ...tools, ...filesystemToolSet.tools }
+  }
+
+  // Programmatic tool calling: registered additively when all three underlying tools
+  // exist and the desktop VM host is available. The bridge routes every in-program
+  // call through the same execute() closures registered above, so permissions and
+  // approvals are reused, never duplicated.
+  if (
+    includeAgentTools &&
+    platform.sandboxPtcExec &&
+    platform.sandboxPtcAttach &&
+    platform.onPtcBridgeRequest &&
+    platform.sandboxPtcBridgeResponse &&
+    platform.sandboxPtcBridgeResume
+  ) {
+    const ptcReadFile = codeExecToolSet?.tools.read_file
+    if (ptcReadFile && tools.search_files && tools.run_command) {
+      const ptcToolSet = buildProgrammaticToolCallingTool({
+        sessionId: options.sessionId ?? codeExecution?.sessionId,
+        tools: { read_file: ptcReadFile, search_files: tools.search_files, run_command: tools.run_command },
+        exec: (params) => platform.sandboxPtcExec!(params),
+        attach: (params) => platform.sandboxPtcAttach!(params),
+        ...(platform.sandboxPtcCancel ? { cancel: (cancelParams) => platform.sandboxPtcCancel!(cancelParams) } : {}),
+        onBridgeRequest: (callback) => platform.onPtcBridgeRequest!(callback),
+        sendBridgeResponse: (message) => platform.sandboxPtcBridgeResponse!(message),
+        sendBridgeResume: (message) => platform.sandboxPtcBridgeResume!(message),
+      })
+      tools.run_program = ptcToolSet.tool
+      instructions += ptcToolSet.description
+    }
   }
 
   // Skills tools: agent mode only, requires model support

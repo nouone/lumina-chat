@@ -1277,7 +1277,7 @@ ipcMain.handle('window:is-maximized', () => {
   return mainWindow?.isMaximized()
 })
 
-registerSandboxHandlers()
+registerSandboxHandlers(() => mainWindow)
 registerSkillsHandlers()
 registerOAuthHandlers()
 registerAgentPersonaHandlers()

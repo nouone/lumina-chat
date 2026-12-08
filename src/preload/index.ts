@@ -93,6 +93,13 @@ const electronHandler: ElectronIPC = {
   },
   onSkillsBuiltinUpdated: createListener('skills:builtin-updated'),
   onBuiltInBrowserTabs: createListener('built-in-browser:tabs'),
+  onPtcBridgeRequest: createListener('sandbox:ptc-bridge-request'),
+  sendPtcBridgeResponse: (message) => {
+    ipcRenderer.send('sandbox:ptc-bridge-response', message)
+  },
+  sendPtcBridgeResume: (message) => {
+    ipcRenderer.send('sandbox:ptc-bridge-resume', message)
+  },
 
   // Auto-updater events
   onUpdaterChecking: createListener('updater:checking'),

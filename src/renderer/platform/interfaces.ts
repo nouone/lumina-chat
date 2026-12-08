@@ -239,6 +239,21 @@ export interface Platform extends Storage {
   }): Promise<SandboxOperationResult>
   sandboxFind?(params: { dirPath: string; pattern?: string; sessionId?: string }): Promise<SandboxOperationResult>
   sandboxKill?(params?: { sessionId?: string; toolCallId?: string }): Promise<{ killed: boolean }>
+
+  // Programmatic Tool Calling (Desktop only): the isolated VM runs in main;
+  // every tool call inside the program is bridged back through this listener so
+  // the renderer's permission and approval machinery decides.
+  sandboxPtcExec?(params: import('@shared/ptc/protocol').PtcExecParams): Promise<
+    import('@shared/ptc/protocol').PtcExecOutcome
+  >
+  sandboxPtcCancel?(params: import('@shared/ptc/protocol').PtcCancelParams): Promise<{ cancelled: boolean }>
+  onPtcBridgeRequest?(callback: (request: import('@shared/ptc/protocol').PtcBridgeRequest) => void): () => void
+  sandboxPtcBridgeResponse?(message: import('@shared/ptc/protocol').PtcBridgeResponseMessage): void
+  sandboxPtcBridgeResume?(message: import('@shared/ptc/protocol').PtcBridgeResponseMessage): void
+  /** Re-attach to an execution suspended at an approval boundary; resolves with the final outcome. */
+  sandboxPtcAttach?(params: import('@shared/ptc/protocol').PtcAttachParams): Promise<
+    import('@shared/ptc/protocol').PtcExecOutcome
+  >
   sandboxReset?(params?: { sessionId?: string }): Promise<{ success: boolean; error?: string }>
   sandboxStatus?(params?: {
     sessionId?: string
