@@ -1,0 +1,170 @@
+PROPS API COMPATIBILITY SPECS — Missing Fields for Port 8080 (Lamina 0.5)
+Generated: 2026-12-05
+Source: live GET /props on http://127.0.0.1:8080 vs client parsers in
+  src/renderer/utils/model-detector.ts (Detect Model button)
+  src/shared/models/utils/conversation-cache.ts (runtime control routes)
+
+=============================================================================
+CURRENT SERVER STATE (port 8080, Lamina 0.5, qwen4-35b-a3b-ud-q5_k_m)
+=============================================================================
+  build_info: "Lamina 0.5"                                -> OK
+  n_ctx: 787288                                           -> OK
+  modalities.vision: true                                 -> OK
+  chat_template_caps.supports_tools: true                 -> OK
+  chat_template_caps.supports_reasoning_effort: ABSENT    -> reasoning not detected
+  capabilities.conversation_cache.supported: true         -> OK
+  capabilities.conversation_cache.mode: ABSENT            -> no mode shown
+  capabilities.conversation_cache.naming: ABSENT          -> not recorded
+  capabilities.conversation_cache.deletion: ABSENT        -> not recorded
+  set_name: { endpoint: "/api/prompt-title", parameter: "hash" }
+      -> REJECTED: missing name_parameter (naming disabled at runtime)
+  delete: { endpoint: "/api/prompt-title", parameter: "hash" }
+      -> parses minimally (deletion route usable), but endpoint is shared
+         with get/set_name and lacks formats/location fields
+
+=============================================================================
+1. set_name DESCRIPTOR — currently broken (naming disabled)
+=============================================================================
+Current (rejected — name_parameter missing):
+  "set_name": { "endpoint": "/api/prompt-title", "parameter": "hash" }
+
+Required shape:
+  "set_name": {
+    "endpoint": "/api/conversation-name",
+    "method": "POST",
+    "location": "json_body",
+    "hash_parameter": "hash",
+    "name_parameter": "name",
+    "formats": ["lowercase_sha256_hex", "cache_pill_id"],
+    "pill_id_max_length": 8
+  }
+
+Rules:
+  - hash_parameter and name_parameter must both be present, single-token
+    (<=64 chars, no whitespace/control chars), and DISTINCT from each other.
+  - endpoint must be a relative path (/...), no scheme/authority/query.
+  - method may be omitted (defaults to POST) but must not be anything else.
+  - formats optional; if omitted the client assumes full-hash only.
+    Recognized values: "lowercase_sha256_hex", "cache_pill_id".
+  - pill_id_max_length optional positive integer.
+
+=============================================================================
+2. delete DESCRIPTOR — currently parses, but should be completed
+=============================================================================
+Current (accepted minimally):
+  "delete": { "endpoint": "/api/prompt-title", "parameter": "hash" }
+
+Recommended full shape:
+  "delete": {
+    "endpoint": "/api/cache-delete",
+    "method": "POST",
+    "location": "json_body",
+    "parameter": "hash",
+    "formats": ["lowercase_sha256_hex", "cache_pill_id"],
+    "pill_id_max_length": 8
+  }
+
+Only endpoint + parameter are required; the rest are optional.
+Note: the current server reuses /api/prompt-title for get/set_name/delete —
+that works but is ambiguous; distinct endpoints are cleaner.
+
+=============================================================================
+3. TOP-LEVEL CACHE BOOLEANS — currently absent
+=============================================================================
+  "conversation_cache": {
+    "supported": true,
+    "mode": "hybrid",
+    "naming": true,
+    "deletion": true,
+    ...
+  }
+
+  - mode: free-form string (e.g. "hybrid", "kv-offload") — shown in the
+    Detect Model summary; any value is accepted.
+  - naming / deletion: booleans. BOTH the boolean AND a valid descriptor
+    are required for the feature to enable — so these should only be true
+    once items 1-2 are in place.
+
+=============================================================================
+4. OPTIONAL: identity BLOCK (documents the cache-key recipe)
+=============================================================================
+Not parsed by the client for detection, but advertises the key recipe:
+  "identity": {
+    "parameter": "lamina_conversation_id",
+    "location": "json_body",
+    "endpoints": ["/v1/chat/completions", "/v1/messages", "/v1/responses"],
+    "type": "string",
+    "format": "non_empty",
+    "hash": { "overridden_by": "client_metadata.x-codex-turn-metadata.thread_id" }
+  }
+
+Cache key = SHA-256("client:" + session_id) as lowercase hex.
+
+=============================================================================
+5. OPTIONAL: supports_reasoning_effort (separate from cache)
+=============================================================================
+Port 8080 also lacks this in chat_template_caps, so the thinking-effort
+selector won't be enabled:
+  "chat_template_caps": {
+    ...,
+    "supports_reasoning_effort": true
+  }
+
+Only set this if the chat template actually accepts a reasoning_effort
+parameter — the client trusts the flag blindly and will set
+reasoningControl: 'strata'.
+
+=============================================================================
+MINIMAL FULLY-WORKING TARGET
+=============================================================================
+  "capabilities": {
+    "conversation_cache": {
+      "supported": true,
+      "mode": "hybrid",
+      "naming": true,
+      "deletion": true,
+      "set_name": { "endpoint": "/api/conversation-name", "hash_parameter": "hash", "name_parameter": "name" },
+      "delete": { "endpoint": "/api/cache-delete", "parameter": "hash" }
+    }
+  }
+
+=============================================================================
+REFERENCE: FULL LIVE-LAMINA /props FIXTURE (captured 2026-12-03)
+=============================================================================
+  "capabilities": {
+    "conversation_cache": {
+      "supported": true,
+      "mode": "hybrid",
+      "deletion": true,
+      "naming": true,
+      "identity": {
+        "parameter": "lamina_conversation_id",
+        "location": "json_body",
+        "endpoints": ["/v1/chat/completions", "/v1/messages", "/v1/responses"],
+        "type": "string",
+        "format": "non_empty",
+        "example": "<compact:session_id>",
+        "hash": { "overridden_by": "client_metadata.x-codex-turn-metadata.thread_id" }
+      },
+      "delete": {
+        "endpoint": "/api/cache-delete",
+        "method": "POST",
+        "parameter": "hash",
+        "location": "json_body",
+        "format": "lowercase_sha256_hex",
+        "formats": ["lowercase_sha256_hex", "cache_pill_id"],
+        "pill_id_max_length": 8,
+        "errors": { "malformed": 400, "unknown_pill_id": 404, "ambiguous_pill_id": 409 }
+      },
+      "set_name": {
+        "endpoint": "/api/conversation-name",
+        "method": "POST",
+        "location": "json_body",
+        "hash_parameter": "hash",
+        "name_parameter": "name",
+        "formats": ["lowercase_sha256_hex", "cache_pill_id"],
+        "pill_id_max_length": 8,
+        "errors": { "malformed": 400, "unknown_pill_id": 404, "ambiguous_pill_id": 409 }
+      }
+    }
+  }

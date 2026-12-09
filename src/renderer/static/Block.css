@@ -1,0 +1,275 @@
+.msg-block {
+  /* Body size follows the user's font setting; reading rhythm lives here. */
+  font-size: var(--chatbox-msg-font-size, 16px);
+  line-height: 1.7;
+  letter-spacing: 0.1px;
+
+  /* 避免用户复制时，复制到文字的样式 */
+  -webkit-user-select: text;
+  user-select: text;
+
+  /* Markdown hierarchy: sections read as steps, not shouting. */
+  .msg-content h1,
+  .msg-content h2,
+  .msg-content h3,
+  .msg-content h4,
+  .msg-content h5,
+  .msg-content h6 {
+    line-height: 1.35;
+    letter-spacing: normal;
+    color: var(--chatbox-tint-primary);
+  }
+  .msg-content h1 {
+    font-size: 1.35em;
+    font-weight: 650;
+    margin: 1.25rem 0 0.5rem 0;
+  }
+  .msg-content h2 {
+    font-size: 1.2em;
+    font-weight: 650;
+    margin: 1.1rem 0 0.45rem 0;
+  }
+  .msg-content h3 {
+    font-size: 1.1em;
+    font-weight: 600;
+    margin: 1rem 0 0.4rem 0;
+  }
+  .msg-content h4,
+  .msg-content h5,
+  .msg-content h6 {
+    font-size: 1em;
+    font-weight: 600;
+    margin: 0.9rem 0 0.35rem 0;
+  }
+  .msg-content h1:first-child,
+  .msg-content h2:first-child,
+  .msg-content h3:first-child,
+  .msg-content h4:first-child {
+    margin-top: 0.25rem;
+  }
+
+  .msg-content p {
+    margin: 1rem 0 1rem 0;
+  }
+  /* Headings, lists and media keep a steady gap to the paragraph after them. */
+  .msg-content h1 + p,
+  .msg-content h2 + p,
+  .msg-content h3 + p,
+  .msg-content h4 + p,
+  .msg-content ol + p,
+  .msg-content ul + p,
+  .msg-content table + p {
+    margin-top: 0.5rem;
+  }
+  .msg-content > p:first-child {
+    margin-top: 0.25rem;
+  }
+  .msg-content > p:last-child,
+  .msg-content > div:last-child > p:last-child {
+    margin-bottom: 0.25rem;
+  }
+
+  .msg-content strong {
+    font-weight: 650;
+    color: var(--chatbox-tint-primary);
+  }
+
+  .msg-content ol {
+    padding-inline-start: 25px;
+    margin: 0.75rem 0;
+  }
+
+  .msg-content ul {
+    padding-inline-start: 25px;
+    margin: 0.75rem 0;
+  }
+  .msg-content li + li {
+    margin-top: 0.25rem;
+  }
+  .msg-content li > p {
+    margin: 0.25rem 0;
+  }
+
+  .msg-content blockquote {
+    margin: 0.9rem 0;
+    padding: 0.1rem 0 0.1rem 1rem;
+    border-left: 3px solid var(--chatbox-border-secondary);
+    color: var(--chatbox-tint-secondary);
+  }
+
+  .msg-content img {
+    width: 100%;
+    max-width: 40rem;
+  }
+  .msg-content {
+    min-width: 0;
+    max-width: 100%;
+    overflow-x: auto;
+  }
+  /* Flat replies on the canvas read a touch softer than pure palette primary. */
+  &.assistant-msg .msg-content {
+    color: color-mix(in srgb, var(--chatbox-tint-primary) 92%, transparent);
+  }
+  &.assistant-msg .msg-content strong {
+    color: var(--chatbox-tint-primary);
+  }
+
+  .msg-content hr {
+    border: none;
+    height: 1px;
+    background-color: var(--chatbox-border-primary);
+    transform: scaleY(0.5);
+    transform-origin: center;
+    margin: 1.25rem 0;
+  }
+}
+
+.msg-content-small {
+  line-height: 1.5;
+}
+.msg-content-small p {
+  margin: 0.3rem 0 0.2rem 0;
+}
+
+/* Bubble layout: keep user message links readable on the selected bubble fill. */
+.bubble-user-msg .msg-content a {
+  color: var(--chatbox-bubble-user-ink, var(--chatbox-tint-white));
+  text-decoration: underline;
+}
+
+.bubble-user-msg .msg-content a:visited {
+  color: var(--chatbox-bubble-user-ink, var(--chatbox-tint-white));
+}
+
+.bubble-user-msg .msg-content a:hover {
+  color: var(--chatbox-bubble-user-ink, var(--chatbox-tint-white));
+  text-decoration: underline;
+}
+
+.bubble-user-msg .msg-content .inline-code {
+  background-color: color-mix(in srgb, #3b3b3b 30%, transparent);
+}
+
+.code-block-container,
+.code-block-header,
+.shiki-code-wrapper,
+.shiki-code-fallback pre {
+  background-color: var(--chatbox-background-primary);
+}
+
+.shiki-code-wrapper pre.shiki {
+  background-color: var(--chatbox-background-primary) !important;
+}
+
+/* Assistant replies sit on the canvas now; code blocks take the secondary
+   surface so they still separate from the reading column. */
+.assistant-msg .code-block-container,
+.assistant-msg .code-block-header,
+.assistant-msg .shiki-code-wrapper,
+.assistant-msg .shiki-code-fallback pre {
+  background-color: var(--chatbox-background-secondary);
+}
+
+.assistant-msg .shiki-code-wrapper pre.shiki {
+  background-color: var(--chatbox-background-secondary) !important;
+}
+
+/* // markdown table */
+.msg-block {
+  table {
+    background-color: var(--chatbox-background-primary);
+    margin: 0.75rem 0 var(--chatbox-spacing-md);
+    border-collapse: separate;
+    border-spacing: 0;
+    font-size: 1em;
+    line-height: 1.45;
+    border: 1px solid var(--chatbox-border-primary);
+    border-radius: var(--chatbox-radius-lg);
+    overflow: hidden;
+  }
+  table th,
+  table td {
+    padding: 0.45em 1.1em;
+    border-right: 1px solid var(--chatbox-border-primary);
+    border-bottom: 1px solid var(--chatbox-border-primary);
+    text-align: center;
+  }
+  table th:last-child,
+  table td:last-child {
+    border-right: none;
+  }
+  table tr:last-child td {
+    border-bottom: none;
+  }
+  table th {
+    background-color: var(--chatbox-background-secondary);
+    font-weight: 600;
+    color: var(--chatbox-tint-primary);
+  }
+  table tr:nth-child(even) {
+    background-color: var(--chatbox-background-gray-secondary);
+  }
+}
+
+/* // message */
+html[data-theme="light"] {
+  .assistant-msg {
+    /* background-color: #fafafa; */
+  }
+  /* // .system-msg {
+    //     background-color: #fafafa;
+    // } */
+}
+html[data-theme="dark"] {
+  .assistant-msg {
+    /* background-color: #212121; */
+  }
+  /* // .system-msg { */
+  /* //     background-color: #212121; */
+  /* // } */
+}
+
+.loading {
+  width: 20px;
+  height: 20px;
+  border: 2px solid #1976d2;
+  border-bottom-color: transparent;
+  border-radius: 50%;
+  display: inline-block;
+  box-sizing: border-box;
+  animation: loadingrotation 0.4s linear infinite;
+}
+
+.chatbox-streaming-text-fade,
+[data-streaming-fade-key] {
+  display: inline;
+  position: relative;
+  animation: chatbox-streaming-text-fade 300ms ease-out both;
+}
+
+@keyframes chatbox-streaming-text-fade {
+  from {
+    opacity: 0;
+    top: 2px;
+  }
+  to {
+    opacity: 1;
+    top: 0;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .chatbox-streaming-text-fade,
+  [data-streaming-fade-key] {
+    animation: none;
+  }
+}
+
+@keyframes loadingrotation {
+  0% {
+    transform: rotate(0deg);
+  }
+  100% {
+    transform: rotate(360deg);
+  }
+}

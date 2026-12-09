@@ -1,0 +1,220 @@
+<!DOCTYPE html>
+<html>
+  <head>
+    <meta charset="utf-8" />
+    <meta
+      name="viewport"
+      content="%VIEWPORT_CONTENT%"
+    />
+    <meta name="apple-mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-title" content="Lumina Chat" />
+    <meta name="theme-color" content="#000000" />
+    <meta
+      name="description"
+      content="Local-first AI chat: bring your own endpoint, local Whisper dictation, Kokoro read-aloud, and phone continuation of desktop chats."
+    />
+    <link rel="apple-touch-icon" href="/logo192.png" />
+    <link rel="icon" href="/favicon.ico" sizes="any" />
+    <title>Lumina Chat</title>
+    <script>
+      // The source HTML is a Vite entry and cannot run when opened as file:// in a browser.
+      // Electron also loads this file through file://, so its preload bridge must bypass this guard.
+      // Show a useful message instead of leaving the splash screen on screen forever.
+      if (window.location.protocol === 'file:' && !window.electronAPI) {
+        window.addEventListener('DOMContentLoaded', function () {
+          var root = document.getElementById('root')
+          var splash = document.querySelector('.splash-screen')
+          if (splash) splash.remove()
+          if (root) {
+            root.innerHTML =
+              '<div class="startup-error">Lumina Chat needs to be started through a web server. Run <code>pnpm dev:web:standalone</code> and open <code>http://localhost:1212</code>.</div>'
+          }
+        })
+      }
+    </script>
+    <script>
+      var initialTheme = localStorage.getItem("initial-theme");
+      if (initialTheme === "light" || initialTheme === "dark") {
+        document.documentElement.setAttribute("data-theme", initialTheme);
+        document.documentElement.setAttribute(
+          "data-mantine-color-scheme",
+          initialTheme
+        );
+      }
+    </script>
+    <style>
+      html[data-theme="dark"] {
+        background-color: #242424;
+      }
+
+      .splash-screen {
+        position: fixed;
+        z-index: 99999;
+        top: 0;
+        left: 0;
+        height: 100%;
+        width: 100%;
+        display: flex;
+        flex-direction: column;
+        justify-content: center;
+        align-items: center;
+        opacity: 1;
+        background-color: #fff;
+        overflow: hidden;
+      }
+      html[data-theme="dark"] .splash-screen {
+        background-color: #242424;
+      }
+
+      .splash-screen-top {
+        flex: 2;
+      }
+      .splash-screen-bottom {
+        flex: 3;
+        width: 100%;
+        position: relative;
+      }
+      .splash-screen-content {
+        flex: 0 0 auto;
+        position: relative;
+      }
+
+      .splash-screen-logo {
+        display: block;
+        color: #495057;
+      }
+      html[data-theme="dark"] .splash-screen-logo {
+        color: #ced4da;
+      }
+
+      .splash-screen-logo-bg {
+        position: absolute;
+        z-index: -1;
+        top: 50%;
+        left: 50%;
+        transform: translate(-50%, -50%);
+        color: #dee2e6;
+      }
+      html[data-theme="dark"] .splash-screen-logo-bg {
+        color: #495057;
+      }
+
+      .splash-screen-fade-out {
+        animation: fade-out 0.5s ease-in-out forwards;
+      }
+
+      @keyframes fade-out {
+        from {
+          opacity: 1;
+        }
+        to {
+          opacity: 0;
+        }
+      }
+
+      .startup-error {
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        min-height: 100vh;
+        padding: 24px;
+        color: #495057;
+        font: 16px/1.5 system-ui, sans-serif;
+        text-align: center;
+      }
+    </style>
+  </head>
+
+  <body>
+    <div id="root"></div>
+    <div class="splash-screen">
+      <div class="splash-screen-top"></div>
+      <div class="splash-screen-content">
+        <div class="splash-screen-logo" style="font: 600 26px system-ui, sans-serif">Lumina Chat</div>
+
+        <svg
+          class="splash-screen-logo-bg"
+          width="660"
+          height="660"
+          viewBox="0 0 660 660"
+          fill="none"
+          xmlns="http://www.w3.org/2000/svg"
+        >
+          <circle
+            opacity="0.6"
+            cx="331"
+            cy="330"
+            r="229.75"
+            stroke="currentColor"
+            stroke-width="0.5"
+          />
+          <circle
+            opacity="0.5"
+            cx="330"
+            cy="330"
+            r="254.75"
+            stroke="currentColor"
+            stroke-width="0.5"
+          />
+          <circle
+            opacity="0.8"
+            cx="330"
+            cy="330"
+            r="179.75"
+            stroke="currentColor"
+            stroke-width="0.5"
+          />
+          <circle
+            opacity="0.9"
+            cx="331"
+            cy="330"
+            r="154.75"
+            stroke="currentColor"
+            stroke-width="0.5"
+          />
+          <circle
+            cx="330"
+            cy="330"
+            r="129.75"
+            stroke="currentColor"
+            stroke-width="0.5"
+          />
+          <circle
+            opacity="0.7"
+            cx="331"
+            cy="330"
+            r="204.75"
+            stroke="currentColor"
+            stroke-width="0.5"
+          />
+          <circle
+            opacity="0.4"
+            cx="331"
+            cy="330"
+            r="279.75"
+            stroke="currentColor"
+            stroke-width="0.5"
+          />
+          <circle
+            opacity="0.3"
+            cx="330"
+            cy="330"
+            r="304.75"
+            stroke="currentColor"
+            stroke-width="0.5"
+          />
+          <circle
+            opacity="0.2"
+            cx="330"
+            cy="330"
+            r="329.75"
+            stroke="currentColor"
+            stroke-width="0.5"
+          />
+        </svg>
+      </div>
+      <div class="splash-screen-bottom" id="log-root"></div>
+    </div>
+    <script type="module" src="./index.tsx"></script>
+  </body>
+</html>

@@ -1,0 +1,133 @@
+# Fork identity defaults. electron-builder.wao.yml overrides these for the
+# delivered installer; these values exist so a bare `electron-builder` run
+# (the `package` / `electron:publish-*` scripts) cannot produce an artifact
+# impersonating upstream Chatbox or target its appId.
+productName: Lumina Chat
+appId: local.wao
+# Match packages/chatbox-i18n/src/languages.ts using Windows/Linux locale filenames.
+electronLanguages:
+  - en-US
+  - zh-CN
+  - zh-TW
+  - ja
+  - ko
+  - ru
+  - de
+  - fr
+  - pt-PT
+  - es
+  - ar
+  - it
+  - sv
+  - nb
+  - tr
+asar: true
+asarUnpack:
+  - "**/*.{node,dll}"
+  - "**/node_modules/libsql/**"
+  # node-pty spawns its helpers from the package directory; unpack the whole
+  # package so the ConPTY agent and OpenConsole.exe are usable at runtime.
+  - "**/node_modules/node-pty/**"
+files:
+  - "dist"
+  # Wao removed Sentry/crash reporting: source maps and rollup stats serve no
+  # runtime purpose here and cost ~100MB per installer (93MB maps + 8MB stats).
+  # Re-enable these lines if server-side stack symbolication ever returns.
+  - "!dist/**/*.map"
+  - "!dist/**/stats.html"
+  - "node_modules"
+  - "!node_modules/@types"
+  - "!node_modules/undici-types"
+  - "package.json"
+
+beforePack: .erb/scripts/ensure-app-deps.cjs
+afterPack: .erb/scripts/after-pack.cjs
+afterSign: .erb/scripts/notarize.js
+
+# releaseInfo:
+#   releaseNotes: See the changelog for details
+
+mac:
+  # macOS uses .lproj names; electron-builder matches them exactly.
+  electronLanguages:
+    - en
+    - zh_CN
+    - zh_TW
+    - ja
+    - ko
+    - ru
+    - de
+    - fr
+    - pt_PT
+    - es
+    - ar
+    - it
+    - sv
+    - nb
+    - tr
+  notarize: false
+  category: public.app-category.developer-tools
+  target:
+    target: default
+    arch:
+      - arm64
+      - x64
+  type: distribution
+  hardenedRuntime: true
+  entitlements: assets/entitlements.mac.plist
+  entitlementsInherit: assets/entitlements.mac.plist
+  gatekeeperAssess: false
+
+dmg:
+  contents:
+    - x: 130
+      y: 220
+    - x: 410
+      y: 220
+      type: link
+      path: /Applications
+
+win:
+  target:
+    - target: nsis
+      arch:
+        - x64
+        - arm64
+  verifyUpdateCodeSignature: false
+  # Literal name, not ${productName}: the display name contains a space.
+  artifactName: LuminaChat-${version}-Setup.${ext}
+  signtoolOptions:
+    signingHashAlgorithms:
+      - sha256
+
+nsis:
+  oneClick: false
+  allowToChangeInstallationDirectory: true
+  include: assets/installer.nsh
+
+linux:
+  target:
+    - target: AppImage
+      arch:
+        - x64
+        - arm64
+    - target: deb
+      arch:
+        - x64
+        - arm64
+  category: Development
+  artifactName: LuminaChat-${version}-${arch}.${ext}
+
+directories:
+  app: release/app
+  buildResources: assets
+  output: release/build
+
+extraResources:
+  - ./assets/**
+
+# Upstream Chatbox auto-update bucket (chatbox R2). Deliberately disabled: this
+# fork does not publish there, and `electron:publish-*` scripts run against this
+# config by default, so leaving it enabled would upload fork artifacts to the
+# upstream feed. Re-add a provider block here if the fork gets its own feed.
+publish: null

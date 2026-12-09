@@ -1,0 +1,26 @@
+{
+  "name": "wao",
+  "productName": "Lumina Chat",
+  "version": "1.0.0",
+  "description": "Lumina Chat desktop client",
+  "author": {
+    "name": "Wao Contributors",
+    "email": "4097153+nouone@users.noreply.github.com",
+    "url": "https://github.com/nouone"
+  },
+  "main": "./dist/main/main.js",
+  "scripts": {
+    "rebuild": "node ../../.erb/scripts/electron-rebuild.cjs",
+    "postinstall": "pnpm run rebuild && node ../../.erb/scripts/patch-libsql.cjs"
+  },
+  "dependencies": {
+    "@anthropic-ai/sandbox-runtime": "^0.0.54",
+    "@libsql/client": "^0.15.6",
+    "node-pty": "^1.1.0"
+  },
+  "overrides": {
+    "ws": "8.19.0",
+    "libsql": "0.5.22",
+    "shell-quote": "1.10.0"
+  }
+}

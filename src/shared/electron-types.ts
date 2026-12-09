@@ -1,0 +1,69 @@
+import type { LocalChatCall, LocalChatResult } from './local-chat-api'
+import type { BuiltInBrowserTabs } from './built-in-browser'
+import type { PtcBridgeRequest, PtcBridgeResponseMessage } from './ptc/protocol'
+import type {
+  TerminalCreatePayload,
+  TerminalDataPayload,
+  TerminalExitPayload,
+  TerminalKillPayload,
+  TerminalRenamePayload,
+  TerminalResizePayload,
+  TerminalSessionInfo,
+  TerminalWritePayload,
+} from './terminal'
+
+export interface ElectronIPC {
+  onLocalChatApiRequest: (handler: (call: LocalChatCall) => Promise<LocalChatResult>) => () => void
+  invoke: (channel: string, ...args: any[]) => Promise<any>
+  getPathForFile: (file: File) => string
+  onSystemThemeChange: (callback: () => void) => () => void
+  onWindowMaximizedChanged: (callback: (_: Electron.IpcRendererEvent, windowMaximized: boolean) => void) => () => void
+  onTaskCloseRequest: (callback: () => void) => () => void
+  /** Main is quitting: cancel renderer-owned runs (active Judge sessions) before teardown. */
+  onAppShutdown?: (callback: () => void) => () => void
+  onWindowShow: (callback: () => void) => () => void
+  onWindowFocused: (callback: () => void) => () => void
+  onUpdateDownloaded: (callback: () => void) => () => void
+  addMcpStdioTransportEventListener: <Args extends unknown[]>(
+    transportId: string,
+    event: string,
+    callback?: (...args: Args) => void
+  ) => () => void
+  onNavigate: (callback: (path: string) => void) => () => void
+  // 内置 skill 后台同步完成（有更新）时由 main 推送，renderer 据此刷新 skill 列表与工具缓存
+  onSkillsBuiltinUpdated: (callback: () => void) => () => void
+  onBuiltInBrowserTabs: (callback: (tabs: BuiltInBrowserTabs) => void) => () => void
+  /** Programmatic Tool Calling: main pushes one bridge request per tool call made inside a running program. */
+  onPtcBridgeRequest: (callback: (request: PtcBridgeRequest) => void) => () => void
+  /** Programmatic Tool Calling: renderer answers one bridge request. */
+  sendPtcBridgeResponse: (message: PtcBridgeResponseMessage) => void
+  /** Programmatic Tool Calling: renderer delivers the post-approval result for a suspended call. */
+  sendPtcBridgeResume: (message: PtcBridgeResponseMessage) => void
+
+  /** Auto-updater events */
+
+  // Auto-updater events
+  onUpdaterChecking: (callback: () => void) => () => void
+  onUpdaterAvailable: (callback: (data: { version: string }) => void) => () => void
+  onUpdaterNotAvailable: (callback: () => void) => () => void
+  onUpdaterProgress: (
+    callback: (data: { percent: number; bytesPerSecond: number; transferred: number; total: number }) => void
+  ) => () => void
+  onUpdaterDownloaded: (callback: (data: { version: string }) => void) => () => void
+  onUpdaterError: (callback: (data: { message: string }) => void) => () => void
+
+  /**
+   * Application-level terminals (main-process PTY host). The renderer owns no process state;
+   * everything here is fire-and-forget over a fixed channel set with strict payload shapes.
+   */
+  terminal: {
+    create: (payload: TerminalCreatePayload) => Promise<{ info?: TerminalSessionInfo; error?: string }>
+    write: (payload: TerminalWritePayload) => Promise<{ ok: boolean; error?: string }>
+    resize: (payload: TerminalResizePayload) => Promise<{ ok: boolean; error?: string }>
+    rename: (payload: TerminalRenamePayload) => Promise<{ ok: boolean; error?: string }>
+    kill: (payload: TerminalKillPayload) => Promise<{ ok: boolean; error?: string }>
+    list: () => Promise<{ terminals?: TerminalSessionInfo[]; error?: string }>
+    onData: (callback: (payload: TerminalDataPayload) => void) => () => void
+    onExit: (callback: (payload: TerminalExitPayload) => void) => () => void
+  }
+}
