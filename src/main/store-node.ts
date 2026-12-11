@@ -12,13 +12,13 @@ const logger = getLogger('store-node')
 const configPath = path.resolve(app.getPath('userData'), 'config.json')
 const configBackupFilenamePattern = /^config-backup-\d{4}-\d{2}-\d{2}T\d{2}_\d{2}_\d{2}\.\d{3}Z\.json$/
 
-// 1) 检查配置文件是否合法
-// 如果配置文件不合法，则使用最新的备份文件
+// 1) Check whether the config file is valid
+// If the config file is invalid, use the latest backup
 if (fs.existsSync(configPath) && !checkConfigValid(configPath)) {
   logger.error('config.json is invalid.')
   const backups = getBackups()
   if (backups.length > 0) {
-    // 不断尝试使用最新的备份文件，直到成功
+    // Keep trying the latest backup until one succeeds
     for (let i = backups.length - 1; i >= 0; i--) {
       const backup = backups[i]
       if (checkConfigValid(backup.filepath)) {
@@ -30,19 +30,19 @@ if (fs.existsSync(configPath) && !checkConfigValid(configPath)) {
   }
 }
 
-// 2) 初始化store
+// 2) Initialize the store
 interface StoreType {
   configVersion: number
   settings: Settings
   configs: Config
-  lastShownAboutDialogVersion: string // 上次启动时自动弹出关于对话框的应用版本
+  lastShownAboutDialogVersion: string // App version that auto-showed the About dialog on last launch
 }
 export const store = new Store<StoreType>({
-  clearInvalidConfig: true, // 当配置JSON不合法时，清空配置
+  clearInvalidConfig: true, // Clear the config when the config JSON is invalid
 })
 logger.info('init store, config path:', store.path)
 
-// 3) 启动自动备份，每10分钟备份一次，并自动清理多余的备份文件
+// 3) Start auto backup: back up every 10 minutes and clean up extra backup files automatically
 autoBackup()
 let autoBackupTimer = setInterval(autoBackup, 10 * 60 * 1000)
 powerMonitor.on('resume', () => {
@@ -88,7 +88,7 @@ export function getConfig(): Config {
 }
 
 /**
- * 备份配置文件
+ * Back up the config file
  */
 export async function backup() {
   if (!fs.existsSync(configPath)) {
@@ -112,8 +112,8 @@ export async function backup() {
 }
 
 /**
- * 获取所有备份文件，并按照时间排序
- * @returns 备份文件信息
+ * Get all backup files, sorted by time
+ * @returns backup file info
  */
 export function getBackups() {
   const filenames = fs.readdirSync(app.getPath('userData'))
@@ -144,8 +144,8 @@ export function getBackups() {
 }
 
 /**
- * 检查是否需要备份
- * @returns 是否需要备份
+ * Check whether a backup is needed
+ * @returns whether a backup is needed
  */
 export function needBackup() {
   const backups = getBackups()
@@ -153,14 +153,14 @@ export function needBackup() {
     return true
   }
   const lastBackup = backups[backups.length - 1]
-  return lastBackup.dateMs < Date.now() - 10 * 60 * 1000 // 10分钟备份一次
+  return lastBackup.dateMs < Date.now() - 10 * 60 * 1000 // Back up every 10 minutes
 }
 
 /**
- * 清理备份文件：
- * 1. 对于今天和昨天，每小时保留最后一份备份。
- * 2. 对于昨天之前的 28 天内（即 3 天前到 30 天前），每天保留最后一份备份。
- * 3. 删除 30 天前的所有备份。
+ * Clean up backup files:
+ * 1. For today and yesterday, keep the last backup of each hour.
+ * 2. For the 28 days before yesterday (i.e. 3 to 30 days ago), keep the last backup of each day.
+ * 3. Delete all backups older than 30 days.
  */
 export async function clearBackups() {
   const backups = getBackups() // Already sorted ascending by dateMs
@@ -238,8 +238,8 @@ export async function clearBackups() {
 }
 
 /**
- * 检查配置文件是否是合法的JSON文件
- * @returns 配置文件是否合法
+ * Check whether the config file is valid JSON
+ * @returns whether the config file is valid
  */
 function checkConfigValid(filepath: string) {
   try {

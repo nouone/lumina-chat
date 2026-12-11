@@ -66,7 +66,7 @@ function _PictureDialog(props: {
     }
   }
 
-  // 点击 Esc 关闭
+  // Click Esc to close
   const onKeyDown = useCallback(
     (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
@@ -178,7 +178,7 @@ function _PictureDialog(props: {
                 display: 'flex',
                 justifyContent: 'center',
                 alignItems: 'center',
-                backgroundColor: theme.palette.background.default, // 透明的流程图、线框图需要背景色
+                backgroundColor: theme.palette.background.default, // Transparent flowcharts and wireframes need a background color
               }}
               contentProps={{
                 onClick: (e) => {
@@ -187,7 +187,7 @@ function _PictureDialog(props: {
                 },
               }}
             >
-              {/* 这里不能使用异步的 ImageInStorage，否则会导致图片位置不对 */}
+              {/* The async ImageInStorage can't be used here, otherwise image positions would be wrong */}
               <Img
                 src={url}
                 className="max-w-[90vw] max-h-[90vh] w-auto h-auto object-contain"

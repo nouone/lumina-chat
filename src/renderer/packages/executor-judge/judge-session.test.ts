@@ -2,9 +2,11 @@ import type { ModelInterface, ModelStreamPart } from '@shared/models/types'
 import type { Message, ProviderModelInfo } from '@shared/types'
 import type { ModelMessage } from 'ai'
 import { describe, expect, it, vi } from 'vitest'
+import platform from '@/platform'
 import { settingsStore } from '@/stores/settingsStore'
 import {
   _resetJudgeControllersForTests,
+  buildDefaultJudgeToolset,
   buildJudgeLabel,
   buildJudgeSystemPrompt,
   cancelAllJudgeSessions,
@@ -16,6 +18,34 @@ import {
   type JudgePartUpdate,
   type JudgeRuntimeDeps,
 } from './judge-session'
+
+// Desktop PTC bridge stand-ins: assigned directly onto the platform instance so
+// buildDefaultJudgeToolset can run in tests without replacing TestPlatform.
+const platformMembers = platform as unknown as Record<string, unknown>
+const PTC_STUBS: Record<string, unknown> = {
+  sandboxPtcExec: vi.fn(async () => ({ status: 'completed' })),
+  sandboxPtcAttach: vi.fn(async () => ({ status: 'completed' })),
+  sandboxPtcCancel: vi.fn(async () => ({ cancelled: false })),
+  onPtcBridgeRequest: vi.fn(() => () => {}),
+  sandboxPtcBridgeResponse: vi.fn(),
+  sandboxPtcBridgeResume: vi.fn(),
+}
+
+function withPtcBridge<T>(run: () => T): T {
+  const previous = new Map<string, unknown>()
+  for (const [name, stub] of Object.entries(PTC_STUBS)) {
+    previous.set(name, platformMembers[name])
+    platformMembers[name] = stub
+  }
+  try {
+    return run()
+  } finally {
+    for (const [name, value] of previous) {
+      if (value === undefined) delete platformMembers[name]
+      else platformMembers[name] = value
+    }
+  }
+}
 
 function fakeModel(
   responses: Array<string | { text: string; throwWith?: unknown }>,
@@ -122,6 +152,31 @@ describe('buildJudgeLabel', () => {
   })
 })
 
+describe('default Judge toolset workspace inheritance', () => {
+  // Regression: the Judge inherited no workspace anchor, so its read/search
+  // tools had no valid base: relative paths failed on a missing session
+  // sandbox and absolute-path reads fell back to the application directory.
+  it('inherits the Executor session working directories as the Judge workspace boundary', () => {
+    withPtcBridge(() => {
+      const toolset = buildDefaultJudgeToolset([String.raw`H:\strata\lamina`])
+      expect(toolset).toBeDefined()
+      const description = (toolset?.run_program as { description?: string } | undefined)?.description ?? ''
+      expect(description).toContain(String.raw`H:\strata\lamina`)
+      expect(description).toContain('absolute paths under these roots')
+      expect(description).toContain('Judge Mode')
+    })
+  })
+
+  it('fails closed when the session grants no working directories', () => {
+    withPtcBridge(() => {
+      const toolset = buildDefaultJudgeToolset([])
+      const description = (toolset?.run_program as { description?: string } | undefined)?.description ?? ''
+      expect(description).toContain('No workspace roots are authorized')
+      expect(description).not.toContain('Authorized workspace roots')
+    })
+  })
+})
+
 describe('buildJudgeSystemPrompt', () => {
   it('defaults the verdict string language to English', () => {
     const prompt = buildJudgeSystemPrompt()
@@ -135,6 +190,18 @@ describe('buildJudgeSystemPrompt', () => {
 
   it('falls back to English for blank language names', () => {
     expect(buildJudgeSystemPrompt('  ')).toContain('in English, the user')
+  })
+
+  it('classifies findings by severity and blocks only Critical/Major', () => {
+    const prompt = buildJudgeSystemPrompt()
+    expect(prompt).toContain('Critical (security vulnerabilities, data loss, crashes)')
+    expect(prompt).toContain('Major (functional defects, resource leaks, unmet requirements, regressions)')
+    expect(prompt).toContain('Minor (maintainability issues and noncritical inconsistencies)')
+    expect(prompt).toContain('Informational (inaccurate line numbers, documentation discrepancies, test-count differences)')
+    expect(prompt).toContain('Only Critical and Major findings block approval or trigger a correction cycle')
+    expect(prompt).toContain('executable tests, the actual implementation behavior, and the acceptance criteria')
+    expect(prompt).toContain('Distinguish a failed verification')
+    expect(prompt).toContain('from an unavailable verification')
   })
 })
 

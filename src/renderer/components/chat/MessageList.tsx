@@ -727,7 +727,7 @@ const MessageList = forwardRef<
                           void notifySessionLockBlocked(gate.reason, t)
                           return
                         }
-                        void removeMessage(session.id, message.id)
+                        void removeMessage(session.id, message.id, message)
                       }
                 }
               />

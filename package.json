@@ -15,8 +15,6 @@
     "build:main": "cross-env CHATBOX_ELECTRON_VITE_TARGET=main electron-vite build",
     "build:preload": "cross-env CHATBOX_ELECTRON_VITE_TARGET=preload electron-vite build",
     "build:renderer": "cross-env CHATBOX_ELECTRON_VITE_TARGET=renderer electron-vite build",
-    "build:web": "cross-env CHATBOX_BUILD_PLATFORM=web electron-vite build && pnpm run delete-sourcemaps",
-    "delete-sourcemaps": "node scripts/delete-source-maps.mjs",
     "postinstall": "node .erb/scripts/postinstall.cjs",
     "package": "tsx ./.erb/scripts/clean.js && pnpm run build && cross-env UPDATE_CHANNEL=alpha electron-builder build --publish never",
     "package:all": "tsx ./.erb/scripts/clean.js && pnpm run build && cross-env UPDATE_CHANNEL=alpha electron-builder build --publish never --win --mac --linux",
@@ -26,15 +24,12 @@
     "rebuild": "electron-rebuild --parallel --types prod,dev,optional --module-dir release/app",
     "dev": "pnpm start",
     "dev:local": "cross-env USE_LOCAL_API=true pnpm start",
-    "dev:web": "cross-env DEV_WEB_ONLY=true CHATBOX_BUILD_PLATFORM=web pnpm start",
-    "dev:web:standalone": "vite --config vite.config.web.ts",
     "dev:debug": "cross-env MAIN_ARGS=\"--inspect=5858\" pnpm start",
     "start": "electron-vite dev",
     "start:cdp": "electron-vite dev -- --skip-guide --remote-debugging-port=9333",
     "start:main": "cross-env NODE_ENV=development electronmon -r ts-node/register/transpile-only .",
     "start:preload": "electron-vite build --preload --watch",
     "start:renderer": "electron-vite",
-    "serve:web": "npx serve ./release/app/dist/renderer",
     "test": "vitest run",
     "test:unit": "vitest run --exclude 'test/integration/**' --exclude '**/migration.test.ts' --exclude '**/analyzer.test.ts' --exclude '**/context-tokens.integration.test.ts'",
     "test:windows": "vitest run src/main/sandbox/manager.windows.test.ts src/main/skills/user-exec-runner.windows.test.ts src/main/workspace-instructions.windows.test.ts",
@@ -355,6 +350,7 @@
     "node-pty": "^1.1.0",
     "ofetch": "^1.0.1",
     "officeparser": "5.0.0",
+    "onnxruntime-node": "^1.31.1",
     "sanitize-filename": "^1.6.3",
     "ua-parser-js": "^2.0.10",
     "uuid": "^9.0.0",
@@ -369,7 +365,13 @@
   "pnpm": {
     "overrides": {
       "@electron/rebuild>node-gyp": "12.1.0"
-    }
+    },
+    "onlyBuiltDependencies": [
+      "electron",
+      "node-pty",
+      "onnxruntime-node",
+      "sharp"
+    ]
   },
   "browserslist": [],
   "electronmon": {

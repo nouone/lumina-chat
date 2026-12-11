@@ -29,7 +29,7 @@ const KnowledgeBaseMenu: FC<Props> = (props) => {
       position="top"
       shadow="md"
       keepMounted
-      // 使用动画延迟消失，保证点击后能看到选中状态
+      // Use an animation to delay disappearing, so the selected state is visible after clicking
       transitionProps={{
         transition: 'pop',
         duration: 200,

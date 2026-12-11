@@ -36,6 +36,9 @@ describe('image task follow-up', () => {
 
   it('reconnects a resumed CLI image record to its persisted conversation origin', async () => {
     const record = imageRecord({
+      status: 'error',
+      generatedImages: [],
+      error: 'server unavailable',
       source: {
         type: 'chatbox_cli',
         sessionId: 'session-persisted',
@@ -55,16 +58,15 @@ describe('image task follow-up', () => {
       'session-persisted',
       'tool-persisted',
       expect.objectContaining({
-        id: 'image-generation:record-1:done',
-        status: 'completed',
+        id: 'image-generation:record-1:error',
+        status: 'failed',
         recordId: 'record-1',
-        summary: expect.stringContaining('do not show the images again'),
       })
     )
   })
 
   it('uses the original chat as a fallback for records created before source metadata existed', async () => {
-    const record = imageRecord()
+    const record = imageRecord({ status: 'error', generatedImages: [], error: 'server unavailable' })
     resumeGenerationMock.mockResolvedValueOnce(record)
 
     await resumeImageGenerationWithFollowUp('record-1', {
@@ -75,8 +77,19 @@ describe('image task follow-up', () => {
     expect(queueBackgroundTaskNotificationMock).toHaveBeenCalledWith(
       'session-legacy',
       'tool-legacy',
-      expect.objectContaining({ id: 'image-generation:record-1:done' })
+      expect.objectContaining({ id: 'image-generation:record-1:error' })
     )
+  })
+
+  it('does not wake the model for a finished image, which already shows on its tool call', async () => {
+    const record = imageRecord({
+      source: { type: 'chatbox_cli', sessionId: 'session-1', toolCallId: 'tool-1' },
+    })
+    resumeGenerationMock.mockResolvedValueOnce(record)
+
+    await resumeImageGenerationWithFollowUp('record-1')
+
+    expect(queueBackgroundTaskNotificationMock).not.toHaveBeenCalled()
   })
 
   it('does not queue a follow-up when an interrupted resume returns no terminal record', async () => {

@@ -26,7 +26,7 @@ export type Props = {
   allowTouchTrackInteraction?: boolean
 }
 
-// SliderChangeEnd触发 或者 input blur的时候才触发onChange
+// onChange fires only on SliderChangeEnd or input blur
 export default function SliderWithInput({
   value,
   onChange,
@@ -59,7 +59,7 @@ export default function SliderWithInput({
   }, [])
   const handleSliderChangeEnd = useCallback(
     (v: number) => {
-      // 有概率会出现SliderChangeEnd事件之后又产生一个SliderChange，所以延时处理
+      // A SliderChange may still fire after SliderChangeEnd, so handle with a delay
       setTimeout(() => {
         setTempSliderValue(undefined)
         setReleased({ value: v, replaced: value })

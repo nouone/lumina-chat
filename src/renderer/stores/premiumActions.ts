@@ -61,7 +61,7 @@ export function initLoginLicenseStateReconciliation() {
 }
 
 /**
- * 自动验证当前的 license 是否有效，如果无效则清除相关数据
+ * Automatically validate whether the current license is valid; clear related data if invalid
  * @returns {boolean} whether the user has validated before
  */
 export function useAutoValidate(): boolean {
@@ -70,19 +70,19 @@ export function useAutoValidate(): boolean {
 }
 
 /**
- * 取消激活当前的 license
- * @param clearLoginState 是否清除登录状态（默认true）。在login方式下切换license时传false
+ * Deactivate the current license
+ * @param clearLoginState whether to clear login state (default true). Pass false when switching license under the login method
  */
 export async function deactivate(clearLoginState = true) {
   const settings = settingsStore.getState()
 
-  // 如果是login方式激活的，同时清除登录状态（除非是在切换license）
+  // If activated via login, also clear login state (unless switching license)
   if (clearLoginState && settings.licenseActivationMethod === 'login') {
     const { authInfoStore } = await import('./authInfoStore')
     authInfoStore.getState().clearTokens()
   }
 
-  // 更新本地状态
+  // Update local state
   settingsStore.setState((settings) => ({
     ...licenseDeactivationSettings(settings),
     mcp: {
@@ -90,11 +90,11 @@ export async function deactivate(clearLoginState = true) {
       enabledBuiltinServers: [],
     },
   }))
-  // 停止所有内置MCP服务器
+  // Stop all built-in MCP servers
   settings.mcp.enabledBuiltinServers.forEach((serverId) => {
     mcpController.stopServer(serverId).catch(console.error)
   })
-  // 更新服务器状态（取消激活 license）
+  // Update server state (deactivate license)
   const licenseKey = settings.licenseKey || ''
   const licenseInstances = settings.licenseInstances || {}
   if (licenseKey && licenseInstances[licenseKey]) {
@@ -106,9 +106,9 @@ export async function deactivate(clearLoginState = true) {
 }
 
 /**
- * 激活新的 license key
+ * Activate a new license key
  * @param licenseKey
- * @param method 激活方式：'login' 表示通过登录激活，'manual' 表示手动输入license key激活
+ * @param method activation method: 'login' means activation via login, 'manual' means manual license key entry
  * @returns
  */
 export async function activate(

@@ -70,7 +70,7 @@ const configuration: webpack.Configuration = {
         new JavaScriptObfuscator({
             target: 'node',
             optionsPreset: 'default',
-            // 默认的变量名混淆，可能被误报为恶意代码
+            // Default variable-name obfuscation may be falsely flagged as malicious code
             identifierNamesGenerator: 'mangled-shuffled',
         }),
     ],

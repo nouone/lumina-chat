@@ -3,7 +3,7 @@ import type { SentryAdapter, SentryScope } from '../../shared/utils/sentry_adapt
 import { normalizeErrorForSentry } from '../../shared/utils/sentry_policy'
 
 /**
- * 渲染进程的 Sentry 适配器实现
+ * Sentry adapter implementation for the renderer process
  */
 export class RendererSentryAdapter implements SentryAdapter {
   captureException(error: unknown): void {

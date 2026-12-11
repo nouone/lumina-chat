@@ -1,6 +1,7 @@
 import { ActionIcon, Box, Flex, ScrollArea, Stack, Text, UnstyledButton } from '@mantine/core'
 import type { ImageGeneration } from '@shared/types'
 import { IconInfoCircle, IconPlus, IconServer } from '@tabler/icons-react'
+import type { ReactNode } from 'react'
 import { useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { Drawer } from 'vaul'
@@ -95,6 +96,49 @@ export function MobileHistoryDrawer({
               onDelete={onDelete}
             />
           </Box>
+        </Drawer.Content>
+      </Drawer.Portal>
+    </Drawer.Root>
+  )
+}
+
+/* ============================================
+   Mobile Settings Drawer
+   ============================================ */
+
+export interface MobileSettingsDrawerProps {
+  open: boolean
+  onOpenChange: (open: boolean) => void
+  /** Prebuilt ImageSettingsPanel; the drawer only frames it. */
+  panel: ReactNode
+}
+
+export function MobileSettingsDrawer({ open, onOpenChange, panel }: MobileSettingsDrawerProps) {
+  const { t } = useTranslation()
+
+  return (
+    <Drawer.Root open={open} onOpenChange={onOpenChange} noBodyStyles>
+      <Drawer.Portal>
+        <Drawer.Overlay className="fixed inset-0 bg-chatbox-background-mask-overlay" />
+        <Drawer.Content className="flex flex-col rounded-t-xl max-h-[70vh] fixed bottom-0 left-0 right-0 outline-none bg-[var(--chatbox-background-primary)]">
+          <Drawer.Handle />
+          <Flex
+            align="center"
+            justify="space-between"
+            px="md"
+            py="sm"
+            className="border-b border-[var(--chatbox-border-primary)]"
+          >
+            <Drawer.Title asChild>
+              <Text size="xs" fw={600} c="dimmed" tt="uppercase" style={{ letterSpacing: 0.5 }}>
+                {t('Image Settings')}
+              </Text>
+            </Drawer.Title>
+          </Flex>
+
+          <ScrollArea flex={1} type="auto" offsetScrollbars>
+            <Box p="md">{panel}</Box>
+          </ScrollArea>
         </Drawer.Content>
       </Drawer.Portal>
     </Drawer.Root>
@@ -221,66 +265,6 @@ export function MobileModelDrawer({
           if (detailTriggerRef.current?.isConnected) detailTriggerRef.current.focus({ preventScroll: true })
         }}
       />
-    </Drawer.Root>
-  )
-}
-
-/* ============================================
-   Mobile Ratio Drawer
-   ============================================ */
-
-export interface MobileRatioDrawerProps {
-  open: boolean
-  onOpenChange: (open: boolean) => void
-  options: string[]
-  selectedRatio: string
-  onSelect: (ratio: string) => void
-}
-
-export function MobileRatioDrawer({ open, onOpenChange, options, selectedRatio, onSelect }: MobileRatioDrawerProps) {
-  const { t } = useTranslation()
-
-  return (
-    <Drawer.Root open={open} onOpenChange={onOpenChange} noBodyStyles>
-      <Drawer.Portal>
-        <Drawer.Overlay className="fixed inset-0 bg-chatbox-background-mask-overlay" />
-        <Drawer.Content className="flex flex-col rounded-t-xl fixed bottom-0 left-0 right-0 outline-none bg-[var(--chatbox-background-primary)]">
-          <Drawer.Handle />
-          <Flex
-            align="center"
-            justify="space-between"
-            px="md"
-            py="sm"
-            className="border-b border-[var(--chatbox-border-primary)]"
-          >
-            <Drawer.Title asChild>
-              <Text size="xs" fw={600} c="dimmed" tt="uppercase" style={{ letterSpacing: 0.5 }}>
-                {t('Aspect Ratio')}
-              </Text>
-            </Drawer.Title>
-          </Flex>
-
-          <Stack gap={2} p="xs" pb="xl">
-            {options.map((ratio) => (
-              <UnstyledButton
-                key={ratio}
-                onClick={() => {
-                  onSelect(ratio)
-                  onOpenChange(false)
-                }}
-                className={`
-                  w-full px-4 py-3 rounded-lg transition-colors
-                  ${selectedRatio === ratio ? 'bg-[var(--chatbox-background-brand-secondary)]' : 'hover:bg-[var(--chatbox-background-secondary)]'}
-                `}
-              >
-                <Text size="sm" fw={selectedRatio === ratio ? 600 : 400} ta="center">
-                  {ratio}
-                </Text>
-              </UnstyledButton>
-            ))}
-          </Stack>
-        </Drawer.Content>
-      </Drawer.Portal>
     </Drawer.Root>
   )
 }

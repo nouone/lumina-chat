@@ -308,7 +308,7 @@ export default function Sidebar() {
       onOpen={() => setShowSidebar(true)}
       ModalProps={{
         keepMounted: true, // Better open performance on mobile.
-        disableEnforceFocus: true, // 关闭 focus trap，避免在侧边栏打开时弹出的 modal 中 input 无法点击
+        disableEnforceFocus: true, // Close the focus trap so inputs in modals opened while the sidebar is open remain clickable
         sx: getSidebarModalSx(showSidebar),
       }}
       sx={{
@@ -338,7 +338,7 @@ export default function Sidebar() {
           ...(isSmallScreen ? { width: '75vw' } : {}),
         },
       }}
-      disableSwipeToOpen={CHATBOX_BUILD_PLATFORM !== 'ios'} // 只在iOS设备上启用SwipeToOpen
+      disableSwipeToOpen={CHATBOX_BUILD_PLATFORM !== 'ios'} // Enable SwipeToOpen only on iOS devices
     >
       <Stack
         data-testid={TestId.sidebar.root}

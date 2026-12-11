@@ -106,8 +106,8 @@ export interface ResultChange {
   // reasoningContent?: string
   // toolCalls?: MessageToolCalls
   contentParts?: MessageContentParts
-  tokenCount?: number // 当前消息的 token 数量
-  tokensUsed?: number // 生成当前消息的 token 使用量
+  tokenCount?: number // Token count of the current message
+  tokensUsed?: number // Token usage for generating the current message
 }
 
 export type OnResultChangeWithCancel = (data: ResultChange & { cancel?: () => void }) => void

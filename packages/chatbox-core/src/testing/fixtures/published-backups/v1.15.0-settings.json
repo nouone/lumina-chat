@@ -748,7 +748,7 @@
       "topP": 0.83,
       "maxContextMessageCount": 16
     },
-    "threadName": "当前话题"
+    "threadName": "Current thread"
   },
   "chat-sessions-list": [
     {

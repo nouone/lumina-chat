@@ -26,8 +26,8 @@ async function showWarnings(overrides: Partial<BackupWarningPage> = {}) {
     interpolation: { escapeValue: false },
   })
   const props: BackupWarningPage = {
-    summaries: [{ id: 'resources', label: '30 个附件未包含在备份中' }],
-    items: [{ id: 'first', label: 'first.png', reason: '资源不存在' }],
+    summaries: [{ id: 'resources', label: '30 attachments are not included in the backup' }],
+    items: [{ id: 'first', label: 'first.png', reason: 'Resource missing' }],
     expanded: true,
     hasMore: true,
     onExpandedChange: vi.fn(),
@@ -47,10 +47,10 @@ async function showWarnings(overrides: Partial<BackupWarningPage> = {}) {
 
 it('requests more details without retaining the previous page', async () => {
   const { props, replacePage } = await showWarnings()
-  expect(screen.getByText('30 个附件未包含在备份中')).toBeTruthy()
+  expect(screen.getByText('30 attachments are not included in the backup')).toBeTruthy()
   fireEvent.click(screen.getByRole('button', { name: zh['Show more'] }))
   expect(props.onLoadMore).toHaveBeenCalledOnce()
-  replacePage({ items: [{ id: 'second', label: 'second.png', reason: '不可读' }], hasMore: false })
+  replacePage({ items: [{ id: 'second', label: 'second.png', reason: 'Unreadable' }], hasMore: false })
   expect(screen.queryByText('first.png')).toBeNull()
   expect(screen.getByText('second.png')).toBeTruthy()
   expect(screen.queryByRole('button', { name: zh['Show more'] })).toBeNull()
@@ -61,8 +61,8 @@ it('delegates expansion and hides unloaded details', async () => {
   expect(screen.queryByText('first.png')).toBeNull()
   fireEvent.click(screen.getByRole('button', { name: '查看详情' }))
   expect(props.onExpandedChange).toHaveBeenCalledWith(true)
-  replacePage({ expanded: true, items: [{ id: 'one', label: 'one', reason: '资源不存在' }] })
-  expect(screen.getByText('原因：资源不存在')).toBeTruthy()
+  replacePage({ expanded: true, items: [{ id: 'one', label: 'one', reason: 'Resource missing' }] })
+  expect(screen.getByText('原因：Resource missing')).toBeTruthy()
 })
 
 it('renders diagnostic text without executing markup', async () => {

@@ -14,9 +14,9 @@ vi.mock('react-i18next', () => ({
 
 const notification = {
   batch_id: '018f6f6e-7c8f-7b0e-a3f2-2f6e1bf6dc41',
-  title: '更新说明',
-  subtitle: '1.22 版本',
-  body_markdown: '本次更新内容',
+  title: 'Release Notes',
+  subtitle: 'Version 1.22',
+  body_markdown: 'What\'s new in this update',
   content_language: 'zh' as const,
 }
 
@@ -256,7 +256,7 @@ describe('ClientNotificationWindow', () => {
     render(<ClientNotificationWindow dependencies={dependencies} />)
 
     expect(dependencies.markBatchDisplayed).not.toHaveBeenCalled()
-    expect((await screen.findByRole('dialog')).textContent).toContain('更新说明')
+    expect((await screen.findByRole('dialog')).textContent).toContain('Release Notes')
 
     await waitFor(() => expect(dependencies.markBatchDisplayed).toHaveBeenCalledWith(notification.batch_id))
     expect(dependencies.getNextNotification).toHaveBeenCalledOnce()
@@ -276,7 +276,7 @@ describe('ClientNotificationWindow', () => {
       </StrictMode>
     )
 
-    expect((await screen.findByRole('dialog')).textContent).toContain('更新说明')
+    expect((await screen.findByRole('dialog')).textContent).toContain('Release Notes')
     expect(dependencies.getNextNotification).toHaveBeenCalledOnce()
   })
 
@@ -300,8 +300,8 @@ describe('ClientNotificationWindow', () => {
     render(<ClientNotificationWindow dependencies={dependencies} />)
 
     await screen.findByRole('dialog')
-    const subtitle = screen.getByText('1.22 版本')
-    const body = screen.getByText('本次更新内容')
+    const subtitle = screen.getByText('Version 1.22')
+    const body = screen.getByText('What\'s new in this update')
 
     expect(subtitle.compareDocumentPosition(body) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
     expect(screen.queryByRole('separator')).toBeNull()
@@ -311,7 +311,7 @@ describe('ClientNotificationWindow', () => {
     const dependencies = createDependencies({
       getNextNotification: vi.fn().mockResolvedValue({
         ...notification,
-        body_markdown: '第一段\n\n***\n\n第二段',
+        body_markdown: 'First paragraph\n\n***\n\nSecond paragraph',
       }),
     })
 
@@ -325,21 +325,21 @@ describe('ClientNotificationWindow', () => {
     const dependencies = createDependencies({
       getNextNotification: vi.fn().mockResolvedValue({
         ...notification,
-        body_markdown: '测试\n测试\n测试\n\n1. 全新设计\n应用界面重绘\n2. 多端同步\n* 同步说明\n3. 性能优化',
+        body_markdown: 'Test\nTest\nTest\n\n1. Brand-new design\nRefreshed app interface\n2. Cross-device sync\n* Sync details\n3. Performance improvements',
       }),
     })
 
     render(<ClientNotificationWindow dependencies={dependencies} />)
 
     const paragraph = await screen.findByText((_, element) =>
-      Boolean(element?.tagName === 'P' && element.textContent === '测试\n测试\n测试')
+      Boolean(element?.tagName === 'P' && element.textContent === 'Test\nTest\nTest')
     )
     expect(getComputedStyle(paragraph).whiteSpace).toBe('pre-line')
     const item = screen.getByText((_, element) =>
-      Boolean(element?.tagName === 'LI' && element.textContent === '全新设计\n应用界面重绘')
+      Boolean(element?.tagName === 'LI' && element.textContent === 'Brand-new design\nRefreshed app interface')
     )
     expect(getComputedStyle(item).whiteSpace).toBe('pre-line')
-    expect(screen.getByText('性能优化').closest('ol')?.start).toBe(3)
+    expect(screen.getByText('Performance improvements').closest('ol')?.start).toBe(3)
   })
 
   it('uses the compact notification typography and dialog width', async () => {
@@ -348,9 +348,9 @@ describe('ClientNotificationWindow', () => {
     render(<ClientNotificationWindow dependencies={dependencies} />)
 
     const dialog = await screen.findByRole('dialog')
-    const title = screen.getByRole('heading', { name: '更新说明', level: 2 })
-    const subtitle = screen.getByText('1.22 版本')
-    const body = screen.getByText('本次更新内容')
+    const title = screen.getByRole('heading', { name: 'Release Notes', level: 2 })
+    const subtitle = screen.getByText('Version 1.22')
+    const body = screen.getByText('What\'s new in this update')
     const closeButton = screen.getByRole('button', { name: 'Got it' })
     const bodyContainer = body.parentElement
 
@@ -377,7 +377,7 @@ describe('ClientNotificationWindow', () => {
     const closeButton = screen.getByRole('button', { name: 'Got it' })
     const content = dialog.querySelector('.MuiDialogContent-root')
     const titleContainer = dialog.querySelector('.MuiDialogTitle-root')
-    const body = screen.getByText('本次更新内容')
+    const body = screen.getByText('What\'s new in this update')
 
     expect(getComputedStyle(dialog).borderRadius).toBe('34px 34px 58px 58px')
     expect(getComputedStyle(dialog).margin).toBe('6px')
@@ -449,7 +449,7 @@ describe('ClientNotificationWindow', () => {
       render(<ClientNotificationWindow dependencies={dependencies} />)
       const dialog = await screen.findByRole('dialog')
       await waitFor(() => expect(dependencies.trackImpression).toHaveBeenCalledOnce())
-      fireEvent.click(screen.getByText('本次更新内容'))
+      fireEvent.click(screen.getByText('What\'s new in this update'))
       expect(screen.getByRole('dialog')).not.toBeNull()
       if (method === 'backdrop') {
         const container = dialog.parentElement
@@ -504,7 +504,7 @@ describe('ClientNotificationWindow', () => {
       expect(getComputedStyle(image).flexShrink).toBe('0')
       expect(getComputedStyle(dialog).overflow).toBe('hidden')
       expect(scrollContent?.contains(header)).toBe(true)
-      expect(scrollContent?.contains(screen.getByText('本次更新内容'))).toBe(true)
+      expect(scrollContent?.contains(screen.getByText('What\'s new in this update'))).toBe(true)
       expect(
         image.compareDocumentPosition(screen.getByText(notification.title)) & Node.DOCUMENT_POSITION_FOLLOWING
       ).toBeTruthy()

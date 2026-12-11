@@ -608,7 +608,7 @@ export const SettingsSchema = GlobalSessionSettingsSchema.extend({
   licenseActivationMethod: z.enum(['login', 'manual']).optional(),
   hasExpiredLicense: z.boolean().default(false),
   lastSelectedLicenseByUser: z.record(z.string(), z.string()).optional().catch(undefined),
-  // 在 licensekeyview UI中显示/记忆的key，以免用户使用 login 方式后老 key 被清除，他也不记得
+  // Key shown/remembered in the licensekeyview UI, so the old key isn't cleared after the user switches to login and doesn't remember it
   memorizedManualLicenseKey: z.string().optional(),
   chatboxAIDesktopPromptDismissed: z.boolean().default(false),
 
@@ -663,29 +663,29 @@ export const SettingsSchema = GlobalSessionSettingsSchema.extend({
 
   startupPage: z.enum(['home', 'session']).optional(),
 
-  // disableQuickToggleShortcut?: boolean // 是否关闭快捷键切换窗口显隐（弃用，为了兼容历史数据，这个字段永远不要使用）
+  // disableQuickToggleShortcut?: boolean // Whether to disable the shortcut that toggles window show/hide (deprecated; kept for legacy-data compatibility, never use this field)
 
-  defaultPrompt: z.string().optional(), // 新会话的默认 prompt
+  defaultPrompt: z.string().optional(), // Default prompt for new conversations
 
-  proxy: z.string().optional(), // 代理地址
+  proxy: z.string().optional(), // Proxy address
 
   allowReportingAndTracking: z
     .boolean()
     .catch(false)
-    .transform(() => false), // 是否允许错误报告和事件追踪
+    .transform(() => false), // Whether to allow error reports and event tracking
 
-  userAvatarKey: z.string().optional(), // 用户头像的 key
-  defaultAssistantAvatarKey: z.string().optional(), // 默认助手头像的 key
-  backgroundImageKey: z.string().optional(), // 应用背景图片的 key（本地上传）
+  userAvatarKey: z.string().optional(), // Key of the user avatar
+  defaultAssistantAvatarKey: z.string().optional(), // Key of the default assistant avatar
+  backgroundImageKey: z.string().optional(), // Key of the app background image (locally uploaded)
   backgroundImageOpacity: z.number().min(0).max(1).catch(0.16),
 
   enableMarkdownRendering: z.boolean().default(true),
   enableMermaidRendering: z.boolean().default(true),
   enableLaTeXRendering: z.boolean().default(true),
-  injectDefaultMetadata: z.boolean().default(true), // 是否注入默认附加元数据（如模型名称、当前日期）
-  autoPreviewArtifacts: z.boolean().default(false), // 是否自动展开预览 artifacts
-  autoCollapseCodeBlock: z.boolean().default(true), // 是否自动折叠代码块
-  pasteLongTextAsAFile: z.boolean().default(true), // 是否将长文本粘贴为文件
+  injectDefaultMetadata: z.boolean().default(true), // Whether to inject default extra metadata (e.g. model name, current date)
+  autoPreviewArtifacts: z.boolean().default(false), // Whether to auto-expand preview artifacts
+  autoCollapseCodeBlock: z.boolean().default(true), // Whether to auto-collapse code blocks
+  pasteLongTextAsAFile: z.boolean().default(true), // Whether to paste long text as a file
 
   autoGenerateTitle: z.boolean().default(true),
 
@@ -705,8 +705,8 @@ export const SettingsSchema = GlobalSessionSettingsSchema.extend({
   autoUpdate: z
     .boolean()
     .catch(false)
-    .transform(() => false), // 是否自动检查更新
-  betaUpdate: z.boolean().default(false), // 是否自动检查 beta 更新
+    .transform(() => false), // Whether to check for updates automatically
+  betaUpdate: z.boolean().default(false), // Whether to check for beta updates automatically
 
   shortcuts: ShortcutSettingSchema,
 
@@ -738,7 +738,7 @@ export const SettingsSchema = GlobalSessionSettingsSchema.extend({
   }),
 })
 
-// TODO: provider的 base info 和 settings混在一起了，可以考虑像 session settings 和 global settings一样拆开
+// TODO: provider base info and settings are mixed together; consider splitting them like session settings and global settings
 export type ProviderInfo = (ProviderBaseInfo | CustomProviderBaseInfo) & ProviderSettings
 
 export type SessionSettings = z.infer<typeof SessionSettingsSchema>

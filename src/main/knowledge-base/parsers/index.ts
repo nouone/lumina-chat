@@ -59,7 +59,7 @@ export async function parseFileWithRouter(
   config: DocumentParserConfig,
   kbId?: number
 ): Promise<ParserResult> {
-  // 文本文件始终使用本地解析
+  // Text files always use local parsing
   if (isTextFilePath(filePath)) {
     log.debug(`[ROUTER] Using local parser for text file: ${meta.filename}`)
     const localParser = new LocalParser(kbId)

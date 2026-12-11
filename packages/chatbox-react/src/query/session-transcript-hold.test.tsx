@@ -61,7 +61,7 @@ describe('useSessionTranscript held window on conversation switch', () => {
     // The composed hook reads through options.source.readSessionTranscriptWindow
     // (rendererApplication.sessions in the app), not the window controller's
     // readTranscriptWindow.
-    let releaseB: ((page: SessionTranscriptPage) => void) | undefined
+    let releaseB: (() => void) | undefined
     const readSessionTranscriptWindow = vi.fn(
       (request: SessionTranscriptRequest) =>
         request.sessionId === 'B'

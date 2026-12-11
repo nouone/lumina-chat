@@ -62,6 +62,7 @@ import { handleDeepLink } from './deeplinks'
 import { registerDesktopDirectRequestHandlers } from './desktop-direct-request'
 import { registerSubscriptionHandlers } from './chatgpt-subscription-electron'
 import { registerLocalSpeechHandlers } from './local-speech-ipc'
+import { registerEsrganHandlers } from './esrgan-upscaler'
 import { editTextFile, writeTextFile } from './file-mutations'
 import { parseFile } from './file-parser'
 import { isQuitForInstallRequested } from './installer-command'
@@ -273,8 +274,8 @@ if (process.platform === 'linux' && !IS_HARMONY_BUILD) {
   log.info(`[Linux startup flags] disableGpu=${disableGpu}, disableDevShmUsage=${disableDevShmUsage}`)
 }
 
-// 这行代码是解决 Windows 通知的标题和图标不正确的问题，标题会错误显示成 electron.app.Chatbox
-// 参考：https://stackoverflow.com/questions/65859634/notification-from-electron-shows-electron-app-electron
+// This line fixes incorrect Windows notification title and icon; the title would wrongly show as electron.app.Chatbox
+// Reference: https://stackoverflow.com/questions/65859634/notification-from-electron-shows-electron-app-electron
 if (process.platform === 'win32') {
   app.setAppUserModelId(app.name)
 }
@@ -287,7 +288,7 @@ const getAssetPath = (...paths: string[]): string => {
   return path.join(RESOURCES_PATH, ...paths)
 }
 
-// 开发环境使用 chatbox-dev:// 协议，避免和正式版冲突
+// Dev environment uses the chatbox-dev:// protocol to avoid clashing with the release build
 const PROTOCOL_SCHEME = process.defaultApp ? 'chatbox-dev' : 'chatbox'
 
 if (MAIN_RUNTIME_POLICY.registerProtocolClient) {
@@ -303,7 +304,7 @@ if (MAIN_RUNTIME_POLICY.registerProtocolClient) {
   log.info('URL Scheme registration skipped in QA mode')
 }
 
-// --------- 全局变量 ---------
+// --------- Global variables ---------
 
 let mainWindow: BrowserWindow | null = null
 // macOS delivers the URL that launched the app through open-url before the startup window exists;
@@ -326,12 +327,12 @@ function isBackgroundModeEnabled(): boolean {
   }
 }
 
-// --------- 快捷键 ---------
+// --------- Shortcuts ---------
 
 /**
- * 将渲染层的 shortcut 转化成 electron 支持的格式
- * react-hotkeys-hook 的快捷键格式参考： https://react-hotkeys-hook.vercel.app/docs/documentation/useHotkeys/basic-usage#modifiers--special-keys
- * Electron 的快捷键格式参考： https://www.electronjs.org/docs/latest/api/accelerator
+ * Convert renderer-layer shortcuts to the format Electron supports
+ * react-hotkeys-hook shortcut format reference: https://react-hotkeys-hook.vercel.app/docs/documentation/useHotkeys/basic-usage#modifiers--special-keys
+ * Electron accelerator format reference: https://www.electronjs.org/docs/latest/api/accelerator
  */
 function normalizeShortcut(shortcut: string) {
   if (!shortcut) {
@@ -354,16 +355,16 @@ function normalizeShortcut(shortcut: string) {
 }
 
 /**
- * 检查快捷键是否有效
- * @param shortcut 快捷键字符串
- * @returns 是否为有效的快捷键
+ * Check whether a shortcut is valid
+ * @param shortcut the shortcut string
+ * @returns whether it is a valid shortcut
  */
 function isValidShortcut(shortcut: string): boolean {
   if (!shortcut) {
     return false
   }
   const keys = shortcut.split('+')
-  // 检查是否至少包含一个非修饰键
+  // Check that it contains at least one non-modifier key
   const hasNonModifier = keys.some((key) => {
     const normalizedKey = key.trim().toLowerCase()
     return ![
@@ -409,7 +410,7 @@ function unregisterShortcuts() {
   return globalShortcut.unregisterAll()
 }
 
-// --------- Tray 图标 ---------
+// --------- Tray icon ---------
 
 /** Bring the main window back from the tray (creates it when missing). */
 async function restoreFromTray() {
@@ -430,7 +431,7 @@ function createTray() {
   const locale = new Locale()
   let iconPath = getAssetPath('icon.png')
   if (process.platform === 'darwin') {
-    // 生成 iconTemplate.png 的命令
+    // Command to generate iconTemplate.png
     // gm convert -background none ./iconTemplateRawPreview.png -resize 130% -gravity center -extent 512x512 iconTemplateRaw.png
     // gm convert ./iconTemplateRaw.png -colorspace gray -negate -threshold 50% -resize 16x16 -units PixelsPerInch -density 72 iconTemplate.png
     // gm convert ./iconTemplateRaw.png -colorspace gray -negate -threshold 50% -resize 64x64 -units PixelsPerInch -density 144 iconTemplate@2x.png
@@ -499,7 +500,7 @@ function destroyTray() {
   }
 }
 
-// --------- 开发模式 ---------
+// --------- Dev mode ---------
 
 if (process.env.NODE_ENV === 'production') {
   sourceMapSupport.install()
@@ -524,11 +525,11 @@ if (isDebug) {
 //         .catch(console.log)
 // }
 
-// --------- 窗口管理 ---------
+// --------- Window management ---------
 
 async function createWindow() {
   if (isDebug) {
-    // 不在安装 DEBUG 浏览器插件。可能不兼容，所以不如直接在网页里debug
+    // No longer install the DEBUG browser extension; it may be incompatible, so debug directly in the page instead
     // await installExtensions()
   }
 
@@ -564,7 +565,7 @@ async function createWindow() {
     icon: getAssetPath('icon.png'),
     webPreferences: {
       spellcheck: true,
-      webSecurity: false, // 其中一个作用是解决跨域问题
+      webSecurity: false, // One of its effects is solving CORS issues
       allowRunningInsecureContent: false,
       preload:
         app.isPackaged || IS_HARMONY_BUILD
@@ -662,7 +663,7 @@ async function createWindow() {
     mainWindow.loadFile(path.join(__dirname, '../renderer/index.html'))
   }
 
-  // 窗口关闭时保存窗口大小与位置
+  // Save window size and position when the window closes
   mainWindow.on('close', (event) => {
     if (taskCloseProtected) {
       event.preventDefault()
@@ -712,22 +713,22 @@ async function createWindow() {
     return { action: 'deny' }
   })
 
-  // 隐藏 Windows, Linux 应用顶部的菜单栏
+  // Hide the menu bar at the top of the app on Windows and Linux
   // https://www.computerhope.com/jargon/m/menubar.htm
   mainWindow.setMenuBarVisibility(false)
 
-  // 网络问题
+  // Network issues
   session.defaultSession.webRequest.onHeadersReceived((details, callback) => {
     callback({
       responseHeaders: {
         ...details.responseHeaders,
         // 'Content-Security-Policy': ['default-src \'self\'']
-        // 'Content-Security-Policy': ['*'], // 为了支持代理
+        // 'Content-Security-Policy': ['*'], // to support proxies
       },
     })
   })
 
-  // 监听系统主题更新
+  // Listen for system theme updates
   nativeTheme.on('updated', () => {
     mainWindow?.webContents.send('system-theme-updated')
   })
@@ -745,23 +746,23 @@ async function showOrHideWindow() {
     mainWindow.focus()
     mainWindow.webContents.send('window-show')
   } else if (mainWindow?.isFocused()) {
-    // 解决MacOS全屏下隐藏将黑屏的问题
+    // Fix the black-screen issue when hiding on macOS fullscreen
     if (mainWindow.isFullScreen()) {
       mainWindow.setFullScreen(false)
     }
     mainWindow.hide()
     // mainWindow.minimize()
   } else {
-    // 解决MacOS下无法聚焦的问题
+    // Fix the focus issue on macOS
     mainWindow.hide()
     mainWindow.show()
     mainWindow.focus()
-    // 解决MacOS全屏下无法聚焦的问题
+    // Fix the focus issue on macOS fullscreen
     mainWindow.webContents.send('window-show')
   }
 }
 
-// --------- 应用管理 ---------
+// --------- App management ---------
 
 const quitForInstallRequested = process.platform === 'win32' && isQuitForInstallRequested(process.argv)
 const gotTheLock = MAIN_RUNTIME_POLICY.requestSingleInstanceLock ? app.requestSingleInstanceLock() : true
@@ -783,9 +784,9 @@ if (quitForInstallRequested) {
     const url = commandLine.find((arg) => arg.startsWith('chatbox://') || arg.startsWith('chatbox-dev://'))
 
     if (url) {
-      // Deep Link 场景：总是显示并聚焦窗口
+      // Deep Link case: always show and focus the window
       if (!mainWindow) {
-        // 窗口未创建，立即创建
+        // Window not created yet; create it immediately
         await createWindow()
       }
 
@@ -796,7 +797,7 @@ if (quitForInstallRequested) {
         mainWindow.show()
         mainWindow.focus()
 
-        // 确保窗口加载完成后再处理 Deep Link
+        // Ensure the window finished loading before handling the Deep Link
         if (mainWindow.webContents.isLoading()) {
           mainWindow.webContents.once('did-finish-load', () => {
             if (mainWindow) {
@@ -808,7 +809,7 @@ if (quitForInstallRequested) {
         }
       }
     } else {
-      // 非 Deep Link 场景：切换显示/隐藏
+      // Non-Deep-Link case: toggle show/hide
       await showOrHideWindow()
     }
   })
@@ -842,14 +843,14 @@ if (quitForInstallRequested) {
         new AppUpdater(() => mainWindow)
       }
 
-      // 处理启动时的 Deep Link：macOS 来自窗口创建前的 open-url 事件，Windows/Linux 来自命令行参数
+      // Handle startup Deep Links: macOS delivers them via open-url before window creation; Windows/Linux via command-line arguments
       const url =
         process.platform === 'darwin'
           ? startupDeepLink
           : process.argv.find((arg) => arg.startsWith('chatbox://') || arg.startsWith('chatbox-dev://'))
       startupDeepLink = undefined
       if (url && mainWindow) {
-        // 确保窗口加载完成后再处理 Deep Link
+        // Ensure the window finished loading before handling the Deep Link
         if (mainWindow.webContents.isLoading()) {
           mainWindow.webContents.once('did-finish-load', () => {
             if (mainWindow) {
@@ -871,7 +872,7 @@ if (quitForInstallRequested) {
           mainWindow.focus()
         }
       })
-      // 监听窗口大小位置变化的代码，很大程度参考了 VSCODE 的实现 /Users/benn/Documents/w/vscode/src/vs/platform/windows/electron-main/windowsStateHandler.ts
+      // Window size/position change listening largely follows VSCode's implementation /Users/benn/Documents/w/vscode/src/vs/platform/windows/electron-main/windowsStateHandler.ts
       // When a window looses focus, save all windows state. This allows to
       // prevent loss of window-state data when OS is restarted without properly
       // shutting down the application (https://github.com/microsoft/vscode/issues/87171)
@@ -926,7 +927,7 @@ app.on('open-url', async (_event, url) => {
     return
   }
   if (!mainWindow) {
-    // 窗口未创建，立即创建
+    // Window not created yet; create it immediately
     await createWindow()
   }
 
@@ -937,7 +938,7 @@ app.on('open-url', async (_event, url) => {
     mainWindow.show()
     mainWindow.focus()
 
-    // 确保窗口加载完成后再处理 Deep Link
+    // Ensure the window finished loading before handling the Deep Link
     if (mainWindow.webContents.isLoading()) {
       mainWindow.webContents.once('did-finish-load', () => {
         if (mainWindow) {
@@ -950,7 +951,7 @@ app.on('open-url', async (_event, url) => {
   }
 })
 
-// --------- IPC 监听 ---------
+// --------- IPC listeners ---------
 
 registerFileTransferIpc()
 
@@ -958,7 +959,7 @@ ipcMain.handle('getStoreValue', (event, key) => {
   return store.get(key)
 })
 ipcMain.handle('setStoreValue', (event, key, dataJson) => {
-  // 仅在传输层用 JSON 序列化，存储层用原生数据，避免存储层 JSON 损坏后无法自动处理的情况
+  // Use JSON serialization only at the transport layer; the storage layer keeps native data, avoiding unrecoverable corruption if stored JSON breaks
   const data = JSON.parse(dataJson)
   const result = store.set(key, data)
   if (key === 'settings') {
@@ -1278,7 +1279,7 @@ ipcMain.handle('setFullscreen', (event, enable: boolean) => {
   if (enable) {
     mainWindow.setFullScreen(true)
   } else {
-    // 解决MacOS全屏下隐藏将黑屏的问题
+    // Fix the black-screen issue when hiding on macOS fullscreen
     if (mainWindow.isFullScreen()) {
       mainWindow.setFullScreen(false)
     }
@@ -1368,5 +1369,6 @@ if (!IS_HARMONY_BUILD) {
   registerSubscriptionHandlers(() => mainWindow?.webContents)
   registerDesktopDirectRequestHandlers(undefined, () => mainWindow?.webContents)
   registerLocalSpeechHandlers(getAssetPath('whisper'))
+  registerEsrganHandlers()
   registerBuiltInBrowserHandlers()
 }

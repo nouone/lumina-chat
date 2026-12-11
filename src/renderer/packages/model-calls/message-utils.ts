@@ -55,7 +55,7 @@ export function buildModelSystemPrompt(
 }
 
 /**
- * 在 system prompt 中注入模型信息
+ * Inject model info into the system prompt
  * @param model
  * @param messages
  * @returns
@@ -70,7 +70,7 @@ export function injectModelSystemPrompt(
   let hasInjected = false
   const injectedMessages = messages.map((m) => {
     if (m.role === role && !hasInjected) {
-      m = cloneMessage(m) // 复制，防止原始数据在其他地方被直接渲染使用
+      m = cloneMessage(m) // Copy to prevent the original data from being directly rendered elsewhere
       // Metadata goes BELOW the session's own prompt: stable content keeps the
       // byte-0 position and the volatile model/date block sits last, so the
       // prompt-cache prefix survives model switches and day rollovers.

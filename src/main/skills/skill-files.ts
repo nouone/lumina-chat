@@ -1,19 +1,19 @@
 import fs from 'node:fs'
 import path from 'node:path'
 
-/** 单个 skill 最多列举的附属文件数量，避免大体积 skill 把过多路径塞进 session 数据。 */
+/** Max number of auxiliary files listed per skill, so large skills don't stuff too many paths into session data. */
 export const MAX_SKILL_FILES = 200
 
-/** 允许递归收录的白名单子目录，与 Agent Skills 约定一致（其余顶层目录不深入）。 */
+/** Whitelisted subdirectories allowed for recursive inclusion, matching the Agent Skills convention (other top-level directories aren't descended into). */
 const SKILL_FILE_SUBDIRS = new Set(['references', 'scripts', 'assets'])
 
 /**
- * 列出 skill 目录下可供模型引用的附属文件（相对 POSIX 路径）。
+ * List auxiliary files under a skill directory that the model can reference (relative POSIX paths).
  *
- * 只收录顶层文件与白名单子目录（assets/references/scripts）内的文件，并限制总数：
- * `skills:load` 对所有来源（含从 GitHub 仓库安装的 skill）生效，若无限制地递归整个目录，
- * 一个携带 node_modules/大仓库的 skill 会把上千条路径经 load_skill 写进 session/message，
- * 违反「tool 结果要小 / session 数据要紧凑」的约定。
+ * Only top-level files and whitelisted subdirectories (assets/references/scripts) are included, with a total cap:
+ * `skills:load` applies to all sources (including skills installed from GitHub repos); recursing the whole
+ * directory unbounded would let a skill carrying node_modules/large repos write thousands of paths into
+ * session/message via load_skill, violating the 'small tool results / compact session data' convention.
  */
 export function collectSkillFiles(skillPath: string): { files: string[]; truncated: boolean } {
   const files: string[] = []

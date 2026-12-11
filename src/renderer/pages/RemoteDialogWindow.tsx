@@ -19,7 +19,7 @@ export default function RemoteDialogWindow() {
     const settings = settingsStore.getState().getSettings()
     const version = await platform.getVersion()
     if (version === '0.0.1') {
-      return // 本地开发环境不显示远程弹窗
+      return // Don't show remote popups in the local dev environment
     }
     try {
       const dialog = await remote.getDialogConfig({
@@ -37,9 +37,9 @@ export default function RemoteDialogWindow() {
   }
   useEffect(() => {
     checkRemoteDialog()
-    setInterval(checkRemoteDialog, 1000 * 60 * 60 * 24) // 对于常年不关机的用户，也要每天检查一次
+    setInterval(checkRemoteDialog, 1000 * 60 * 60 * 24) // Users who never shut down their computer should still get a daily check
   }, [])
-  // 打点上报
+  // Analytics reporting
   useEffect(() => {
     if (open) {
       trackingEvent('remote_dialog_window', { event_category: 'screen_view' })

@@ -32,9 +32,9 @@ const FileParseError = NiceModal.create(({ errorCode, fileName }: FileParseError
     modal.hide()
   }
 
-  // 根据错误码和平台能力获取错误文案
+  // Get error text based on error code and platform capabilities
 
-  // 错误提示内容
+  // Error prompt content
   const renderErrorTips = () => {
     if (errorCode === LOCAL_PARSER_PDF_PASSWORD_PROTECTED_ERROR) {
       return (

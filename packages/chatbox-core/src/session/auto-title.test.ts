@@ -9,8 +9,8 @@ import {
 
 describe('sanitizeGeneratedSessionName', () => {
   it('strips quotes and multiline think blocks', () => {
-    expect(sanitizeGeneratedSessionName('"北京旅行计划"')).toBe('北京旅行计划')
-    expect(sanitizeGeneratedSessionName('<think>\nreasoning\nmore\n</think>\n周末计划')).toBe('周末计划')
+    expect(sanitizeGeneratedSessionName('"Beijing Travel Plan"')).toBe('Beijing Travel Plan')
+    expect(sanitizeGeneratedSessionName('<think>\nreasoning\nmore\n</think>\nWeekend Plan')).toBe('Weekend Plan')
   })
 
   it('returns empty when only a think block remains', () => {

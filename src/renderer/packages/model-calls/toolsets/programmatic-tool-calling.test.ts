@@ -1,16 +1,19 @@
 import type { PtcBridgeRequest, PtcExecOutcome, PtcExecParams } from '@shared/ptc/protocol'
-import type { ToolSet } from 'ai'
+import { jsonSchema, type ToolSet } from 'ai'
 import { describe, expect, it, vi } from 'vitest'
 import { buildProgrammaticToolCallingTool, PTC_TOOL_SELECTION_INSTRUCTIONS } from './programmatic-tool-calling'
 import { getPtcProgress } from './ptc-progress'
 
 type BridgeCallback = (request: PtcBridgeRequest) => void
 
+const testInputSchema = jsonSchema({ type: 'object' })
+
 const tick = () => new Promise((resolve) => setTimeout(resolve, 0))
 
 function stubTool(content = 'stub result'): ToolSet[string] {
   return {
     description: 'test stub',
+    inputSchema: testInputSchema,
     execute: (async () => ({ content })) as ToolSet[string]['execute'],
   }
 }
@@ -102,11 +105,12 @@ describe('buildProgrammaticToolCallingTool', () => {
     const searchContents: string[] = []
     const searchFilesTool: ToolSet[string] = {
       description: 'test',
+      inputSchema: testInputSchema,
       execute: (async (input: unknown) => {
         const content = `search result for ${String((input as { query?: string }).query)}`
         searchContents.push(content)
         return { content }
-      }) as ToolSet[string]['execute'],
+      }) as unknown as ToolSet[string]['execute'],
     }
     const harness = buildHarness({
       tools: { read_file: stubTool(), search_files: searchFilesTool, run_command: stubTool() },
@@ -144,10 +148,11 @@ describe('buildProgrammaticToolCallingTool', () => {
     const capturedOptions: Array<Record<string, unknown>> = []
     const runCommandTool: ToolSet[string] = {
       description: 'test',
+      inputSchema: testInputSchema,
       execute: (async (_input: unknown, callOptions: Record<string, unknown>) => {
         capturedOptions.push(callOptions)
         return { success: true, exitCode: 0 }
-      }) as ToolSet[string]['execute'],
+      }) as unknown as ToolSet[string]['execute'],
     }
     const harness = buildHarness({
       tools: { read_file: stubTool(), search_files: stubTool(), run_command: runCommandTool },
@@ -173,10 +178,11 @@ describe('buildProgrammaticToolCallingTool', () => {
     const shouldFail = true
     const readFileTool: ToolSet[string] = {
       description: 'test',
+      inputSchema: testInputSchema,
       execute: (async () => {
         if (shouldFail) throw new Error('File not found: x.txt')
         return { content: 'ok' }
-      }) as ToolSet[string]['execute'],
+      }) as unknown as ToolSet[string]['execute'],
     }
     const harness = buildHarness({
       tools: { read_file: readFileTool, search_files: stubTool(), run_command: stubTool() },
@@ -208,17 +214,19 @@ describe('buildProgrammaticToolCallingTool', () => {
     const runCommandExecutions: Array<Record<string, unknown>> = []
     const readFileTool: ToolSet[string] = {
       description: 'test',
+      inputSchema: testInputSchema,
       execute: (async (input: unknown) => {
         readFileExecutions.push(String((input as { file_path?: string }).file_path))
         return { content: 'first-ok' }
-      }) as ToolSet[string]['execute'],
+      }) as unknown as ToolSet[string]['execute'],
     }
     const runCommandTool: ToolSet[string] = {
       description: 'test',
+      inputSchema: testInputSchema,
       execute: (async (_input: unknown, callOptions: Record<string, unknown>) => {
         runCommandExecutions.push(callOptions)
         return { stdout: 'pushed' }
-      }) as ToolSet[string]['execute'],
+      }) as unknown as ToolSet[string]['execute'],
     }
 
     const pausedOutcome: PtcExecOutcome = {
@@ -499,11 +507,12 @@ describe('buildProgrammaticToolCallingTool', () => {
     const readFileExecutions: string[] = []
     const readFileTool: ToolSet[string] = {
       description: 'test',
+      inputSchema: testInputSchema,
       execute: (async (input: unknown) => {
         const filePath = String((input as { file_path?: string }).file_path)
         readFileExecutions.push(filePath)
         return { content: `content-of-${filePath}` }
-      }) as ToolSet[string]['execute'],
+      }) as unknown as ToolSet[string]['execute'],
     }
     const pausedOutcome: PtcExecOutcome = {
       status: 'paused',
@@ -523,6 +532,7 @@ describe('buildProgrammaticToolCallingTool', () => {
     let harnessRef: Harness | null = null
     const runCommandTool: ToolSet[string] = {
       description: 'test',
+      inputSchema: testInputSchema,
       execute: (async (_input: unknown, callOptions: Record<string, unknown>) => {
         if (callOptions.approved === true) {
           // The program continues past the approved call: the worker issues
@@ -548,7 +558,7 @@ describe('buildProgrammaticToolCallingTool', () => {
           await tick()
         }
         return { stdout: 'pushed' }
-      }) as ToolSet[string]['execute'],
+      }) as unknown as ToolSet[string]['execute'],
     }
 
     const harness = buildHarness({

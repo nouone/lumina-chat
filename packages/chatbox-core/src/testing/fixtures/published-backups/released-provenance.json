@@ -24,10 +24,10 @@
         "settings.json": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a",
         "copilots.json": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945",
         "session-settings.json": "c0a123f14a16d80027db5de3c62c0220ee02bd1226e85f9b015772d0627207c9",
-        "sessions/released-v1235-session/session.json": "e144a4ac8e92ae7573ebf60f4b2cc59934b27783bb89c84160c5722a2d7bc97e",
-        "sessions/released-v1235-session/resources/resource-000001.txt": "78111f42b7121987cf3b1fec6337358b767913b0f455c6da73e15306b123c2c4",
+        "sessions/released-v1235-session/session.json": "b8e925bada3071d2d484b508cd2e80effe129084351c2c4e6f84c7b8a8b2d45b",
+        "sessions/released-v1235-session/resources/resource-000001.txt": "a6ebbf484a29706160bc5478f2357d22460312501ff7e17d4b92f76720529e1b",
         "sessions/released-v1235-session/resources/resource-000002.png": "d79ef991a7581a3d7708a726bf5aba8b43fa1b075185268bb89d88781592fc6e",
-        "manifest.json": "bf8577cbc4a9558ab90451a65e18226a589e1ed84865c6f570f19f5488bb743f"
+        "manifest.json": "6c8730b9ef2eb7b16799816d6db0fd910d0d04f6ecae3c339960736e9019aeb3"
       }
     },
     {
@@ -38,10 +38,10 @@
       "resourceKeys": 4,
       "includedGlobalKeys": [],
       "entries": {
-        "sessions/released-v1235-session/session.json": "e144a4ac8e92ae7573ebf60f4b2cc59934b27783bb89c84160c5722a2d7bc97e",
-        "sessions/released-v1235-session/resources/resource-000001.txt": "78111f42b7121987cf3b1fec6337358b767913b0f455c6da73e15306b123c2c4",
+        "sessions/released-v1235-session/session.json": "b8e925bada3071d2d484b508cd2e80effe129084351c2c4e6f84c7b8a8b2d45b",
+        "sessions/released-v1235-session/resources/resource-000001.txt": "a6ebbf484a29706160bc5478f2357d22460312501ff7e17d4b92f76720529e1b",
         "sessions/released-v1235-session/resources/resource-000002.png": "d79ef991a7581a3d7708a726bf5aba8b43fa1b075185268bb89d88781592fc6e",
-        "manifest.json": "22c45659eee05786618776ca855abb77122ecfc83694f0d8a6ed81e9c66c90a2"
+        "manifest.json": "4a56efa23f05c6830cdfae37e85aad182406bad6aedcf6333be58c3e487365a4"
       }
     },
     {
@@ -51,7 +51,7 @@
       "resourceKeys": 4,
       "includedGlobalKeys": [],
       "validatedBy": "v1.23.5 importLegacyJsonBackup with current-configVersion input; migration intentionally not needed",
-      "sha256": "761463831d52a3d2372400ee1cf9be6b7a4f2062b0a6c1b267cd63a2d4ea15f4"
+      "sha256": "b47f7c05baec0947d6d8e827e37a92736edb865034cd0c4cfc2b2a5f2f46ac59"
     },
     {
       "file": "v1-released-empty-settings.json",
@@ -69,7 +69,7 @@
         "copilot-memory-state-tokens"
       ],
       "validatedBy": "v1.23.5 importLegacyJsonBackup with current-configVersion input; migration intentionally not needed",
-      "sha256": "69f9f54a48cebcbcac2983b7868765a48a1b52b9076544dffe618197b75941db"
+      "sha256": "01a2be3ab6dbc805a2692e6fe7e99bfecbdadf1804f65338d51c6c95700e2429"
     }
   ],
   "sourceSha256": {

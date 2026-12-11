@@ -17,6 +17,7 @@ import { BaseError, ChatboxAIAPIError } from '@shared/models/errors'
 import { extractStreamErrorMessage } from '@shared/models/utils/stream-error-message'
 import { supportsSessionGeneration } from '@shared/session/capabilities'
 import { cleanupSessionAttachments } from './attachment-cleanup'
+import { collectImageRecordIds, deleteRemovedMessageImages, findSessionMessage } from './image-cleanup'
 import { createMessage, type Message } from '@shared/types'
 import { countMessageWords } from '@shared/utils/message'
 import { normalizeErrorForSentry } from '@shared/utils/sentry_policy'
@@ -108,7 +109,7 @@ function applyMessageCounts(
 }
 
 /**
- * 在当前主题的最后插入一条消息。
+ * Append a message at the end of the current topic.
  * @param sessionId
  * @param msg
  */
@@ -124,7 +125,7 @@ export async function insertMessage(sessionId: string, msg: Message) {
 }
 
 /**
- * 在某条消息后面插入新消息。如果消息在历史主题中，也能支持插入
+ * Insert a new message after a given message; works even if the message is in a historical topic
  * @param sessionId
  * @param msg
  * @param afterMsgId
@@ -147,7 +148,7 @@ export async function insertMessageAfter(
 }
 
 /**
- * 根据 id 修改消息。如果消息在历史主题中，也能支持修改
+ * Modify a message by id; works even if the message is in a historical topic
  * @param sessionId
  * @param updated
  * @param refreshCounting
@@ -166,7 +167,7 @@ export async function modifyMessage(
     applyMessageCounts(updated, getSessionTokenModel(session), { dropTokenCaches: true })
   }
 
-  // 更新消息时间戳
+  // Update the message timestamp
   updated.timestamp = Date.now()
   if (updateOnlyCache) {
     await rendererApplication.sessionQueryBridge.updateMessageCache(sessionId, updated.id, updated)
@@ -176,8 +177,8 @@ export async function modifyMessage(
 }
 
 /**
- * 流式输出期间的轻量级 UI 更新，仅更新 React Query 缓存触发重渲染。
- * 不涉及 storage 写入，不检查 session 存在性（性能优先）。
+ * Lightweight UI update during streaming: only updates the React Query cache to trigger re-renders.
+ * No storage writes, no session-existence checks (performance first).
  */
 export function updateStreamingCache(sessionId: string, message: Message): void {
   message.timestamp = Date.now()
@@ -195,8 +196,8 @@ export function updateStreamingCache(sessionId: string, message: Message): void 
 }
 
 /**
- * 流式输出期间的持久化写入。用于定时 persist（2s 间隔）和最终 persist。
- * 可选刷新 wordCount/tokenCount。
+ * Persistent write during streaming. Used for timed persist (2s interval) and final persist.
+ * Optionally refreshes wordCount/tokenCount.
  */
 export async function persistStreamingMessage(
   sessionId: string,
@@ -246,18 +247,26 @@ export async function persistStreamingMessage(
 }
 
 /**
- * 在会话中删除消息。如果消息存在于历史主题中，也能支持删除
+ * Delete a message in a session; works even if the message is in a historical topic.
+ * Images the message generated are deleted from the image gallery too.
  * @param sessionId
  * @param messageId
+ * @param message the message being deleted, when the caller has it (saves a lookup)
  */
-export async function removeMessage(sessionId: string, messageId: string) {
+export async function removeMessage(sessionId: string, messageId: string, message?: Pick<Message, 'contentParts'>) {
+  const imageRecordIds = collectImageRecordIds(
+    message ?? (await findSessionMessage(sessionId, messageId).catch(() => undefined))
+  )
   let cleanup: Promise<void> | undefined
   const onCommitted = (result: import('@chatbox/core/ports').SessionStructureResult) => {
     if (!result.applied) return
     if (result.cancelMessageIds.includes(messageId) || rendererApplication.generationRuntime.get(sessionId, messageId))
       rendererApplication.generationRuntime.discard(sessionId, messageId, 'message-deleted')
     clearMessageGenerationStopOperation(sessionId, messageId)
-    cleanup = cleanupSessionAttachments(sessionId, messageId)
+    cleanup = Promise.all([
+      cleanupSessionAttachments(sessionId, messageId),
+      deleteRemovedMessageImages(sessionId, imageRecordIds),
+    ]).then(() => undefined)
   }
   try {
     const result = await rendererApplication.sessions.executeStructureCommand(
@@ -285,7 +294,7 @@ export async function removeMessage(sessionId: string, messageId: string) {
 }
 
 /**
- * 在会话中发送新用户消息，并根据需要生成回复
+ * Send a new user message in a session and generate a reply as needed
  * @param params
  */
 export async function submitNewUserMessage(
@@ -375,7 +384,7 @@ export async function submitNewUserMessageUnlocked(
   const isPro = settingActions.isPro()
   const remoteConfig = await settingActions.getRemoteConfig()
 
-  // 根据需要，插入空白的回复消息
+  // Insert a blank reply message as needed
   let newAssistantMsg = createMessage('assistant', '')
   if (newUserMsg.suppressDesktopAutoRead) newAssistantMsg.suppressDesktopAutoRead = true
   if (newUserMsg.files && newUserMsg.files.length > 0) {
@@ -410,8 +419,8 @@ export async function submitNewUserMessageUnlocked(
   }
 
   try {
-    // 如果本次消息开启了联网问答，需要检查当前模型是否支持
-    // 桌面版&手机端总是支持联网问答，不再需要检查模型是否支持
+    // If this message enables web Q&A, check whether the current model supports it
+    // Desktop and mobile always support web Q&A; no model-support check needed anymore
     const model = await createModel(settings)
     if (webBrowsing && platform.type === 'web' && !model.isSupportToolUse()) {
       if (remoteConfig.setting_chatboxai_first) {
@@ -436,7 +445,7 @@ export async function submitNewUserMessageUnlocked(
       }
     }
   } catch (err: unknown) {
-    // 如果文件上传失败，一定会出现带有错误信息的回复消息
+    // If file upload fails, a reply message with error info will appear
     const error = normalizeErrorForSentry(err)
     const userFacingErrorMessage = extractStreamErrorMessage(err)
     if (!isExpectedGenerationError(err)) {
@@ -466,9 +475,9 @@ export async function submitNewUserMessageUnlocked(
       await insertMessage(sessionId, newAssistantMsg)
     }
     markSessionReplyFailed(sessionId, newAssistantMsg)
-    return // 文件上传失败，不再继续生成回复
+    return // File upload failed; don't continue generating the reply
   }
-  // 根据需要，生成这条回复消息
+  // Generate this reply message as needed
   if (needGenerating) {
     return _generateWithoutSessionLock(sessionId, newAssistantMsg, { operationType: 'send_message' })
   }

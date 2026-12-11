@@ -359,6 +359,8 @@ export const MessageExecutorJudgePartSchema = z.object({
   maxCycles: z.number(),
   /** Latest Judge issues when the run ended on needs_correction or is mid-run. */
   issues: z.array(z.string()).optional(),
+  /** Minor and informational findings; reported without blocking. */
+  notes: z.array(z.string()).optional(),
   /** Judge verdict summary when the run passed or ended unverified. */
   summary: z.string().optional(),
   /** Detailed technical evidence behind the verdict; rendered collapsed in the UI. */

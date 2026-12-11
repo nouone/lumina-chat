@@ -5,8 +5,8 @@
  * using the AI SDK directly. Tests the exact ModelMessage format that
  * convertToModelMessages produces after the fix.
  *
- * 运行方式：
- * 1. 创建 .env 文件，添加 TEST_CLAUDE_API_KEY=your_claude_api_key
+ * How to run:
+ * 1. Create a .env file with TEST_CLAUDE_API_KEY=your_claude_api_key
  * 2. pnpm test:model-provider
  */
 import { createAnthropic } from '@ai-sdk/anthropic'

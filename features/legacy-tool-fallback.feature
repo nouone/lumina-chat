@@ -1,60 +1,60 @@
 @P1 @tool-fallback
-Feature: 旧版工具回退 (不支持工具调用的模型)
+Feature: Legacy tool fallback (models without tool calling support)
 
-  作为用户，当我使用不支持工具调用的模型时，
-  开启知识库或网页浏览后，
-  应用应该通过提示工程自动执行搜索回退，
-  UI 上应该能看到搜索结果被注入到回复中。
+  As a user, when I use a model that does not support tool calls,
+  after enabling the knowledge base or web browsing,
+  the app should automatically perform a search fallback via prompt engineering,
+  and the UI should show search results being injected into the reply.
 
   Background:
-    Given 用户已打开应用 (http://localhost:1212)
+    Given the user has opened the app (http://localhost:1212)
 
   # ============================================
-  #  知识库回退
+  #  Knowledge base fallback
   # ============================================
 
   @FALLBACK-001
-  Scenario: 不支持工具的模型仍可使用知识库
-    Given 用户配置了一个不支持 function calling 的模型 (如某些 OpenAI-compatible 本地模型)
-    And 用户创建了一个知识库并上传了文档
-    And 用户在会话设置中关联了该知识库
-    When 用户发送与知识库文档相关的问题
-    Then 助手消息中应该出现工具调用部件 (ToolCallPartUI)
-    And 工具调用部件的工具名应为 "knowledge_base"，命令为 "search"
-    And 状态应该为 "result"
-    And 助手的文本回复应该包含基于知识库内容的信息
+  Scenario: A model without tool support can still use the knowledge base
+    Given the user configured a model without function calling support (e.g. some OpenAI-compatible local models)
+    And the user created a knowledge base and uploaded documents
+    And the user associated that knowledge base in the session settings
+    When the user sends a question related to the knowledge base documents
+    Then a tool call part should appear in the assistant message (ToolCallPartUI)
+    And the tool name of the tool call part should be "knowledge_base" with the command "search"
+    And the state should be "result"
+    And the assistant's text reply should contain information based on the knowledge base content
 
   @FALLBACK-002
-  Scenario: 知识库回退搜索无结果时正常回复
-    Given 用户配置了不支持工具的模型并关联了知识库
-    When 用户发送与知识库完全无关的问题
-    Then 助手应该正常给出回复
-    And 不应该出现空的工具调用部件
-    And 不应该出现报错
+  Scenario: Reply normally when the knowledge base fallback search finds nothing
+    Given the user configured a model without tool support and associated a knowledge base
+    When the user sends a question completely unrelated to the knowledge base
+    Then the assistant should reply normally
+    And no empty tool call part should appear
+    And no error should appear
 
   # ============================================
-  #  网页浏览回退
+  #  Web browsing fallback
   # ============================================
 
   @FALLBACK-003
-  Scenario: 不支持工具的模型仍可使用网页搜索
-    Given 用户配置了一个不支持 function calling 的模型
-    And 用户开启了网页浏览功能 (Web Browsing)
-    When 用户发送一条需要实时信息的问题，如 "2025年春节是几号"
-    Then 助手消息中应该出现工具调用部件
-    And 工具调用部件的工具名应为 "web_search"
-    And 状态应该为 "result"
-    And 助手的回复应该包含来自搜索结果的信息
+  Scenario: A model without tool support can still use web search
+    Given the user configured a model without function calling support
+    And the user enabled Web Browsing
+    When the user sends a question needing real-time information, e.g. "What date is the 2025 Spring Festival"
+    Then a tool call part should appear in the assistant message
+    And the tool name of the tool call part should be "web_search"
+    And the state should be "result"
+    And the assistant's reply should contain information from the search results
 
   # ============================================
-  #  组合回退 (同时不支持知识库和网页浏览)
+  #  Combined fallback (knowledge base and web browsing both unsupported)
   # ============================================
 
   @FALLBACK-004
-  Scenario: 同时启用知识库和网页浏览的回退
-    Given 用户配置了不支持工具的模型
-    And 用户同时开启了知识库和网页浏览
-    When 用户发送问题
-    Then 应用应该自动判断使用知识库搜索还是网页搜索
-    And 助手消息中应该出现对应类型的工具调用部件
-    And 回复内容应该包含搜索到的相关信息
+  Scenario: Fallback with both knowledge base and web browsing enabled
+    Given the user configured a model without tool support
+    And the user enabled both the knowledge base and web browsing
+    When the user sends a question
+    Then the app should automatically decide whether to use knowledge base search or web search
+    And a tool call part of the corresponding type should appear in the assistant message
+    And the reply content should contain the relevant information found by the search

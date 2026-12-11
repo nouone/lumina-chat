@@ -205,13 +205,14 @@ export class PtcSupervisor {
       } catch {
         // Best effort; the exit handler reports the outcome.
       }
-      finishExecution({
-        status,
-        ...(status === 'error' ? { error: reason } : {}),
+      const killed = {
         consoleOutput: '',
         consoleTruncated: false,
         usage: { bridgeCalls: 0, consoleChars: 0, durationMs: Date.now() - record.startedAt },
-      })
+      }
+      finishExecution(
+        status === 'error' ? { status: 'error', error: reason, ...killed } : { status: 'cancelled', ...killed }
+      )
     }
     record.kill = killExecution
 
@@ -291,7 +292,7 @@ export class PtcSupervisor {
     const record = this.findByCallId(callId)
     if (!record || record.finished) return false
     const callIndex = parsePtcCallIndex(callId)
-    if (response.paused) {
+    if (!response.ok && response.paused) {
       record.suspended = true
       record.suspendedCallId = callId
     }

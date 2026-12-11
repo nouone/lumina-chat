@@ -2,29 +2,29 @@
 
 ## Introduction
 
-改进 session 自动压缩（Compaction）的用户体验。当前压缩在助手回复后静默执行，过程对用户不可见，且压缩点只能查看不能删除。本次改进将压缩触发时机调整为用户发送消息时，压缩过程在对话界面可见，并支持删除最新的摘要消息。
+Improve the user experience of session automatic compaction. Currently compaction runs silently after the assistant reply, invisible to the user, and compaction points can only be viewed, not deleted. This improvement moves the compaction trigger to when the user sends a message, makes the compaction process visible in the conversation interface, and supports deleting the latest summary message.
 
-**Phase 2 补充**：解决 Phase 1 实现中发现的以下问题：
-- 草稿清除时机不正确（应在压缩完成后、用户消息发送前清除）
-- 删除菜单位置不合理（应在摘要内容下方 hover 显示，而非压缩分割线上）
-- 压缩状态展示样式需要优化（统一自动/手动压缩，在消息列表底部展示）
+**Phase 2 supplement**: resolve the following issues found during the Phase 1 implementation:
+- Draft clearing timing is incorrect (should be cleared after compaction completes, before the user message is sent)
+- Delete menu placement is unreasonable (should appear on hover below the summary content, not on the compaction divider line)
+- Compaction status display style needs improvement (unify auto/manual compaction, display at the bottom of the message list)
 
-**Phase 3 Bugfix**：修复自动压缩永远不会触发的 bug（待确认根因）
+**Phase 3 Bugfix**: fix the bug where automatic compaction never triggers (root cause to be confirmed)
 
 ## Goals
 
-- 将压缩触发时机从"助手回复后"改为"用户发送消息时"
-- 压缩过程在对话界面中可见，复用现有手动压缩的滚动文字效果
-- 支持删除最新的摘要消息（级联删除对应的压缩点）
-- 压缩采用阻塞式流程：压缩完成后再发送用户消息
-- 草稿清空时机调整为压缩成功后、用户消息发送前
-- **[Phase 2]** 统一自动/手动压缩的展示组件
-- **[Phase 2]** 压缩状态在消息列表底部展示（随消息滚动）
-- **[Phase 2]** 删除菜单使用与普通消息一致的 hover 显示方式
+- Move the compaction trigger from "after the assistant reply" to "when the user sends a message"
+- Make the compaction process visible in the conversation interface, reusing the existing manual compaction scrolling text effect
+- Support deleting the latest summary message (cascade-delete the corresponding compaction point)
+- Compaction uses a blocking flow: the user message is sent only after compaction completes
+- Draft clearing is moved to after compaction succeeds and before the user message is sent
+- **[Phase 2]** Unify the display component for auto/manual compaction
+- **[Phase 2]** Display compaction status at the bottom of the message list (scrolls with messages)
+- **[Phase 2]** The delete menu uses the same hover display as regular messages
 
 ## User Stories
 
-### Phase 1 (已完成)
+### Phase 1 (completed)
 
 ### US-001: Relocate compaction trigger point ✅
 **Description:** As a developer, I need to move the compaction check from after AI response to before message sending, so that compaction happens at the right time.
@@ -126,7 +126,7 @@
 
 ---
 
-### Phase 2 (待实现)
+### Phase 2 (to be implemented)
 
 ### US-011: Fix draft clearing timing
 **Description:** As a user, I want my draft to be cleared at the right time (after compaction, before user message is sent), so that my input doesn't remain in the box after sending.
@@ -203,32 +203,32 @@
 **Description:** As a user, I expect auto-compaction to trigger correctly when my conversation exceeds the token threshold. Currently it never triggers.
 
 **Root Cause Analysis:**
-`compaction-detector.ts` 使用 `getModelContextWindowSync(modelId)` 从 builtin-data 获取 contextWindow，但 UI 显示的是从 provider settings（ChatboxAI API 返回）获取的 `modelInfo.contextWindow`。
+`compaction-detector.ts` uses `getModelContextWindowSync(modelId)` to get the contextWindow from builtin-data, while the UI displays `modelInfo.contextWindow` obtained from provider settings (returned by the ChatboxAI API).
 
-例如 DeepSeek V3.2：
-- builtin-data 返回 128K（通过 `deepseek-v3` 前缀匹配）
-- provider settings 返回 64K（ChatboxAI API 实际值）
+For example, DeepSeek V3.2:
+- builtin-data returns 128K (via the `deepseek-v3` prefix match)
+- provider settings return 64K (the actual ChatboxAI API value)
 
-导致：
-- UI 显示阈值基于 64K：25K tokens > 19.2K 阈值 → 应触发压缩
-- 压缩检测基于 128K：25K tokens < 57.6K 阈值 → 不触发压缩
+Result:
+- The UI threshold is based on 64K: 25K tokens > 19.2K threshold → compaction should trigger
+- Compaction detection is based on 128K: 25K tokens < 57.6K threshold → compaction does not trigger
 
 **Solution:**
-修改 `checkOverflow()` 接受可选 `contextWindow` 参数，优先使用 provider settings 中的值，fallback 到 builtin-data。
+Modify `checkOverflow()` to accept an optional `contextWindow` parameter, preferring the value from provider settings and falling back to builtin-data.
 
 **Acceptance Criteria:**
-- [x] `OverflowCheckOptions` 添加可选 `contextWindow` 字段
-- [x] `checkOverflow()` 优先使用传入的 `contextWindow`，未提供时 fallback 到 `getModelContextWindowSync()`
-- [x] `getCompactionThresholdTokens()` 同样支持可选 `contextWindow` 参数
-- [x] 新增 `getModelContextWindowFromSettings()` 辅助函数从 provider settings 获取 contextWindow
-- [x] `needsCompaction()` 使用 `getModelContextWindowFromSettings()` 获取并传入 contextWindow
-- [x] `runCompaction()` 同样传入正确的 contextWindow
-- [x] 单元测试覆盖新的 contextWindow override 功能
-- [x] Playwright 验证：DeepSeek V3.2 25K tokens 会话正确触发压缩
+- [x] Add an optional `contextWindow` field to `OverflowCheckOptions`
+- [x] `checkOverflow()` prefers the passed-in `contextWindow`, falling back to `getModelContextWindowSync()` when not provided
+- [x] `getCompactionThresholdTokens()` likewise supports an optional `contextWindow` parameter
+- [x] Add a `getModelContextWindowFromSettings()` helper that obtains the contextWindow from provider settings
+- [x] `needsCompaction()` uses `getModelContextWindowFromSettings()` to obtain and pass the contextWindow
+- [x] `runCompaction()` likewise passes the correct contextWindow
+- [x] Unit tests cover the new contextWindow override behavior
+- [x] Playwright verification: a DeepSeek V3.2 session with 25K tokens correctly triggers compaction
 
 ## Functional Requirements
 
-### Phase 1 (已完成)
+### Phase 1 (completed)
 - FR-1: ✅ Move compaction check from `generate` function end to before message sending
 - FR-2: ✅ Compaction runs synchronously (blocking) - message sends only after compaction completes
 - FR-3: ✅ Add `compactionUIState` atom with `status` and `error` fields (per session, not persisted)
@@ -242,7 +242,7 @@
 - FR-11: ✅ Cascade delete: removing summary message also removes corresponding compaction point
 - FR-12: ✅ Show confirmation dialog before deleting summary message
 
-### Phase 2 (待实现)
+### Phase 2 (to be implemented)
 - FR-13: `submitNewUserMessage` accepts `onUserMessageReady` callback, invoked after compaction before message insert
 - FR-14: Draft clearing happens via callback (after compaction, before message send)
 - FR-15: Delete menu moves from summary badge to expanded content area with hover visibility
@@ -254,9 +254,9 @@
 - FR-21: `CompressionModal` only shows confirmation UI, streaming display delegated to `CompactionStatus`
 
 ### Phase 3 Bugfix (Critical) ✅
-- FR-22: ✅ `checkOverflow()` 支持可选 `contextWindow` 参数，优先使用传入值
-- FR-23: ✅ `needsCompaction()` 和 `runCompaction()` 从 provider settings 获取 contextWindow 并传入 `checkOverflow()`
-- FR-24: ✅ 新增 `getModelContextWindowFromSettings()` 辅助函数从 `settings.providers[providerId].models` 获取 contextWindow
+- FR-22: ✅ `checkOverflow()` supports an optional `contextWindow` parameter, preferring the passed-in value
+- FR-23: ✅ `needsCompaction()` and `runCompaction()` obtain the contextWindow from provider settings and pass it to `checkOverflow()`
+- FR-24: ✅ Add a `getModelContextWindowFromSettings()` helper that obtains the contextWindow from `settings.providers[providerId].models`
 
 ## Non-Goals
 
@@ -269,7 +269,7 @@
 
 ## Technical Considerations
 
-### Phase 1 Affected Files (已完成)
+### Phase 1 Affected Files (completed)
 - `src/renderer/stores/sessionActions.ts` - Move compaction trigger, adjust send flow
 - `src/renderer/packages/context-management/compaction.ts` - Ensure `runCompaction` returns Promise for await
 - `src/renderer/stores/atoms/compactionAtoms.ts` - Add `compactionUIState` atom
@@ -278,7 +278,7 @@
 - `src/renderer/components/SummaryMessage.tsx` - Add delete menu to summary messages
 - `src/renderer/components/MessageList.tsx` - Handle summary message rendering
 
-### Phase 2 Affected Files (待实现)
+### Phase 2 Affected Files (to be implemented)
 - `src/renderer/stores/sessionActions.ts` - Add `onUserMessageReady` callback to `submitNewUserMessage`
 - `src/renderer/stores/atoms/compactionAtoms.ts` - Add `streamingText` field
 - `src/renderer/packages/context-management/compaction.ts` - Change to `streamText`, add streaming callback
@@ -291,9 +291,9 @@
 - `src/renderer/components/CompactionProgressIndicator.tsx` - **Delete**: Replaced by `CompactionStatus`
 
 ### Phase 3 Bugfix Affected Files ✅
-- `src/renderer/packages/context-management/compaction-detector.ts` - 添加 `contextWindow` 参数支持
-- `src/renderer/packages/context-management/compaction.ts` - 添加 `getModelContextWindowFromSettings()` 辅助函数，修改 `needsCompaction()` 和 `runCompaction()`
-- `src/renderer/packages/context-management/compaction-detector.test.ts` - 新增 contextWindow override 测试用例
+- `src/renderer/packages/context-management/compaction-detector.ts` - add `contextWindow` parameter support
+- `src/renderer/packages/context-management/compaction.ts` - add the `getModelContextWindowFromSettings()` helper; modify `needsCompaction()` and `runCompaction()`
+- `src/renderer/packages/context-management/compaction-detector.test.ts` - add contextWindow override test cases
 
 ### Reusable Components
 - Scrolling text effect from `CompressionModal` (last 3 lines, fixed height 60px)
@@ -318,9 +318,9 @@ submitNewUserMessage(sessionId, { newUserMsg, ... })
     ↓
 Get model's contextWindow from settings (modelInfo.contextWindow)  ← Phase 3 fix
     ↓
-runCompactionWithUIState(sessionId, { contextWindow })  ← Phase 3 fix: 传入正确的 contextWindow
+runCompactionWithUIState(sessionId, { contextWindow })  ← Phase 3 fix: pass the correct contextWindow
     ├── needsCompaction(sessionId, { contextWindow })
-    │   └── checkOverflow({ tokens, modelId, contextWindow })  ← Phase 3 fix: 使用传入的 contextWindow
+    │   └── checkOverflow({ tokens, modelId, contextWindow })  ← Phase 3 fix: use the passed-in contextWindow
     ├── If (tokens > threshold): execute compaction
     │   ├── Updates compactionUIState.status = 'running'
     │   ├── streamText with onChunk callback
@@ -338,7 +338,7 @@ generate (if needGenerating)
 
 ## Success Metrics
 
-### Phase 1 (已完成)
+### Phase 1 (completed)
 - ✅ User can see compaction progress in chat interface
 - ✅ Compaction failure does not lose user's draft message
 - ✅ User can delete unwanted summary messages
@@ -358,12 +358,12 @@ generate (if needGenerating)
 ## Changelog
 
 - **2026-01-22 (3)**: Phase 3 Bugfix completed:
-  - Root cause confirmed: `compaction-detector` 使用 builtin-data 的 contextWindow（如 DeepSeek V3.2 匹配到 128K），而 UI 使用 provider settings 的 contextWindow（64K），导致阈值计算不一致
-  - Fix: `checkOverflow()` 添加可选 `contextWindow` 参数，`needsCompaction()` 和 `runCompaction()` 从 provider settings 获取并传入
-  - Verified: Playwright 测试确认 25K tokens 的 DeepSeek V3.2 会话正确触发压缩
+  - Root cause confirmed: `compaction-detector` used the builtin-data contextWindow (e.g. DeepSeek V3.2 matching 128K) while the UI used the provider settings contextWindow (64K), causing inconsistent threshold calculation
+  - Fix: `checkOverflow()` adds an optional `contextWindow` parameter; `needsCompaction()` and `runCompaction()` obtain and pass it from provider settings
+  - Verified: Playwright tests confirm a DeepSeek V3.2 session with 25K tokens correctly triggers compaction
 - **2026-01-22 (2)**: Added Phase 3 Bugfix for critical issue where auto-compaction never triggers:
-  - Root cause: `compaction-detector` 只使用 `getModelContextWindowSync(modelId)` 获取 contextWindow，没有使用用户配置的 `modelInfo.contextWindow`
-  - 当模型不在 builtin-data 中时，`getModelContextWindowSync` 返回 null，导致 `checkOverflow` 直接返回 `isOverflow: false`
+  - Root cause: `compaction-detector` only used `getModelContextWindowSync(modelId)` to get the contextWindow, not the user-configured `modelInfo.contextWindow`
+  - When the model is not in builtin-data, `getModelContextWindowSync` returns null, causing `checkOverflow` to return `isOverflow: false` directly
   - US-017: Fix compaction check to use correct contextWindow source
   - FR-22~FR-24: New functional requirements for the fix
 - **2026-01-22**: Phase 1 completed. Added Phase 2 to address UX issues found during review:

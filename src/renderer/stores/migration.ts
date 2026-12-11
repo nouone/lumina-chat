@@ -17,6 +17,7 @@ import {
 import { SessionSettingsSchema } from '@shared/types/settings'
 import dayjs from 'dayjs'
 import { getDefaultStore } from 'jotai'
+import localforage from 'localforage'
 import { difference, intersection, uniq } from 'lodash'
 import oldStore from 'store'
 import { v5 as uuidv5 } from 'uuid'
@@ -34,7 +35,6 @@ import {
 import platform from '@/platform'
 import type { Storage } from '@/platform/interfaces'
 import { getOldVersionStorages } from '@/platform/storages'
-import WebPlatform from '@/platform/web_platform'
 import { initData } from '@/setup/init_data'
 import storage, { StorageKey } from '@/storage'
 import { createSessionMetaRecordsFromLegacyList } from '@/utils/session-utils'
@@ -115,7 +115,7 @@ async function openUpgradeMessages(sessionId: string): Promise<UpgradeMessages> 
 }
 
 async function doMigrateStorage(oldStorage: Storage) {
-  // 找到老版本的数据，说明是升级，执行数据迁移操作
+  // Finding old-version data means it's an upgrade; run the data migration
   log.info(
     `migrateStorage: old version storage found, migrating data from old storage(${oldStorage.getStorageType()}) to ${storage.getStorageType()}`
   )
@@ -182,18 +182,18 @@ async function migrateStorage() {
   }
 
   /**
-   * 对于桌面端：
-   *   需要判断configVersion，如果小于上次迁移过数据的版本号，需要从旧的storage中迁移数据
-   * 对于其他端（目前只有移动端）：
-   *   需要遍历所有旧的storage，找到configVersion最大的那个，如果比当前的新，则迁移数据
-   * 如果当前 configVersion 为 0，且没有找到可迁移数据，说明是第一次启动应用，需要初始化数据
+   * For desktop:
+   *   Check configVersion; if it's below the version data was last migrated to, migrate data from the old storage
+   * For other platforms (currently only mobile):
+   *   Iterate all old storages, find the one with the highest configVersion; if newer than current, migrate the data
+   * If current configVersion is 0 and no migratable data is found, it's the first launch; initialize the data
    */
 
   let needMigration = false
 
-  const latestDesktopMigratedVersion = 12 // desktop 端最新的迁移版本是 11 到 12
+  const latestDesktopMigratedVersion = 12 // Desktop's latest migration version is 11 to 12
 
-  // 桌面端的configVersion一直在config file storage中，不存在不同storage间不同的情况
+  // Desktop's configVersion always lives in the config file storage; there's no divergence across storages
   if (platform.type === 'desktop' && configVersion > 0 && configVersion < latestDesktopMigratedVersion) {
     log.info(
       `migrateStorage: desktop platform needs migration, config version ${configVersion} < latest migrated version ${latestDesktopMigratedVersion}`
@@ -224,9 +224,9 @@ async function migrateStorage() {
 
   if (configVersion === 0 && needMigration === false) {
     log.info(`migrateStorage: no old storage found, and config version is 0, initializing data`)
-    // 这是第一次运行应用，直接将ConfigVersion设置为CurrentVersion，跳过后续的数据迁移
+    // First run of the app: set ConfigVersion directly to CurrentVersion, skipping later migrations
     await storage.setItemNow(StorageKey.ConfigVersion, CurrentVersion)
-    // 初始化默认会话
+    // Initialize the default session
     await initData()
   }
 }
@@ -272,7 +272,7 @@ export async function migrateOnData(dataStore: MigrateStore, canRelaunch = true)
     log.info(`migrate_${configVersion}_to_${configVersion + 1}, needRelaunch: ${needRelaunch}`)
   }
 
-  // 如果需要重启，则重启应用
+  // Restart the app if needed
   if (needRelaunch && canRelaunch) {
     log.info(`migrate: relaunch`)
     await platform.relaunch()
@@ -281,7 +281,7 @@ export async function migrateOnData(dataStore: MigrateStore, canRelaunch = true)
 
 async function migrate_0_to_1(dataStore: MigrateStore) {
   const settings = await dataStore.getData(StorageKey.Settings, defaults.settings())
-  // 如果历史版本的用户开启了消息的token计数展示，那么也帮他们开启token消耗展示
+  // If users from older versions enabled message token-count display, also enable token-usage display for them
   if (settings.showTokenCount) {
     await dataStore.setData(StorageKey.Settings, {
       ...settings,
@@ -307,22 +307,21 @@ async function migrate_1_to_2(dataStore: MigrateStore) {
 }
 
 async function migrate_2_to_3(dataStore: MigrateStore) {
-  // 原来 Electron 应用存储图片 base64 数据到 IndexedDB，现在改成本地文件存储
+  // The Electron app originally stored image base64 data in IndexedDB; now it uses local file storage
   if (!dataStore.setBlob) {
     return
   }
   if (platform.type !== 'desktop') {
     return
   }
-  const ws = new WebPlatform()
-  const blobKeys = await ws.listStoreBlobKeys()
+  const blobKeys = await localforage.keys()
   for (const key of blobKeys) {
-    const value = await ws.getStoreBlob(key)
+    const value = await localforage.getItem<string>(key)
     if (!value) {
       continue
     }
     await dataStore.setBlob(key, value)
-    await ws.delStoreBlob(key)
+    await localforage.removeItem(key)
   }
 }
 
@@ -336,13 +335,13 @@ async function migrate_3_to_4(dataStore: MigrateStore) {
   await dataStore.setData(StorageKey.ChatSessions, [...sessions, targetSession])
 }
 
-// 已经迁移到storage migration
+// Already migrated to storage migration
 async function migrate_4_to_5(dataStore: MigrateStore): Promise<boolean> {
   if (platform.type !== 'web') {
     return false
   }
-  // 针对网页版，从 store 迁移至 localforage
-  // 本质上是从更小的 localStorage 迁移到更大的 IndexedDB，解决容量不够用的问题
+  // For web: migrate from store to localforage
+  // Essentially migrating from smaller localStorage to larger IndexedDB to solve capacity limits
   const keys: string[] = []
   oldStore.each((value, key) => {
     keys.push(key)
@@ -366,15 +365,15 @@ async function migrate_5_to_6(dataStore: MigrateStore) {
   await dataStore.setData(StorageKey.ChatSessions, [...sessions, targetSession])
 }
 
-// 针对 mobile 端，从 store 迁移至 sqlite
-// 解决容量不够用的问题
-// 不在需要了
+// For mobile: migrate from store to sqlite
+// Solve the capacity limits
+// No longer needed
 async function migrate_6_to_7(dataStore: MigrateStore): Promise<boolean> {
   if (platform.type !== 'mobile') {
     return false
   }
-  // 针对mobile端，从 store 迁移至 sqllite
-  // 解决容量不够用的问题
+  // For mobile: migrate from store to sqlite
+  // Solve the capacity limits
   const keys: string[] = []
   oldStore.each((value, key) => {
     keys.push(key)
@@ -388,7 +387,7 @@ async function migrate_6_to_7(dataStore: MigrateStore): Promise<boolean> {
   return true
 }
 
-// 从所有 sessions 保存在一个 key 迁移到每个 session 保存在一个 key，增加 session 列表的读取性能
+// Migrate from all sessions in one key to one key per session, improving session-list read performance
 async function migrate_7_to_8(dataStore: MigrateStore): Promise<boolean> {
   const sessions = await dataStore.getData<Session[]>(StorageKey.ChatSessions, [])
   log.info(`migrate_7_to_8, sessions: ${sessions.length}`)
@@ -407,7 +406,7 @@ async function migrate_7_to_8(dataStore: MigrateStore): Promise<boolean> {
   return true
 }
 
-// 修复之前从 7 以下升级，会导致 7_8 不执行的问题，从 chat-sessions 里找到 chat-sessions-list 中不存在的 session，然后迁移
+// Fix upgrades from below 7 skipping the 7_8 migration: find sessions in chat-sessions missing from chat-sessions-list, then migrate them
 async function migrate_8_to_9(dataStore: MigrateStore): Promise<boolean> {
   if (platform.type !== 'mobile') {
     return false
@@ -422,7 +421,7 @@ async function migrate_8_to_9(dataStore: MigrateStore): Promise<boolean> {
   const sessionList = await dataStore.getData<SessionMeta[]>(StorageKey.ChatSessionsList, [])
   const existedSessionIds = sessionList.map((session) => session.id)
 
-  // 如果 排除掉 预置的 session， chat-sessions 和 chat-sessions-list 里的 session id 全都不一致，说明之前漏了 7-8 的 migration，需要执行数据找回，否则跳过找回步骤
+  // If, excluding preset sessions, all session ids in chat-sessions and chat-sessions-list differ, the 7-8 migration was missed before; run recovery, otherwise skip it
   const intersectSessionIds = intersection(
     existedSessionIds,
     oldSessions.map((session) => session.id)
@@ -433,17 +432,17 @@ async function migrate_8_to_9(dataStore: MigrateStore): Promise<boolean> {
     ...defaultSessionsForCN.map((session) => session.id),
   ])
 
-  // 如果 intersectSessionIds 里还有值，说明之前成功执行过 7-8 的 migration，跳过找回步骤
+  // If intersectSessionIds still has values, the 7-8 migration ran successfully before; skip recovery
   if (difference(intersectSessionIds, defaultSessionIds).length !== 0) {
     return false
   }
 
-  // 找到 chat-sessions 里不存在于 chat-sessions-list 的 session
+  // Find sessions in chat-sessions that are absent from chat-sessions-list
   const missedSessions = oldSessions.filter((session) => !existedSessionIds.includes(session.id))
   const missedSessionList = missedSessions.map((session) => getSessionMeta(session))
   log.info(`migrate_8_to_9, missedSessions: ${missedSessions.length}`)
 
-  // 写入 chat-sessions-list
+  // Write to chat-sessions-list
   await dataStore.setData(StorageKey.ChatSessionsList, [...sessionList, ...missedSessionList])
   for (const session of missedSessions) {
     await dataStore.importSession(session)
@@ -458,11 +457,11 @@ function setInitProcess(process: string) {
   store.set(migrationProcessAtom, process)
 }
 
-// 迁移provider settings，session settings
+// Migrate provider settings and session settings
 async function migrate_9_to_10(dataStore: MigrateStore): Promise<boolean> {
   const oldSettings = await dataStore.getData<LegacyFlatSettings | null>(StorageKey.Settings, null)
   if (oldSettings) {
-    // 迁移provider相关的配置（纯数据变换已下沉到 shared，web/native 共用）
+    // Migrate provider-related config (pure data transformation moved down to shared, used by web/native)
     const { providers, customProviders } = migrateLegacyProviderSettings(oldSettings)
 
     try {
@@ -478,7 +477,7 @@ async function migrate_9_to_10(dataStore: MigrateStore): Promise<boolean> {
     }
   }
 
-  // 迁移session settings
+  // Migrate session settings
   const chatSessionList = await dataStore.getData<SessionMeta[]>(StorageKey.ChatSessionsList, [])
   log.info(`migrate_9_to_10, chatSessionList: ${chatSessionList.length}`)
 
@@ -532,12 +531,12 @@ async function migrate_9_to_10(dataStore: MigrateStore): Promise<boolean> {
 
 async function migrate_10_to_11(dataStore: MigrateStore) {
   if (platform.type === 'mobile') {
-    // 释放 localstorage 空间
+    // Free up localStorage space
     log.info('migrate_10_to_11, remove settings')
     oldStore.remove(StorageKey.Settings)
   }
 
-  // 修复之前写入的错误的默认值
+  // Fix previously written wrong default values
   const settings = await dataStore.getData<Settings | null>(StorageKey.Settings, null)
   if (settings) {
     if (settings.fontSize === 16) {
@@ -549,12 +548,12 @@ async function migrate_10_to_11(dataStore: MigrateStore) {
   return false
 }
 
-// 为桌面端和移动端从sqlite和配置文件迁移到IndexedDB占位，防止后面重复使用该版本号
+// Placeholder for desktop/mobile migration from sqlite and config file to IndexedDB, so this version number isn't reused later
 async function migrate_11_to_12(dataStore: MigrateStore) {
   return true
 }
 
-// 为移动端从indexedDB迁移到Sqlite占位，防止后面重复使用该版本号
+// Placeholder for mobile migration from IndexedDB to sqlite, so this version number isn't reused later
 async function migrate_12_to_13(dataStore: MigrateStore) {
   return true
 }

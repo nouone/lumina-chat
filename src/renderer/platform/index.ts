@@ -4,7 +4,6 @@ import DesktopPlatform from './desktop_platform'
 import type { Platform } from './interfaces'
 import MobilePlatform from './mobile_platform'
 import TestPlatform from './test_platform'
-import WebPlatform from './web_platform'
 
 function initPlatform(): Platform {
   const platform = createPlatform()
@@ -21,7 +20,7 @@ function initPlatform(): Platform {
 }
 
 function createPlatform(): Platform {
-  // 测试环境使用 TestPlatform
+  // Use TestPlatform in the test environment
   if (process.env.NODE_ENV === 'test') {
     return new TestPlatform()
   }
@@ -30,7 +29,7 @@ function createPlatform(): Platform {
   } else if (typeof window !== 'undefined' && window.electronAPI) {
     return new DesktopPlatform(window.electronAPI)
   } else {
-    return new WebPlatform()
+    throw new Error('Lumina Chat must run inside the desktop app or the mobile app.')
   }
 }
 

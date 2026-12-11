@@ -35,6 +35,8 @@ export interface TerminalCreatePayload {
   name: string
   /** When omitted, the main process falls back to the user's home directory. */
   cwd?: string
+  /** Optional command line typed into the shell as soon as the process starts. */
+  command?: string
 }
 
 export interface TerminalWritePayload {
@@ -85,6 +87,16 @@ export function isValidTerminalName(name: unknown): name is string {
 
 export function isValidTerminalCwd(cwd: unknown): cwd is string {
   return typeof cwd === 'string' && cwd.length > 0 && cwd.length <= 4096 && /^([A-Za-z]:[\\/]|[\\/]|\\\\)/.test(cwd)
+}
+
+export const TERMINAL_MAX_COMMAND_LENGTH = 4096
+
+export function isValidTerminalCommand(command: unknown): command is string {
+  return (
+    typeof command === 'string' &&
+    command.trim().length > 0 &&
+    command.length <= TERMINAL_MAX_COMMAND_LENGTH
+  )
 }
 
 export function isValidTerminalData(data: unknown): data is string {

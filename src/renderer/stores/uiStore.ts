@@ -29,7 +29,7 @@ export interface TranscriptNavigation {
 }
 
 /** Tabs of the conversation side panel: pinned tools first, then the built-in browser's pages. */
-export type SessionPanelTab = 'settings' | 'threads' | 'web'
+export type SessionPanelTab = 'settings' | 'threads' | 'web' | 'image'
 
 export interface SessionPanelState {
   open: boolean
@@ -38,6 +38,8 @@ export interface SessionPanelState {
   webTab?: string
   /** Browser tabs the model read while another tab was showing. */
   unseenWebTabs: string[]
+  /** Image generation record shown while `tab` is `image` (an image this chat generated). */
+  imageRecordId?: string
 }
 
 export const DEFAULT_SESSION_PANEL: SessionPanelState = {
@@ -84,7 +86,7 @@ function updateSessionWebBrowsingMap(
 }
 
 // UI store for managing UI-related state
-// 不能使用immer middleware，会导致RefObject出问题
+// Can't use the immer middleware; it breaks RefObjects
 export const uiStore = createStore(
   persist(
     combine(
@@ -98,8 +100,8 @@ export const uiStore = createStore(
         messageScrollingAtBottom: false,
         showSidebar: platform.type !== 'mobile' && !isSmallScreenViewport(),
         openSearchDialog: false,
-        searchDialogGlobalOnly: false, // 是否只显示全局搜索（用于对话列表）
-        openAboutDialog: false, // 是否展示相关信息的窗口
+        searchDialogGlobalOnly: false, // Whether to show only global search (for the conversation list)
+        openAboutDialog: false, // Whether to show the window with related info
         inputBoxWebBrowsingMode: false,
         sessionWebBrowsingMap: {} as Record<string, boolean | undefined>,
         // Explicit Web Search preference for future new chats. Undefined keeps
@@ -253,6 +255,36 @@ export const uiStore = createStore(
          * A browser tab the model is reading: brought forward when the panel is closed, marked
          * unseen when the panel shows something else.
          */
+        /** Removes the Image tab when it shows `recordId` (the image was deleted). */
+        clearSessionImage: (sessionId: string, recordId: string) => {
+          set((state) => {
+            const current = state.sessionPanels[sessionId]
+            if (!current || current.imageRecordId !== recordId) return state
+            return {
+              sessionPanels: {
+                ...state.sessionPanels,
+                [sessionId]: {
+                  ...current,
+                  imageRecordId: undefined,
+                  tab: current.tab === 'image' ? 'settings' : current.tab,
+                },
+              },
+            }
+          })
+        },
+        /** Opens the panel on the Image tab showing `recordId`, an image this conversation generated. */
+        showSessionImage: (sessionId: string, recordId: string) => {
+          set((state) => {
+            const current = state.sessionPanels[sessionId] ?? DEFAULT_SESSION_PANEL
+            return {
+              sessionPanels: {
+                ...state.sessionPanels,
+                [sessionId]: { ...current, open: true, tab: 'image', imageRecordId: recordId },
+              },
+              lastMonitorOpen: true,
+            }
+          })
+        },
         revealSessionWebTab: (sessionId: string, webTab: string) => {
           set((state) => {
             const current = state.sessionPanels[sessionId] ?? DEFAULT_SESSION_PANEL

@@ -1103,7 +1103,7 @@ function ProviderSettings({ providerId }: { providerId: string }) {
                 onClick={async () => {
                   setSelectedTestModel(model.modelId)
                   setShowTestModelSelector(false)
-                  // 执行检查
+                  // Run the check
                   await handleCheckApiKey(model.modelId)
                 }}
                 styles={{

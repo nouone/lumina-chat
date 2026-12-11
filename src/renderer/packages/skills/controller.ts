@@ -141,7 +141,7 @@ export const skillsController = {
     return window.electronAPI.invoke('skills:check-updates-batch')
   },
 
-  /** 触发后端内置 skill 同步（main 进程拉取 manifest 并按内容 hash 更新本地快照）。 */
+  /** Trigger backend built-in skill sync (the main process pulls the manifest and updates the local snapshot by content hash). */
   async syncBuiltinSkills(lang?: string): Promise<{ changed: boolean }> {
     const result = await window.electronAPI.invoke('skills:sync-builtin', lang)
     if (result?.changed) notifySkillsChanged()
@@ -149,7 +149,7 @@ export const skillsController = {
   },
 }
 
-// 监听 main 进程后台同步内置 skill 完成（有更新）的推送，刷新 renderer 侧 skill 列表与工具缓存
+// Listen for the main process push that background built-in skill sync finished (with updates); refresh the renderer-side skill list and tool cache
 if (typeof window !== 'undefined' && window.electronAPI?.onSkillsBuiltinUpdated) {
   window.electronAPI.onSkillsBuiltinUpdated(() => notifySkillsChanged())
 }

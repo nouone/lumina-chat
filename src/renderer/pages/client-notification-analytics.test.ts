@@ -12,8 +12,8 @@ import { trackClientNotificationImpression, trackClientNotificationLinkClick } f
 
 const notification: ClientNotification = {
   batch_id: '018f6f6e-7c8f-7b0e-a3f2-2f6e1bf6dc41',
-  title: '更新说明',
-  body_markdown: '[详情](https://chatboxai.app/help?secret=value)',
+  title: 'Release Notes',
+  body_markdown: '[Details](https://chatboxai.app/help?secret=value)',
   content_language: 'zh',
 }
 

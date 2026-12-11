@@ -1,14 +1,27 @@
 import type { ModelInterface } from '../../models/types'
 import type { BlobStoragePort, ImageGenerationStoragePort } from '../../ports'
 import type { ImageGeneration, ImageGenerationModel, ImageGenerationSource } from '../../types'
+import type { ImageParameterValues } from '@shared/image-parameters'
+import type { ImageGenerationProgressUpdate, ImageProgressSupport } from './progress'
+
+export interface ImageGenerationProgressEvent {
+  recordId: string
+  /** Originating conversation, when the record carries one. */
+  sessionId?: string
+  update: ImageGenerationProgressUpdate
+}
 
 export interface GenerateImageParams {
   prompt: string
+  /** Negative prompt, only set when the model supports one. */
+  negativePrompt?: string
   referenceImages: string[]
   model: ImageGenerationModel
   dalleStyle?: 'vivid' | 'natural'
   imageGenerateNum?: number
   aspectRatio?: string
+  /** Validated unified parameter values for the selected model. */
+  parameters?: ImageParameterValues
   parentIds?: string[]
   source?: ImageGenerationSource
 }
@@ -74,6 +87,10 @@ export interface ImageGenerationServiceOptions {
   createImageKey?(recordId: string): string
   now?(): number
   pollIntervalMs?: number
+  /** Provider-agnostic progress monitoring for direct image generation. */
+  imageProgress?: ImageProgressSupport
+  /** Poll cadence for progress telemetry; defaults to IMAGE_PROGRESS_POLL_INTERVAL_MS. */
+  progressPollIntervalMs?: number
   onGenerate?(params: GenerateImageParams, path: 'async' | 'direct'): void
   onError?(error: unknown): void
 }

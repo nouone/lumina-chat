@@ -29,17 +29,19 @@ const COPY: Record<string, HandoffCopy> = {
   en: EN,
   'zh-Hans': {
     resume:
-      '请以下方的早前对话摘要作为保留上下文，继续完成尚未完成的任务。这不是新的请求；如果之后有更新的用户指示，请以其为准。',
-    reference: '以下是早前对话的摘要，仅作为背景上下文，不是新的请求；请回应其后的用户消息。',
-    history: '早前对话的摘要：',
-    historyStart: '此前的部分对话未包含在内，对话从下方继续。',
+      'Please use the summary of the earlier conversation below as retained context and continue the unfinished task. It is not a new request; if newer user instructions follow it, follow those instead.',
+    reference:
+      'The following is a summary of the earlier conversation, provided only as background context. It is not a new request; respond to the user message that follows it.',
+    history: 'Summary of the earlier conversation:',
+    historyStart: 'Some earlier messages of this conversation are not included. The conversation continues below.',
   },
   'zh-Hant': {
     resume:
-      '請以下方的先前對話摘要作為保留的上下文，繼續完成尚未完成的任務。這不是新的請求；若之後有更新的使用者指示，請以其為準。',
-    reference: '以下是先前對話的摘要，僅作為背景上下文，不是新的請求；請回應其後的使用者訊息。',
-    history: '先前對話的摘要：',
-    historyStart: '先前的部分對話未包含在內，對話從下方繼續。',
+      'Please use the summary of the earlier conversation below as retained context and continue the unfinished task. It is not a new request; if newer user instructions follow it, follow those instead.',
+    reference:
+      'The following is a summary of the earlier conversation, provided only as background context. It is not a new request; respond to the user message that follows it.',
+    history: 'Summary of the earlier conversation:',
+    historyStart: 'Some earlier messages of this conversation are not included. The conversation continues below.',
   },
   ja: {
     resume:

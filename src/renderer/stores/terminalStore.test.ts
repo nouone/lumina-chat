@@ -55,6 +55,22 @@ describe('terminal store', () => {
     expect(useTerminalStore.getState().sessions[0].name).toBe('server logs')
   })
 
+  it('updates launch config on a session', () => {
+    useTerminalStore.getState().addSession({ id: 'a', name: 'run-lamina' })
+    useTerminalStore.getState().updateSession('a', {
+      command: 'H:\\strata\\lamina\\run-ai-mtp.bat',
+      autoStart: true,
+    })
+    const session = useTerminalStore.getState().sessions[0]
+    expect(session.command).toBe('H:\\strata\\lamina\\run-ai-mtp.bat')
+    expect(session.autoStart).toBe(true)
+
+    useTerminalStore.getState().updateSession('a', { command: undefined, autoStart: false })
+    const updated = useTerminalStore.getState().sessions[0]
+    expect(updated.command).toBeUndefined()
+    expect(updated.autoStart).toBe(false)
+  })
+
   it('setActive refuses unknown ids', () => {
     useTerminalStore.getState().addSession({ id: 'a', name: 'Shell 1' })
     useTerminalStore.getState().setActive('nope')

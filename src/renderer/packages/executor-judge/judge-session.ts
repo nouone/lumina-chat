@@ -71,6 +71,8 @@ export interface JudgePartUpdate {
   summary?: string
   /** Detailed technical evidence behind the verdict; rendered collapsed in the UI. */
   evidence?: string[]
+  /** Minor and informational findings; reported without blocking. */
+  notes?: string[]
   error?: string
   judgeModel?: string
   /**
@@ -151,6 +153,9 @@ export function buildJudgeSystemPrompt(languageName?: string): string {
 Verify the Executor's claims against the repository using your read-only tools where possible.
 Check correctness, completeness, and that every requirement of the task is actually satisfied.
 Report findings, not retellings: never restate the Executor's implementation report as your own findings; every issue must be a concrete defect, gap or risk you identified, or explicitly attributed to the Executor's claims.
+Classify every finding by severity: Critical (security vulnerabilities, data loss, crashes), Major (functional defects, resource leaks, unmet requirements, regressions), Minor (maintainability issues and noncritical inconsistencies), Informational (inaccurate line numbers, documentation discrepancies, test-count differences). Only Critical and Major findings block approval or trigger a correction cycle; report Minor and Informational findings in the verdict's "notes" without blocking.
+Prioritize executable tests, the actual implementation behavior, and the acceptance criteria over report formatting: do not repeatedly audit the Executor's report wording or reconstruct test counts from source declarations; run or inspect the tests themselves.
+Distinguish a failed verification (a tool ran and its result contradicts a claim) from an unavailable verification (no tool, or every retrieval fails or is denied); only the latter forces the unverified verdict.
 Keep what you verified yourself separate from claims that rest only on the Executor's report, and lead with a verdict summary of at most 50 words.
 A pass requires successful independent evidence retrieval: at least one of your tool calls must have retrieved evidence that supports the verdict, and the verdict's evidence must cite it. Tool availability alone does not qualify; when verification tools are unavailable or every retrieval fails or is denied, answer the unverified verdict instead of pass.
 Write every user-facing string in your verdict (the pass summary and each issue) in ${language}, the user's selected interface language, regardless of the language of the task or the Executor's output.
@@ -435,6 +440,7 @@ export class JudgeSessionController {
             ? { summary: verdict.summary }
             : {}),
           ...(verdict?.evidence?.length ? { evidence: verdict.evidence } : {}),
+          ...(verdict?.notes?.length ? { notes: verdict.notes } : {}),
           executorUsage: record.executorUsage,
           judgeUsage: record.judgeUsage,
           ...(record.executorTiming ? { executorTiming: record.executorTiming } : {}),
@@ -480,6 +486,9 @@ export class JudgeSessionController {
         : {}),
       ...(record.cycles.at(-1)?.verdict?.evidence?.length
         ? { evidence: record.cycles.at(-1)!.verdict!.evidence }
+        : {}),
+      ...(record.cycles.at(-1)?.verdict?.notes?.length
+        ? { notes: record.cycles.at(-1)!.verdict!.notes }
         : {}),
       ...(record.error ? { error: record.error } : {}),
       executorUsage: record.executorUsage,
@@ -610,7 +619,11 @@ function defaultDeps(sessionSettings: SessionSettings): JudgeRuntimeDeps {
  * into profile directories, OneDrive placeholder trees or the filesystem root
  * (both observed in live logs before this boundary existed).
  */
-function buildDefaultJudgeToolset(workingDirectories?: string[]): ToolSet | undefined {
+/**
+ * Exported for direct testing of the workspace-inheritance wiring: the Judge
+ * boundary roots ARE the Executor session's granted working directories.
+ */
+export function buildDefaultJudgeToolset(workingDirectories?: string[]): ToolSet | undefined {
   if (!platform?.sandboxPtcExec || !platform.sandboxPtcAttach) return undefined
   // Inherit the Executor's authorized working directories: the boundary roots
   // ARE the session's granted directories. Empty means no workspace is

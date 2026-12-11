@@ -34,19 +34,25 @@ function getBase64ImageSize(base64: string): Promise<{ width: number; height: nu
 export type PictureGalleryProps = {
   pictures: MessagePicture[]
   compact?: boolean
-  onReport?(picture: MessagePicture): void
+  /** Replaces the built-in viewer: called with the clicked picture instead of opening it. */
+  onPictureClick?(picture: MessagePicture): void
 }
 
-export const PictureGallery = memo(({ pictures, compact, onReport }: PictureGalleryProps) => {
+export const PictureGallery = memo(({ pictures, compact, onPictureClick }: PictureGalleryProps) => {
   const isSmallScreen = useIsSmallScreen()
   const imageHeight = compact ? (isSmallScreen ? 60 : 100) : isSmallScreen ? 100 : 200
 
   return (
     <Flex gap="sm" wrap="wrap">
-      <ImageViewer pictures={pictures} onReport={onReport}>
+      <ImageViewer pictures={pictures}>
         {pictures.map((picture) =>
           picture.storageKey ? (
-            <ImageInStorageGalleryItem key={picture.storageKey} storageKey={picture.storageKey} height={imageHeight} />
+            <ImageInStorageGalleryItem
+              key={picture.storageKey}
+              storageKey={picture.storageKey}
+              height={imageHeight}
+              onClick={onPictureClick ? () => onPictureClick(picture) : undefined}
+            />
           ) : picture.url ? (
             <ImageViewerItem
               key={picture.url}
@@ -63,7 +69,7 @@ export const PictureGallery = memo(({ pictures, compact, onReport }: PictureGall
                   fit="contain"
                   radius="md"
                   ref={ref}
-                  onClick={open}
+                  onClick={onPictureClick ? () => onPictureClick(picture) : open}
                   className="cursor-pointer"
                 />
               )}
@@ -75,7 +81,15 @@ export const PictureGallery = memo(({ pictures, compact, onReport }: PictureGall
   )
 })
 
-const ImageInStorageGalleryItem = ({ storageKey, height }: { storageKey: string; height?: number }) => {
+const ImageInStorageGalleryItem = ({
+  storageKey,
+  height,
+  onClick,
+}: {
+  storageKey: string
+  height?: number
+  onClick?: () => void
+}) => {
   const isSmallScreen = useIsSmallScreen()
   const fallbackHeight = isSmallScreen ? 100 : 200
   const fetchBlob = useFetchBlob()
@@ -102,7 +116,7 @@ const ImageInStorageGalleryItem = ({ storageKey, height }: { storageKey: string;
           fit="contain"
           radius="md"
           ref={ref}
-          onClick={open}
+          onClick={onClick ?? open}
           className="cursor-pointer"
         />
       )}

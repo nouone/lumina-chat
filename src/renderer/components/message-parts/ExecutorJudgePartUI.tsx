@@ -136,6 +136,10 @@ export const ExecutorJudgePartUI: FC<ExecutorJudgePartUIProps> = ({ part, sessio
   // evidence is one click away.
   const evidence = part.evidence ?? []
   const [evidenceExpanded, setEvidenceExpanded] = useState(false)
+  // Minor and informational findings: reported for visibility, never blocking.
+  // Same collapsed-by-default treatment as the evidence section.
+  const notes = part.notes ?? []
+  const [notesExpanded, setNotesExpanded] = useState(false)
 
   return (
     <Flex data-testid={`executor-judge-card-${part.runId}`} className="mb-1 w-full">
@@ -200,6 +204,35 @@ export const ExecutorJudgePartUI: FC<ExecutorJudgePartUIProps> = ({ part, sessio
               {findings.map((issue, index) => (
                 <Text key={index} size="xs" c="chatbox-secondary" className="break-words [overflow-wrap:anywhere]">
                   • {issue}
+                </Text>
+              ))}
+            </Stack>
+          )}
+          {notes.length > 0 && (
+            <Flex align="center" gap="xs" wrap="wrap">
+              <Text size="xs" c="chatbox-tertiary">
+                {t('{{count}} minor/informational finding(s)', { count: notes.length })}
+              </Text>
+              <Button
+                size="compact-xs"
+                variant="subtle"
+                data-testid={`judge-notes-toggle-${part.runId}`}
+                onClick={() => setNotesExpanded(!notesExpanded)}
+              >
+                <ScalableIcon
+                  icon={IconChevronDown}
+                  size={11}
+                  className={`mr-1 transition-transform ${notesExpanded ? 'rotate-180' : ''}`}
+                />
+                {notesExpanded ? t('Hide notes') : t('Show notes')}
+              </Button>
+            </Flex>
+          )}
+          {notesExpanded && notes.length > 0 && (
+            <Stack gap={1} data-testid={`judge-notes-${part.runId}`}>
+              {notes.map((note, index) => (
+                <Text key={index} size="xs" c="chatbox-tertiary" className="break-words [overflow-wrap:anywhere]">
+                  • {note}
                 </Text>
               ))}
             </Stack>

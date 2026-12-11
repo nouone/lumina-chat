@@ -1,10 +1,10 @@
 /**
- * TestPlatform - 用于集成测试的平台实现
+ * TestPlatform - platform implementation for integration tests
  *
- * 特点：
- * - 使用内存存储，不依赖真实文件系统或数据库
- * - 支持文件对话测试场景
- * - 可导出会话结果到文件
+ * Features:
+ * - Uses in-memory storage, no dependency on real filesystem or database
+ * - Supports file conversation test scenarios
+ * - Can export session results to files
  */
 
 import { InMemorySessionRowStore } from '@chatbox/core/testing'
@@ -19,7 +19,7 @@ import type { KnowledgeBaseController } from './knowledge-base/interface'
 import type { SessionAttachmentRagController } from './session-attachment-rag/interface'
 
 /**
- * 内存存储类，用于测试环境
+ * In-memory storage class for the test environment
  */
 export class InMemoryStorage implements Storage {
   private store = new Map<string, any>()
@@ -65,7 +65,7 @@ export class InMemoryStorage implements Storage {
 }
 
 /**
- * 测试用导出器
+ * Test exporter
  */
 class TestExporter implements Exporter {
   private exports: Map<string, any> = new Map()
@@ -123,7 +123,7 @@ class TestExporter implements Exporter {
 }
 
 /**
- * TestPlatform 实现
+ * TestPlatform implementation
  */
 export default class TestPlatform implements Platform {
   public type: PlatformType = 'web'
@@ -139,12 +139,12 @@ export default class TestPlatform implements Platform {
   private settings: Settings | null = null
 
   constructor() {
-    // 初始化默认配置
+    // Initialize default settings
     this.configs = defaults.newConfigs()
     this.settings = defaults.settings()
   }
 
-  // ============ Storage 接口实现 ============
+  // ============ Storage interface implementation ============
 
   public getStorageType(): string {
     return 'IN_MEMORY_TEST'
@@ -174,7 +174,7 @@ export default class TestPlatform implements Platform {
     return this.storage.setAllStoreValues(data)
   }
 
-  // ============ Blob 存储实现 ============
+  // ============ Blob storage implementation ============
 
   public async getStoreBlob(key: string): Promise<string | null> {
     return this.blobs.get(key) ?? null
@@ -192,7 +192,7 @@ export default class TestPlatform implements Platform {
     return Array.from(this.blobs.keys())
   }
 
-  // ============ 系统相关 ============
+  // ============ System-related ============
 
   public async getVersion(): Promise<string> {
     return 'test'
@@ -258,7 +258,7 @@ export default class TestPlatform implements Platform {
     // no-op in test
   }
 
-  // ============ 数据配置 ============
+  // ============ Data config ============
 
   public async getConfig(): Promise<Config> {
     if (!this.configs) {
@@ -274,7 +274,7 @@ export default class TestPlatform implements Platform {
     return this.settings
   }
 
-  // ============ 追踪 ============
+  // ============ Tracking ============
 
   public initTracking(): void {
     // no-op in test
@@ -284,7 +284,7 @@ export default class TestPlatform implements Platform {
     // no-op in test
   }
 
-  // ============ 通知 ============
+  // ============ Notifications ============
 
   public async shouldShowAboutDialogWhenStartUp(): Promise<boolean> {
     return false
@@ -307,7 +307,7 @@ export default class TestPlatform implements Platform {
   }
 
   public async parseFileLocally(file: File): Promise<{ key?: string; isSupported: boolean }> {
-    // 简单实现：读取文件内容
+    // Simple implementation: read file content
     try {
       const text = await file.text()
       const key = `parseFile-${uuidv4()}`
@@ -387,20 +387,20 @@ export default class TestPlatform implements Platform {
     return () => {}
   }
 
-  // ============ 测试辅助方法 ============
+  // ============ Test helper methods ============
 
   /**
-   * 加载文件内容到 blob 存储
-   * @param storageKey 存储键名
-   * @param content 文件内容
+   * Load file content into blob storage
+   * @param storageKey the storage key
+   * @param content the file content
    */
   public loadFile(storageKey: string, content: string): void {
     this.blobs.set(storageKey, content)
   }
 
   /**
-   * 批量加载文件
-   * @param files 文件映射 { storageKey: content }
+   * Load files in bulk
+   * @param files file map { storageKey: content }
    */
   public loadFiles(files: Record<string, string>): void {
     for (const [key, content] of Object.entries(files)) {
@@ -409,7 +409,7 @@ export default class TestPlatform implements Platform {
   }
 
   /**
-   * 获取所有 blob 存储的内容
+   * Get all blob storage content
    */
   public getAllBlobs(): Record<string, string> {
     const result: Record<string, string> = {}
@@ -420,7 +420,7 @@ export default class TestPlatform implements Platform {
   }
 
   /**
-   * 清空所有存储
+   * Clear all storage
    */
   public clear(): void {
     this.storage.clear()
@@ -435,21 +435,21 @@ export default class TestPlatform implements Platform {
   }
 
   /**
-   * 设置测试用的 settings
+   * Set settings for tests
    */
   public setSettings(settings: Partial<Settings>): void {
     this.settings = { ...defaults.settings(), ...settings }
   }
 
   /**
-   * 设置测试用的 config
+   * Set config for tests
    */
   public setConfig(config: Partial<Config>): void {
     this.configs = { ...defaults.newConfigs(), ...config }
   }
 
   /**
-   * 获取内部存储实例
+   * Get the internal storage instance
    */
   public getInternalStorage(): InMemoryStorage {
     return this.storage

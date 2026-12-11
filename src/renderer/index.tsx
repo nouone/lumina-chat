@@ -29,30 +29,30 @@ import { CHATBOX_BUILD_TARGET } from './variables'
 
 const MobileExecutionHost = lazy(() => import('./packages/mobile-work-mode/MobileExecutionHost'))
 
-// 按需加载 polyfill
+// Load polyfills on demand
 import './setup/load_polyfill'
 
 // Publish the automation contract version during renderer startup.
 import './setup/automation_contract'
-// 引入保护代码
+// Import protection code
 import './setup/protect'
-// 应用退出路径：取消活跃的 Judge 会话
+// App exit path: cancel active Judge sessions
 import './setup/app-shutdown'
 
-// 开发环境下引入错误测试工具
+// Import the error testing tool in dev environment
 // if (process.env.NODE_ENV === 'development') {
 //   import('./utils/error-testing')
 // }
 
 // Token estimation system initialization (runs in all environments)
 
-// 引入移动端安全区域代码，主要为了解决异形屏幕的问题
+// Import mobile safe-area code, mainly to solve notched-screen issues
 
 if (CHATBOX_BUILD_TARGET === 'mobile_app') {
   void import('./setup/mobile_safe_area')
 }
 
-// ==========渲染节点==============
+// ==========Render node==========
 
 function InitPage() {
   const log = useAtomValue(initLogAtom)
@@ -80,7 +80,7 @@ function InitPage() {
           {showLoadingLog ? 'Hide Loading Log' : 'Show Loading Log'}
         </div>
       </div>
-      {/* 倒叙展示，能够看到最新的日志 */}
+      {/* Displayed in reverse order so the latest logs are visible */}
       {showLoadingLog && (
         <pre className="whitespace-pre-wrap flex-1 overflow-y-auto m-0 p-2">{[...log].reverse().join('\n')}</pre>
       )}
@@ -88,7 +88,7 @@ function InitPage() {
   )
 }
 
-// initializeApp执行时间少于1s的话，将不会看到log
+// If initializeApp runs in under 1s, the log won't be visible
 const tid = setTimeout(() => {
   ReactDOM.createRoot(document.getElementById('log-root') as HTMLElement).render(
     <StrictMode>
@@ -104,7 +104,7 @@ const tid = setTimeout(() => {
 
 captureRendererDevLaunchOptions()
 
-// 等待初始化完成后再渲染
+// Wait for initialization to finish before rendering
 void runRendererStartup({
   initialize: initializeRenderer,
   reportInitializationError: reportRendererInitializationError,
@@ -112,11 +112,11 @@ void runRendererStartup({
     clearTimeout(tid)
 
     sessionStartupRecovery.promotePreviousAttempt()
-    // 等待settings和onboarding初始化完成，避免闪屏
+    // Wait for settings and onboarding initialization to finish, avoiding screen flicker
     await bootstrapRenderer(rendererApplication)
     // Cleanup is intentionally not captured — listeners persist for the app lifetime
 
-    // 初始化完成，可以开始渲染
+    // Initialization complete; rendering can start
     ReactDOM.createRoot(document.getElementById('root') as HTMLElement).render(
       <StrictMode>
         <ErrorBoundary>

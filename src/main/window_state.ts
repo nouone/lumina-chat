@@ -1,4 +1,4 @@
-// 保持窗口大小位置变化的代码，很大程度参考了 VSCODE 的实现
+// Code tracking window size/position changes largely follows VSCode's implementation
 // /Users/benn/Documents/w/vscode/src/vs/platform/windows/electron-main/windowImpl.ts
 
 import { screen, type Display, type Rectangle } from 'electron'
@@ -21,7 +21,7 @@ export enum WindowMode {
   Fullscreen,
 }
 
-// 需要限制窗口最小宽高，否则可能会出现缩小时（比如按最大窗口启动后，双击状态栏缩小）缩小到几像素大小的情况
+// Window min width/height must be limited, otherwise shrinking (e.g. double-clicking the status bar after starting maximized) can shrink it to a few pixels
 export const minWidth = 280
 export const minHeight = 450
 
@@ -139,7 +139,7 @@ function validateWindowState(state: IWindowState, displays: Display[]): IWindowS
     return undefined
   }
 
-  // 防止过度缩小
+  // Prevent over-shrinking
   if (state.width < minWidth) {
     state.width = minWidth
   }

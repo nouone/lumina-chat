@@ -139,6 +139,20 @@ describe('parseJudgeVerdict (fail-closed)', () => {
     ).toEqual({ status: 'needs_correction', issues: ['a'], evidence: ['e1'] })
   })
 
+  it('parses non-blocking minor/informational notes on pass and needs_correction', () => {
+    expect(
+      parseJudgeVerdict('{"status":"pass","summary":"ok","notes":["Minor: stale comment","", 7]}').verdict
+    ).toEqual({ status: 'pass', issues: [], summary: 'ok', notes: ['Minor: stale comment'] })
+    expect(
+      parseJudgeVerdict('{"status":"needs_correction","issues":["Major: leak"],"notes":["Informational: doc"]}').verdict
+    ).toEqual({ status: 'needs_correction', issues: ['Major: leak'], notes: ['Informational: doc'] })
+    expect(parseJudgeVerdict('{"status":"pass","summary":"ok","notes":[]}').verdict).toEqual({
+      status: 'pass',
+      issues: [],
+      summary: 'ok',
+    })
+  })
+
   it('rejects malformed, empty, unknown-status and issue-less verdicts', () => {
     expect(parseJudgeVerdict('').error).toMatch(/empty/i)
     expect(parseJudgeVerdict('no json here').error).toMatch(/no JSON/i)
@@ -421,9 +435,28 @@ describe('buildVerdictInstruction', () => {
 
   it('keeps the strict JSON verdict contract', () => {
     const instruction = buildVerdictInstruction('日本語')
-    expect(instruction).toContain('{"status":"pass","summary":"...","evidence":["..."]}')
-    expect(instruction).toContain('{"status":"needs_correction","issues":["...","..."],"evidence":["..."]}')
+    expect(instruction).toContain('{"status":"pass","summary":"...","evidence":["..."],"notes":["Minor: ..."]}')
+    expect(instruction).toContain('{"status":"needs_correction","issues":["Critical: ...","Major: ..."],"evidence":["..."],"notes":["Minor: ..."]}')
     expect(instruction).toContain('{"status":"unverified","summary":"..."}')
+  })
+
+  it('classifies findings by severity and blocks only Critical/Major', () => {
+    const instruction = buildVerdictInstruction()
+    expect(instruction).toContain('- Critical: security vulnerabilities, data loss, crashes.')
+    expect(instruction).toContain('- Major: functional defects, resource leaks, unmet requirements, regressions.')
+    expect(instruction).toContain('- Minor: maintainability issues and noncritical inconsistencies.')
+    expect(instruction).toContain('- Informational: inaccurate line numbers, documentation discrepancies, test-count differences.')
+    expect(instruction).toContain('Only Critical and Major findings block approval or trigger a correction cycle')
+    expect(instruction).toContain('never turn the verdict into needs_correction on their own')
+  })
+
+  it('prioritizes executable behavior over report wording and separates failed from unavailable verification', () => {
+    const instruction = buildVerdictInstruction()
+    expect(instruction).toContain('executable tests, the actual implementation behavior, and the acceptance criteria')
+    expect(instruction).toContain('Do not repeatedly audit the Executor')
+    expect(instruction).toContain('do not reconstruct test counts from source declarations')
+    expect(instruction).toContain('Distinguish a failed verification')
+    expect(instruction).toContain('from an unavailable verification')
   })
 
   it('requires a successful evidence retrieval, not just tool availability, for a pass', () => {

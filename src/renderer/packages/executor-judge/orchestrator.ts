@@ -65,6 +65,13 @@ export interface EjVerdict {
   summary?: string
   /** Detailed technical evidence behind the verdict; rendered collapsed in the UI. */
   evidence?: string[]
+  /**
+   * Minor and informational findings (maintainability issues, noncritical
+   * inconsistencies, inaccurate line numbers, documentation discrepancies,
+   * test-count differences). Reported for visibility; never block approval
+   * and never trigger a correction cycle on their own.
+   */
+  notes?: string[]
 }
 
 export interface EjUsage {
@@ -187,7 +194,7 @@ export interface EjPorts {
     judge: string
   }
   /**
-   * The user's selected interface language (native name, e.g. 简体中文) for the
+   * The user's selected interface language (native name, e.g. Simplified Chinese) for the
    * Judge's user-facing verdict strings (pass summary, issues). Optional;
    * verdict instructions default to English.
    */
@@ -241,13 +248,22 @@ export const EJ_DEFAULT_LANGUAGE_NAME = 'English'
 export function buildVerdictInstruction(languageName?: string): string {
   const language = languageName?.trim() || EJ_DEFAULT_LANGUAGE_NAME
   return `Respond with ONLY a JSON object, no prose, exactly one of:
-{"status":"pass","summary":"...","evidence":["..."]}
-{"status":"needs_correction","issues":["...","..."],"evidence":["..."]}
+{"status":"pass","summary":"...","evidence":["..."],"notes":["Minor: ..."]}
+{"status":"needs_correction","issues":["Critical: ...","Major: ..."],"evidence":["..."],"notes":["Minor: ..."]}
 {"status":"unverified","summary":"..."}
+Severity classification: every finding you report gets exactly one severity:
+- Critical: security vulnerabilities, data loss, crashes.
+- Major: functional defects, resource leaks, unmet requirements, regressions.
+- Minor: maintainability issues and noncritical inconsistencies.
+- Informational: inaccurate line numbers, documentation discrepancies, test-count differences.
+Only Critical and Major findings block approval or trigger a correction cycle: put them in "issues", each prefixed with its severity ("Critical: ..." or "Major: ..."). Minor and Informational findings go in "notes", each prefixed with its severity; they are reported but never turn the verdict into needs_correction on their own.
+Prioritize executable tests, the actual implementation behavior, and the acceptance criteria over report formatting. Do not repeatedly audit the Executor's report wording, and do not reconstruct test counts from source declarations; run or inspect the tests themselves.
 Reporting discipline:
 - "summary" leads the response: a concise verdict summary of at most 50 words.
 - "issues" are short, structured bullets of one line each. Never restate the Executor's implementation report; report only concrete defects, gaps and risks. Start each issue with "Verified:" when you independently confirmed it with your own tools, or "Reported:" when it rests only on the Executor's claims.
+- "notes" are short, structured bullets of one line each, same Verified:/Reported: prefix rule, non-blocking.
 - "evidence" carries the detailed technical evidence (file:line references, excerpts, tool outputs) as separate short strings; use [] when there is none.
+- Distinguish a failed verification (a tool ran and its result contradicts the claim) from an unavailable verification (no tool, or every retrieval fails or is denied). Only the latter forces {"status":"unverified","summary":"..."}.
 - Never answer "pass" on tool availability alone: at least one of your tool calls must have successfully retrieved evidence that supports the verdict, and the verdict's "evidence" must cite it. When verification tools are unavailable, or every retrieval fails or is denied, answer {"status":"unverified","summary":"..."} instead.
 The JSON object must be the entire response. Write the summary and every issue in ${language}, the user's selected interface language, regardless of the language of the task or the Executor's output.`
 }
@@ -302,6 +318,7 @@ export function parseJudgeVerdict(raw: string): { verdict: EjVerdict | null; err
     return { verdict: null, error: 'Judge response is not a JSON object.' }
   const record = parsed as Record<string, unknown>
   const evidence = parseEvidence(record.evidence)
+  const notes = parseEvidence(record.notes)
   if (record.status === 'pass') {
     return {
       verdict: {
@@ -309,6 +326,7 @@ export function parseJudgeVerdict(raw: string): { verdict: EjVerdict | null; err
         issues: [],
         summary: typeof record.summary === 'string' ? record.summary : undefined,
         ...(evidence.length ? { evidence } : {}),
+        ...(notes.length ? { notes } : {}),
       },
     }
   }
@@ -317,7 +335,14 @@ export function parseJudgeVerdict(raw: string): { verdict: EjVerdict | null; err
       ? record.issues.filter((issue): issue is string => typeof issue === 'string' && issue.trim().length > 0)
       : []
     if (!issues.length) return { verdict: null, error: 'Judge needs_correction verdict has no issues.' }
-    return { verdict: { status: 'needs_correction', issues, ...(evidence.length ? { evidence } : {}) } }
+    return {
+      verdict: {
+        status: 'needs_correction',
+        issues,
+        ...(evidence.length ? { evidence } : {}),
+        ...(notes.length ? { notes } : {}),
+      },
+    }
   }
   if (record.status === 'unverified') {
     const summary = typeof record.summary === 'string' ? record.summary.trim() : ''

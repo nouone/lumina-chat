@@ -20,7 +20,7 @@ export type Props = {
   inputTestId?: string
 }
 
-// LazyNumberInput: 只有在 input blur 或者按 Enter 键时才触发 onChange
+// LazyNumberInput: onChange fires only on input blur or Enter
 export default function LazyNumberInput({
   value,
   onChange,
@@ -55,7 +55,7 @@ export default function LazyNumberInput({
     } else if (tempInputValue) {
       const v = allowDecimal ? parseFloat(tempInputValue) : parseInt(tempInputValue)
       if (!Number.isNaN(v)) {
-        // 检查范围限制
+        // Check range limits
         let newValue = v
         if (min !== undefined && newValue < min) newValue = min
         if (max !== undefined && newValue > max) newValue = max

@@ -18,6 +18,8 @@ vi.mock('@/packages/model-setting-utils', () => ({ getModelDisplayName: vi.fn() 
 vi.mock('@/app/renderer-application', () => ({
   rendererApplication: {
     sessionHooks: { useSession: vi.fn(() => ({ session: null })) },
+    // trackGenerateEvent reads the web search switch (getSessionWebBrowsing -> isWebSearchEnabled).
+    settingsStore: { getState: () => ({ extension: { webSearch: { enabled: true } } }) },
   },
 }))
 

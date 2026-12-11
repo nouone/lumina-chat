@@ -49,11 +49,11 @@ export class DesktopFileStorage implements Storage {
   }
 
   public async setStoreValue(key: string, value: any) {
-    // 为什么要序列化？
-    // 为了实现进程通信，electron invoke 会自动对传输数据进行序列化，
-    // 但如果数据包含无法被序列化的类型（比如函数）将直接报错：
+    // Why serialize?
+    // For inter-process communication, electron invoke automatically serializes the transmitted data,
+    // but if the data contains non-serializable types (e.g. functions), it errors out immediately:
     // Uncaught (in promise) Error: An object could not be cloned.
-    // 因此对于数据类型不容易控制的场景，应该提前 JSON.stringify，这种序列化方式会自动处理异常类型。
+    // so in scenarios where data types are hard to control, JSON.stringify ahead of time; this serialization handles odd types automatically.
     const valueJson = JSON.stringify(value)
     return this.ipc.invoke('setStoreValue', key, valueJson)
   }
@@ -76,7 +76,7 @@ export class DesktopFileStorage implements Storage {
 }
 
 export class LocalStorage implements Storage {
-  // 使用LocalStorage存储的最后一个版本是ConfigVersion=6，当时只有这些key
+  // The last version stored in LocalStorage is ConfigVersion=6; at that time there were only these keys
   validStorageKeys: string[] = [
     StorageKey.ConfigVersion,
     StorageKey.Configs,
@@ -90,8 +90,8 @@ export class LocalStorage implements Storage {
   }
 
   public async setStoreValue(key: string, value: any) {
-    // 为什么序列化成 JSON？
-    // 因为 IndexedDB 作为底层驱动时，可以直接存储对象，但是如果对象中包含函数或引用，将会直接报错
+    // Why serialize to JSON?
+    // Because IndexedDB as the underlying driver can store objects directly, but errors immediately if the object contains functions or references
     localStorage.setItem(key, JSON.stringify(value))
   }
   public async getStoreValue(key: string) {
@@ -104,7 +104,7 @@ export class LocalStorage implements Storage {
   public async getAllStoreValues(): Promise<{ [key: string]: any }> {
     const ret: { [key: string]: any } = {}
 
-    // 仅返回有效的key
+    // Only return valid keys
     for (const key of this.validStorageKeys) {
       const val = localStorage.getItem(key)
       if (val) {
@@ -119,7 +119,7 @@ export class LocalStorage implements Storage {
     return ret
   }
   public async getAllStoreKeys(): Promise<string[]> {
-    // 仅返回有效的key
+    // Only return valid keys
     return Object.keys(localStorage).filter((k) => this.validStorageKeys.includes(k))
   }
   public async setAllStoreValues(data: { [key: string]: any }): Promise<void> {
@@ -151,7 +151,7 @@ class SQLiteStorage {
     if (injectedDatabase) this.database = injectedDatabase
   }
 
-  // 创建并打开数据库
+  // Create and open the database
   private async initialize(): Promise<void> {
     try {
       // A WebView reload can leave a native connection from the previous JS context.
@@ -189,7 +189,7 @@ class SQLiteStorage {
     await this.cleanupUnreferencedChunks()
   }
 
-  // 确保数据库初始化完成
+  // Ensure database initialization is complete
   private async ensureInitialized(): Promise<void> {
     if (!this.initializePromise) {
       this.initializePromise = (this.injectedDatabase ? this.initializeSchema() : this.initialize()).catch(
@@ -535,7 +535,7 @@ class SQLiteStorage {
     await acquire(0)
   }
 
-  // 插入或更新数据
+  // Insert or update data
   async setItem(key: string, value: string): Promise<void> {
     if (typeof value !== 'string') {
       // Fail with a diagnosable error instead of the opaque `undefined.length`
@@ -548,7 +548,7 @@ class SQLiteStorage {
     await this.enqueueOperation(key, () => this.writeItem(key, value))
   }
 
-  // 获取值
+  // Get value
   async getItem(key: string): Promise<string | null> {
     await this.ensureInitialized()
 
@@ -577,7 +577,7 @@ class SQLiteStorage {
     })
   }
 
-  // 删除值
+  // Delete value
   async removeItem(key: string): Promise<void> {
     await this.ensureInitialized()
 
@@ -598,7 +598,7 @@ class SQLiteStorage {
     })
   }
 
-  // 获取所有键值对
+  // Get all key-value pairs
   async getAllItems(): Promise<{ [key: string]: any }> {
     await this.ensureInitialized()
 
@@ -615,7 +615,7 @@ class SQLiteStorage {
     }
   }
 
-  // 获取所有键
+  // Get all keys
   async getAllKeys(): Promise<string[]> {
     await this.ensureInitialized()
 
@@ -624,7 +624,7 @@ class SQLiteStorage {
             SELECT key FROM key_value;
           `
       const result = await this.database.query(query)
-      // 提取所有key
+      // Extract all keys
       const keys: string[] = []
       if (result.values && result.values.length > 0) {
         result.values.forEach((row) => {
@@ -638,7 +638,7 @@ class SQLiteStorage {
     }
   }
 
-  // 关闭数据库
+  // Close the database
   async closeDatabase(): Promise<void> {
     await this.ensureInitialized()
 
@@ -724,8 +724,8 @@ export class IndexedDBStorage implements Storage {
   }
 
   public async setStoreValue(key: string, value: any) {
-    // 为什么序列化成 JSON？
-    // 因为 IndexedDB 作为底层驱动时，可以直接存储对象，但是如果对象中包含函数或引用，将会直接报错
+    // Why serialize to JSON?
+    // Because IndexedDB as the underlying driver can store objects directly, but errors immediately if the object contains functions or references
     try {
       await this.store.setItem(key, serializeStoreValue(this.getStorageType(), key, value))
     } catch (error) {

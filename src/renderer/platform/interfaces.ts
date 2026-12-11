@@ -92,7 +92,7 @@ export interface Platform extends Storage {
   exporter: Exporter
   resourceFiles?: ResourceFileStorage
 
-  // 系统相关
+  // System-related
 
   getVersion(): Promise<string>
   getPlatform(): Promise<string>
@@ -135,31 +135,31 @@ export interface Platform extends Storage {
   ensureProxyConfig(config: { proxy?: string }): Promise<void>
   relaunch(): Promise<void>
 
-  // 数据配置
+  // Data config
 
   getConfig(): Promise<Config>
   getSettings(): Promise<Settings>
 
-  // Blob 存储
+  // Blob storage
 
   getStoreBlob(key: string): Promise<string | null>
   setStoreBlob(key: string, value: string): Promise<void>
   delStoreBlob(key: string): Promise<void>
   listStoreBlobKeys(): Promise<string[]>
 
-  // 追踪
+  // Tracking
 
   initTracking(): Promise<void> | void
   trackingEvent(name: string, params: AnalyticsEventParams): Promise<void> | void
 
-  // 通知
+  // Notifications
   shouldShowAboutDialogWhenStartUp(): Promise<boolean>
 
   appLog(level: string, message: string): Promise<void>
 
-  // 日志导出与管理
-  exportLogs(): Promise<string> // 返回日志内容
-  clearLogs(): Promise<void> // 清空日志
+  // Log export and management
+  exportLogs(): Promise<string> // Return log content
+  clearLogs(): Promise<void> // Clear logs
 
   ensureAutoLaunch(enable: boolean): Promise<void>
 

@@ -72,7 +72,7 @@ function sendToRenderer(
 }
 
 export function createTerminal(
-  payload: { id: string; name: string; cwd?: string },
+  payload: { id: string; name: string; cwd?: string; command?: string },
   sender: WebContents
 ): TerminalSessionInfo {
   if (sessions.has(payload.id)) {
@@ -126,6 +126,16 @@ export function createTerminal(
     entry.sender = null
     entry.pty = null as unknown as IPty
   })
+
+  if (payload.command) {
+    try {
+      // Type the configured command line into the shell; the PTY queues it until the shell
+      // starts reading stdin, so no readiness handshake is needed.
+      spawned.write(`${payload.command}\r`)
+    } catch {
+      // the shell surfaces its own failure; keep the session interactive
+    }
+  }
 
   return { id: entry.id, name: entry.name, cwd: entry.cwd, shell: entry.shell }
 }

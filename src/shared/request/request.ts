@@ -127,7 +127,7 @@ export function createAfetch(
           }
         }
         const res = await fetchImplementation(url, init)
-        // 状态码不在 200～299 之间，一般是接口报错了，这里也需要抛错后重试
+        // Status code outside 200-299 usually means an API error; throw and retry here too
         if (!res.ok) {
           const response = await res.text().catch((e: unknown) => {
             console.error('[afetch] Failed to read error response body:', e)
@@ -182,8 +182,8 @@ function createUploadAbortError(): Error {
 }
 
 export async function uploadFile(file: File, url: string, signal?: AbortSignal) {
-  // COS 需要使用原始的 XMLHttpRequest（根据官网示例）
-  // 如果使用 fetch，会导致上传的 excel、docx 格式不正确
+  // COS requires the raw XMLHttpRequest (per the official example)
+  // Using fetch makes uploaded xlsx/docx files malformed
   return new Promise((resolve, reject) => {
     if (signal?.aborted) {
       reject(createUploadAbortError())
@@ -244,7 +244,7 @@ interface AuthenticatedAfetchConfig {
 export function createAuthenticatedAfetch(config: AuthenticatedAfetchConfig) {
   const { platformInfo, getTokens, refreshTokens, clearTokens } = config
 
-  // 用于防止并发刷新 token
+  // Prevents concurrent token refreshes
   let refreshPromise: Promise<AuthTokens> | null = null
 
   return async function authenticatedAfetch(
@@ -255,13 +255,13 @@ export function createAuthenticatedAfetch(config: AuthenticatedAfetchConfig) {
       parseChatboxRemoteError?: boolean
     } = {}
   ) {
-    // 获取当前 tokens
+    // Get current tokens
     const tokens = await getTokens()
     if (!tokens) {
       throw new ApiError('No authentication tokens available')
     }
 
-    // 构建包含 token 的 headers 的辅助函数
+    // Helper to build headers containing the token
     function buildHeaders(accessToken: string) {
       const authHeaders: Record<string, string> = {
         'x-chatbox-access-token': accessToken,
@@ -280,7 +280,7 @@ export function createAuthenticatedAfetch(config: AuthenticatedAfetchConfig) {
       }
     }
 
-    // 添加 access token 到 headers
+    // Add the access token to headers
     init = {
       ...init,
       headers: buildHeaders(tokens.accessToken),
@@ -294,11 +294,11 @@ export function createAuthenticatedAfetch(config: AuthenticatedAfetchConfig) {
       try {
         const res = await fetch(url as RequestInfo, init)
 
-        // 检查 401 Unauthorized
+        // Check 401 Unauthorized
         if (res.status === 401) {
           console.debug('🔄 Access token expired, refreshing...')
 
-          // 防止并发刷新：如果已有刷新请求，等待它完成
+          // Prevent concurrent refresh: if a refresh is already in flight, wait for it
           if (!refreshPromise) {
             refreshPromise = (async () => {
               try {
@@ -313,7 +313,7 @@ export function createAuthenticatedAfetch(config: AuthenticatedAfetchConfig) {
                 return newTokens
               } catch (error) {
                 console.error('❌ Failed to refresh token:', error)
-                // 刷新失败，清除所有 tokens
+                // Refresh failed; clear all tokens
                 await clearTokens()
                 throw new ApiError('Token refresh failed, please login again')
               } finally {
@@ -322,10 +322,10 @@ export function createAuthenticatedAfetch(config: AuthenticatedAfetchConfig) {
             })()
           }
 
-          // 等待刷新完成
+          // Wait for the refresh to finish
           const newTokens = await refreshPromise
 
-          // 使用新 token 重试请求
+          // Retry the request with the new token
           init = {
             ...init,
             headers: buildHeaders(newTokens.accessToken),
@@ -359,7 +359,7 @@ export function createAuthenticatedAfetch(config: AuthenticatedAfetchConfig) {
           return retryRes
         }
 
-        // 其他错误状态码
+        // Other error status codes
         if (!res.ok) {
           const response = await res.text().catch((e: unknown) => {
             console.error('[authenticatedAfetch] Failed to read error response body:', e)

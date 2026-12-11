@@ -44,7 +44,7 @@ export const useProviders = () => {
             return {
               ...p,
               ...providerSettings,
-              // 如果没有自定义 models 列表，使用 defaultSettings，否则被自定义的列表（可能有添加或删除部分 model）覆盖, 不能包含用户排除过的 models
+              // If there's no custom models list, use defaultSettings; otherwise the custom list (possibly with models added or removed) overrides it, and must not include models the user excluded
               models: enrichModelsFromRegistry(baseModels, p.id),
             } as ProviderInfo
           } else {

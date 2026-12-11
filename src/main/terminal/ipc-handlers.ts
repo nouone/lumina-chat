@@ -1,6 +1,7 @@
 import { BrowserWindow, app, ipcMain, type IpcMainInvokeEvent } from 'electron'
 import {
   TERMINAL_CHANNELS,
+  isValidTerminalCommand,
   isValidTerminalCwd,
   isValidTerminalData,
   isValidTerminalDimensions,
@@ -51,8 +52,9 @@ export function registerTerminalHandlers() {
       if (!isValidTerminalId(payload?.id)) return { error: 'Invalid terminal id' }
       if (!isValidTerminalName(payload?.name)) return { error: 'Invalid terminal name' }
       if (payload.cwd !== undefined && !isValidTerminalCwd(payload.cwd)) return { error: 'Invalid working directory' }
+      if (payload.command !== undefined && !isValidTerminalCommand(payload.command)) return { error: 'Invalid launch command' }
       try {
-        log.debug(`terminal:create id=${payload.id} cwd=${payload.cwd}`)
+        log.debug(`terminal:create id=${payload.id} cwd=${payload.cwd} command=${payload.command ? 'yes' : 'no'}`)
         return { info: createTerminal(payload, event.sender) }
       } catch (error) {
         const msg = error instanceof Error ? error.message : String(error)

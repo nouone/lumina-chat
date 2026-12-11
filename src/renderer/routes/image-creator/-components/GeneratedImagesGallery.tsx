@@ -1,5 +1,5 @@
-import { ActionIcon, Button, Flex, Image, Paper, Skeleton, Text } from '@mantine/core'
-import { IconDownload, IconMaximize, IconMessageReport, IconPhoto, IconPhotoOff } from '@tabler/icons-react'
+import { ActionIcon, Button, Flex, Image, Loader, Paper, Skeleton, Text } from '@mantine/core'
+import { IconArrowsMaximize, IconDownload, IconMaximize, IconPhoto, IconPhotoOff } from '@tabler/icons-react'
 import { useQuery } from '@tanstack/react-query'
 import type PhotoSwipe from 'photoswipe'
 import type { UIElementData } from 'photoswipe'
@@ -17,14 +17,18 @@ export interface GeneratedImagesGalleryProps {
   images: string[] // CDN URLs or local storage keys
   thumbnails?: string[]
   onUseAsReference: (urlOrKey: string) => void
-  onReport?: () => void
+  /** Upscales an image with the server's ESRGAN model; the button is hidden when absent. */
+  onUpscale?: (urlOrKey: string) => void
+  /** Key of the image currently being upscaled, for its spinner. */
+  upscalingKey?: string
 }
 
 export const GeneratedImagesGallery = memo(function GeneratedImagesGallery({
   images,
   thumbnails,
   onUseAsReference,
-  onReport,
+  onUpscale,
+  upscalingKey,
 }: GeneratedImagesGalleryProps) {
   const imageKeys = images
   const imageKeysRef = useRef(imageKeys)
@@ -77,7 +81,9 @@ export const GeneratedImagesGallery = memo(function GeneratedImagesGallery({
             keyOrUrl={keyOrUrl}
             thumbnailUrl={thumbnails?.[index]}
             onUseAsReference={() => onUseAsReference(keyOrUrl)}
-            onReport={onReport}
+            onUpscale={onUpscale ? () => onUpscale(keyOrUrl) : undefined}
+            upscaling={upscalingKey === keyOrUrl}
+            upscaleBusy={upscalingKey !== undefined}
             isSmallScreen={isSmallScreen}
           />
         ))}
@@ -90,7 +96,10 @@ interface GeneratedImageGalleryItemProps {
   keyOrUrl: string
   thumbnailUrl?: string
   onUseAsReference: () => void
-  onReport?: () => void
+  onUpscale?: () => void
+  upscaling?: boolean
+  /** Another image is upscaling; the engine runs one at a time. */
+  upscaleBusy?: boolean
   isSmallScreen: boolean
 }
 
@@ -127,7 +136,9 @@ function GeneratedImageGalleryItem({
   keyOrUrl,
   thumbnailUrl,
   onUseAsReference,
-  onReport,
+  onUpscale,
+  upscaling = false,
+  upscaleBusy = false,
   isSmallScreen,
 }: GeneratedImageGalleryItemProps) {
   const { t } = useTranslation()
@@ -242,12 +253,12 @@ function GeneratedImageGalleryItem({
     [onUseAsReference]
   )
 
-  const handleReport = useCallback(
+  const handleUpscale = useCallback(
     (e: React.MouseEvent) => {
       e.stopPropagation()
-      onReport?.()
+      if (!upscaleBusy) onUpscale?.()
     },
-    [onReport]
+    [onUpscale, upscaleBusy]
   )
 
   if (loadFailed && !imageData) {
@@ -310,29 +321,13 @@ function GeneratedImageGalleryItem({
               }}
             />
 
-            {onReport && (
-              <Tooltip label={t('report')} withArrow disabled={isSmallScreen}>
-                <ActionIcon
-                  aria-label={t('report')}
-                  color="red"
-                  variant="white"
-                  size="sm"
-                  radius="lg"
-                  onClick={handleReport}
-                  className="absolute right-3 bottom-3 z-[1] !bg-white/70 !text-red-500 shadow-sm opacity-65 transition-opacity hover:opacity-100 pointer-events-auto"
-                >
-                  <IconMessageReport size={14} />
-                </ActionIcon>
-              </Tooltip>
-            )}
-
             {/* Hover Overlay (always visible on mobile) */}
             <div
               className={`
               absolute inset-0 bg-gradient-to-t from-black/60 via-transparent to-transparent
               flex items-end justify-center pb-4 gap-2
               transition-opacity duration-200 pointer-events-none
-              ${isSmallScreen || hovered ? 'opacity-100' : 'opacity-0'}
+              ${isSmallScreen || hovered || upscaling ? 'opacity-100' : 'opacity-0'}
             `}
             >
               <Tooltip label={t('View')} withArrow disabled={isSmallScreen}>
@@ -359,6 +354,27 @@ function GeneratedImageGalleryItem({
                   <IconPhoto size={18} />
                 </ActionIcon>
               </Tooltip>
+
+              {onUpscale && (
+                <Tooltip
+                  label={upscaling ? t('Upscaling…') : t('Upscale (ESRGAN)')}
+                  withArrow
+                  disabled={isSmallScreen}
+                >
+                  <ActionIcon
+                    variant="white"
+                    size="lg"
+                    radius="lg"
+                    onClick={handleUpscale}
+                    disabled={upscaleBusy && !upscaling}
+                    aria-label={t('Upscale (ESRGAN)')}
+                    data-testid="gallery-upscale"
+                    className="shadow-lg hover:scale-105 transition-transform pointer-events-auto"
+                  >
+                    {upscaling ? <Loader size={16} /> : <IconArrowsMaximize size={18} />}
+                  </ActionIcon>
+                </Tooltip>
+              )}
 
               <Tooltip label={t('Download')} withArrow disabled={isSmallScreen}>
                 <ActionIcon

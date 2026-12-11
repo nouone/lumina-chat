@@ -37,21 +37,21 @@ export default class MobilePlatform extends MobileSQLiteStorage implements Platf
   constructor() {
     super()
     mobileLogger.init().catch((e) => console.error('Failed to init mobile logger:', e))
-    // 监听深度链接 (Deep Links)
+    // Listen for deep links
     App.addListener('appUrlOpen', (event) => {
       console.debug('App URL opened:', event.url)
       this.handleDeepLink(event.url)
     })
   }
 
-  // 处理深度链接
+  // Handle deep links
   private handleDeepLink(url: string): void {
     try {
-      // 支持 chatbox:// 和 chatbox-dev:// 两种协议（归一化处理）
+      // Support both chatbox:// and chatbox-dev:// protocols (normalized)
       const normalizedUrl = url.replace(/^chatbox-dev:\/\//, 'chatbox://')
       const parsedUrl = new URL(normalizedUrl)
 
-      // 处理 provider 导入链接: chatbox://provider/import?config=<base64-encoded-config>
+      // Handle provider import links: chatbox://provider/import?config=<base64-encoded-config>
       if (parsedUrl.hostname === 'provider' && parsedUrl.pathname === '/import') {
         const encodedConfig = parsedUrl.searchParams.get('config') || ''
         const path = `/settings/provider?import=${encodeURIComponent(encodedConfig)}`
@@ -59,9 +59,9 @@ export default class MobilePlatform extends MobileSQLiteStorage implements Platf
         return
       }
 
-      // 处理 auth 回调链接: chatbox://auth/callback?ticket_id=xxx&status=success
+      // Handle auth callback links: chatbox://auth/callback?ticket_id=xxx&status=success
       if (parsedUrl.hostname === 'auth' && parsedUrl.pathname === '/callback') {
-        // 不需要，实际跳回到 app 后业务hooks useLogin 会处理后续动作
+        // Not needed; after returning to the app, the business hook useLogin handles the follow-up actions
       }
 
       console.warn('Unhandled deep link:', url)
@@ -70,7 +70,7 @@ export default class MobilePlatform extends MobileSQLiteStorage implements Platf
     }
   }
 
-  // 触发导航
+  // Trigger navigation
   private triggerNavigation(path: string): void {
     if (this.navigationCallback) {
       this.navigationCallback(path)
@@ -79,7 +79,7 @@ export default class MobilePlatform extends MobileSQLiteStorage implements Platf
     }
   }
 
-  // 设置导航回调（类似 electronAPI.onNavigate）
+  // Set the navigation callback (similar to electronAPI.onNavigate)
   public onNavigate(callback: (path: string) => void): () => void {
     this.navigationCallback = callback
     return () => {
@@ -157,16 +157,16 @@ export default class MobilePlatform extends MobileSQLiteStorage implements Platf
   }
   public async openLink(url: string): Promise<void> {
     try {
-      // 使用 Browser.open 打开
-      // 原生插件不受 JavaScript 用户手势限制，可以在异步调用后正常工作
-      // iOS: 会使用 SFSafariViewController 而不是普通 webview
-      // Android: 使用 Chrome Custom Tabs
+      // Open with Browser.open
+      // Native plugins aren't bound by JavaScript user-gesture rules, so they work after async calls
+      // iOS: uses SFSafariViewController instead of a plain webview
+      // Android: uses Chrome Custom Tabs
       await Browser.open({
         url,
       })
     } catch (error) {
       console.error('Failed to open link with Browser plugin:', error)
-      // 降级方案：使用 window.open（但在异步调用后可能被阻止）
+      // Fallback: use window.open (but it may be blocked after async calls)
       window.open(url)
     }
   }
@@ -174,25 +174,25 @@ export default class MobilePlatform extends MobileSQLiteStorage implements Platf
     try {
       const info = await Device.getInfo()
 
-      // iOS: 直接返回 model 型号（如 "iPhone13,4"），官网会 mapping 成 "iPhone 13 Pro Max"
+      // iOS: returns the model identifier directly (e.g. "iPhone13,4"); the official site maps it to "iPhone 13 Pro Max"
       if (info.platform === 'ios') {
         return info.model
       }
 
-      // Android: 使用降级策略
-      // 优先使用 name（用户自定义的设备名称）
+      // Android: uses the fallback strategy
+      // Prefer name (the user-defined device name)
       if (info.name) {
         return info.name
       }
-      // 如果没有 name，返回 manufacturer + model
+      // If there's no name, return manufacturer + model
       if (info.manufacturer && info.model) {
         return `${info.manufacturer} ${info.model}`
       }
-      // 降级到 model 或 platform
+      // Fall back to model or platform
       return info.model || info.platform || getOS()
     } catch (error) {
       console.error('Failed to get device info:', error)
-      // 降级方案：返回 OS 信息
+      // Fallback: return OS info
       return getOS()
     }
   }

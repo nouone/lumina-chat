@@ -112,7 +112,7 @@ export async function initializeDatabase() {
     vectorStore = new LibSQLVector({
       connectionUrl: `file:${dbPath}`,
     })
-    // 这里不再创建新的 client，因为多个 client 同时操作一个 db 文件会导致数据损坏
+    // Don't create a new client here; multiple clients operating on one db file corrupt data
     // biome-ignore lint/suspicious/noExplicitAny: access internal property
     db = (vectorStore as any).turso
     await initDB(db)

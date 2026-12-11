@@ -9,9 +9,9 @@ describe('local Office text reading', () => {
   it('reads Word paragraphs and table text with XML entities decoded', () => {
     const bytes = archive({
       'word/document.xml':
-        '<w:document xmlns:w="urn:word"><w:body><w:p><w:r><w:t>A &amp; B</w:t></w:r><w:r><w:t>中文</w:t></w:r></w:p><w:tbl><w:tr><w:tc><w:p><w:r><w:t>42</w:t></w:r></w:p></w:tc></w:tr></w:tbl></w:body></w:document>',
+        '<w:document xmlns:w="urn:word"><w:body><w:p><w:r><w:t>A &amp; B</w:t></w:r><w:r><w:t>Chinese</w:t></w:r></w:p><w:tbl><w:tr><w:tc><w:p><w:r><w:t>42</w:t></w:r></w:p></w:tc></w:tr></w:tbl></w:body></w:document>',
     })
-    expect(readWordText(bytes)).toEqual({ text: 'A & B中文\n42' })
+    expect(readWordText(bytes)).toEqual({ text: 'A & BChinese\n42' })
   })
   it('preserves tabs and explicit line breaks with alternate XML prefixes', () => {
     const bytes = archive({

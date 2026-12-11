@@ -48,7 +48,7 @@ export async function scrollToMessage(
 export function scrollToIndex(
   index: number | 'LAST',
   align: 'start' | 'center' | 'end' = 'start',
-  behavior: 'auto' | 'smooth' = 'auto' // 'auto' 立即滚动到指定位置，'smooth' 平滑滚动到指定位置
+  behavior: 'auto' | 'smooth' = 'auto' // 'auto' scrolls to the position immediately; 'smooth' scrolls smoothly
 ) {
   uiStore.getState().transcriptNavigation?.scrollToIndex({ index, align, behavior })
 }
@@ -75,7 +75,7 @@ let autoScrollTask: {
 export function startAutoScroll(
   msgId: string,
   align: 'start' | 'center' | 'end' = 'start',
-  behavior: 'auto' | 'smooth' = 'auto' // 'auto' 立即滚动到指定位置，'smooth' 平滑滚动到指定位置
+  behavior: 'auto' | 'smooth' = 'auto' // 'auto' scrolls to the position immediately; 'smooth' scrolls smoothly
 ): string {
   const newTask = { msgId, align, behavior }
   const newId = JSON.stringify(newTask)

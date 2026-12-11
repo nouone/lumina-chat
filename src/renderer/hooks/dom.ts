@@ -1,6 +1,6 @@
-// 有时候直接操作 DOM 依然是最方便、性能最好的方式，这里对 DOM 操作进行统一管理
+// Sometimes direct DOM manipulation is still the most convenient and performant approach; DOM operations are managed uniformly here
 
-// ------ 消息输入框 ------
+// ------ Message input box ------
 
 export const InputBoxID = 'input-box-2024-02-22'
 
@@ -12,7 +12,7 @@ export function getInputBoxHeight(): number {
   return element.clientHeight
 }
 
-// ------ 消息输入框表单(input) ------
+// ------ Message input box form (input) ------
 
 export const messageInputID = 'message-input'
 
@@ -24,7 +24,7 @@ export const blurMessageInput = () => {
   document.getElementById(messageInputID)?.blur()
 }
 
-// 将光标位置设置为文本末尾
+// Set the cursor position to the end of the text
 export function setMessageInputCursorToEnd() {
   const dom = document.getElementById(messageInputID) as HTMLTextAreaElement
   if (!dom) {
@@ -33,5 +33,5 @@ export function setMessageInputCursorToEnd() {
   dom.selectionStart = dom.selectionEnd = dom.value.length
   setTimeout(() => {
     dom.scrollTop = dom.scrollHeight
-  }, 20) // 等待 React 状态更新
+  }, 20) // Wait for React state to update
 }

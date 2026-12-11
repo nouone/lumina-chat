@@ -136,7 +136,7 @@ export function getThemeDesign(
       primary: {
         main: brandColor,
       },
-      // MUI 内部无法处理 css 变量，需要使用具体颜色值
+      // MUI internals can't handle CSS variables; concrete color values are needed
       background: {
         default: laminaColors ? LAMINA_PALETTE[realTheme].background : backgroundColor,
         paper: laminaColors ? LAMINA_PALETTE[realTheme].surface : backgroundColor,
@@ -184,7 +184,7 @@ export function getThemeDesign(
     breakpoints: {
       values: {
         xs: 0,
-        sm: 640, // 修改sm的值与tailwindcss保持一致
+        sm: 640, // Change the sm value to stay consistent with tailwindcss
         md: 900,
         lg: 1200,
         xl: 1536,

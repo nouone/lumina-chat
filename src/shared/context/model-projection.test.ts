@@ -86,7 +86,7 @@ describe('projectContextMessagesForModel', () => {
       type: 'text',
       text: buildCompactionHandoff('Summary text', 'resume', 'zh-Hans').text,
     })
-    expect(JSON.stringify(result[0].contentParts)).toMatch(/继续完成尚未完成的任务/)
+    expect(JSON.stringify(result[0].contentParts)).toMatch(/continue the unfinished task/)
   })
 
   it('leaves the stored messages unchanged', () => {

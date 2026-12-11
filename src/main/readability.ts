@@ -3,7 +3,7 @@
 // import { fetch } from 'ofetch'
 // import { sliceTextWithEllipsis } from './util'
 
-// // linkedom 只能在 Node.js 环境，且在网页中 fetch 其他 URL 很容易出现 CORS 问题
+// // linkedom only works in Node.js, and fetching other URLs from the page easily hits CORS issues
 
 // export async function readability(url: string, options: { maxLength?: number } = {}) {
 //     const userAgents = `Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/127.0.0.0 Safari/537.36`

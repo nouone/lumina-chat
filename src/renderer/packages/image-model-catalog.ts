@@ -15,6 +15,7 @@ import {
 } from '@shared/types'
 import { queryOptions } from '@tanstack/react-query'
 import { getLogger } from '@/lib/utils'
+import { warmProviderImageCapabilities } from '@/packages/image-progress'
 import type { RemoteModelInfo } from '@/packages/remote'
 import platform from '@/platform'
 import { queryClient } from '@/stores/queryClient'
@@ -174,7 +175,14 @@ export async function getAvailableImageModels(
       remoteModels[provider] = await loadRemoteModels(provider, settings)
     })
   )
-  return buildImageModelGroups({ providers, settings, platform: platform.type, remoteModels }).flatMap((group) =>
+  const groups = buildImageModelGroups({ providers, settings, platform: platform.type, remoteModels })
+  // Discovery is automatic: when a custom provider exposes image models, warm
+  // its capability probe so later generation can monitor progress without any
+  // manual configuration.
+  for (const group of groups) {
+    if (group.isCustom) warmProviderImageCapabilities(group.providerId)
+  }
+  return groups.flatMap((group) =>
     group.models.map((model) => ({
       provider: group.providerId,
       modelId: model.modelId,

@@ -1,7 +1,7 @@
 /**
- * 检查 URL 是否指向本地主机
- * @param url 要检查的 URL
- * @returns 如果是本地主机则返回 true
+ * Check whether the URL points to localhost
+ * @param url the URL to check
+ * @returns true if it's localhost
  */
 export function isLocalHost(url: string): boolean {
   try {
@@ -10,7 +10,7 @@ export function isLocalHost(url: string): boolean {
     if (hostname.startsWith('127.')) return true
     if (hostname.startsWith('192.168.')) return true
     if (hostname.startsWith('10.')) return true
-    // 仅匹配 172.16.0.0 - 172.31.255.255
+    // Only matches 172.16.0.0 - 172.31.255.255
     const match = hostname.match(/^172\.(\d{1,3})\./)
     if (match) {
       const second = Number(match[1])

@@ -28,7 +28,7 @@ describe('execution host', () => {
   it.each(['parent', 'react-native'] as const)(
     'loads the complete Unicode worker and returns replies through %s',
     (bridge) => {
-      const source = '/* </script> 中文 😀 % # */ self.onmessage = () => {}'
+      const source = '/* </script> Chinese 😀 % # */ self.onmessage = () => {}'
       let workerUrl = ''
       let posted: unknown
       const terminate = vi.fn()

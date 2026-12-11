@@ -15,11 +15,11 @@ export default class MenuBuilder {
 
   buildMenu(): Menu {
     const locale = new Locale()
-    // 监听右键菜单
+    // Listen for the context menu
     this.mainWindow.webContents.on('context-menu', (event, props) => {
       const hasSelection = Boolean(props.selectionText?.trim())
 
-      // 没有选中文本且不是可编辑区域：禁止右键菜单
+      // No selected text and not an editable area: disable the context menu
       if (!hasSelection && !props.isEditable) {
         event.preventDefault()
         return

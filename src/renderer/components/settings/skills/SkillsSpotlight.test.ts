@@ -16,12 +16,12 @@ describe('buildDetailsText', () => {
   })
 
   it('should include translated description before original when translation enabled', () => {
-    const result = buildDetailsText('obra/superpowers', '一个很棒的技能', 'A great skill', true)
-    expect(result).toBe('obra/superpowers · 一个很棒的技能 · A great skill')
+    const result = buildDetailsText('obra/superpowers', 'A wonderful skill', 'A great skill', true)
+    expect(result).toBe('obra/superpowers · A wonderful skill · A great skill')
   })
 
   it('should fall back to original description when translation is disabled', () => {
-    const result = buildDetailsText('vercel-labs/skills', '翻译', 'Original', false)
+    const result = buildDetailsText('vercel-labs/skills', 'Translation', 'Original', false)
     expect(result).toBe('vercel-labs/skills · Original')
   })
 

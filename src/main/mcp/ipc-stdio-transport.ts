@@ -1,4 +1,4 @@
-// 和 renderer/packages/mcp/ipc-stdio-transport.ts 配套的main进程ipc handler
+// Main-process IPC handler paired with renderer/packages/mcp/ipc-stdio-transport.ts
 
 import { StdioClientTransport, type StdioServerParameters } from '@modelcontextprotocol/sdk/client/stdio.js'
 import type { JSONRPCMessage } from '@modelcontextprotocol/sdk/types.js'

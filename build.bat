@@ -1,0 +1,1 @@
+pnpm run build ; pnpm exec electron-builder --config electron-builder.wao.yml --win nsis --x64 --publish never

@@ -148,7 +148,7 @@ describe('MidRunCompactionController', () => {
       role: 'user',
       content: buildCompactionHandoff('summary-1', 'resume', 'zh-Hans').text,
     })
-    assert.match(String(rewritten[1].content), /继续完成尚未完成的任务/)
+    assert.match(String(rewritten[1].content), /continue the unfinished task/)
   })
 
   it('stops planning after the generation path becomes stale', async () => {

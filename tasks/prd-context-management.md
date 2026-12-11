@@ -1,268 +1,268 @@
-# PRD: Chatbox Pro 上下文管理优化
+# PRD: Chatbox Pro Context Management Optimization
 
 ## 1. Introduction/Overview
 
-Chatbox Pro 当前的上下文管理机制较为基础，仅支持基于消息数量的截断（默认 6 条）。随着用户对话越来越长，这种方式存在以下问题：
+Chatbox Pro's current context management mechanism is fairly basic, supporting only message-count-based truncation (6 messages by default). As user conversations grow longer, this approach has the following problems:
 
-1. **上下文丢失严重**：重要的历史信息被简单截断，AI 无法记住关键内容
-2. **Token 浪费**：历史 tool 调用的完整结果占用大量 token，但对后续对话价值有限
-3. **用户体验差**：达到上下文限制时，用户需要手动创建新话题
+1. **Severe context loss**: important historical information is simply truncated, and the AI cannot remember key content
+2. **Token waste**: full results of historical tool calls consume many tokens but have limited value for the subsequent conversation
+3. **Poor user experience**: when the context limit is reached, users must manually create a new topic
 
-本 PRD 旨在为 chatbox-pro 实现智能上下文管理机制，参考 chatbox-agent 的 context compaction 设计，同时针对客户端特性进行优化。
+This PRD aims to implement an intelligent context management mechanism for chatbox-pro, referencing chatbox-agent's context compaction design while optimizing for client characteristics.
 
 ## 2. Goals
 
-1. **自动上下文压缩**：当 token 使用量接近模型上下文窗口限制时，自动生成对话摘要并压缩历史
-2. **智能 tool 调用清理**：自动移除历史消息中的旧 tool 调用内容，仅保留最近 N 条
-3. **动态模型适配**：根据不同模型的 contextWindow 动态调整压缩策略
-4. **用户可配置**：允许用户调整压缩阈值百分比
-5. **全平台支持**：Desktop、Mobile、Web 同时支持
+1. **Automatic context compaction**: when token usage approaches the model context window limit, automatically generate a conversation summary and compact the history
+2. **Intelligent tool call cleanup**: automatically remove old tool call content from historical messages, keeping only the most recent N
+3. **Dynamic model adaptation**: dynamically adjust the compaction strategy according to each model's contextWindow
+4. **User-configurable**: allow users to adjust the compaction threshold percentage
+5. **All-platform support**: Desktop, Mobile, and Web supported simultaneously
 
 ## 3. User Stories
 
-### US-1: 自动上下文压缩
-> 作为用户，当我的对话变得很长时，我希望系统能自动压缩历史上下文，这样我可以无缝继续对话，而不需要手动创建新话题或担心 "上下文太长" 的错误。
+### US-1: Automatic context compaction
+> As a user, when my conversation becomes very long, I want the system to automatically compact the historical context so I can seamlessly continue the conversation without manually creating a new topic or worrying about a "context too long" error.
 
-### US-2: 查看压缩历史
-> 作为用户，当系统自动压缩了我的对话历史后，我希望能像手动压缩一样，在 threads 列表中看到被归档的原始对话，以便需要时可以回顾。
+### US-2: View compaction history
+> As a user, after the system automatically compacts my conversation history, I want to see the archived original conversation in the threads list, just like with manual compaction, so I can review it when needed.
 
-### US-3: 配置压缩阈值
-> 作为用户，我希望能够调整压缩触发的阈值百分比，以满足不同场景的需求（如成本敏感时降低阈值，信息保留优先时提高阈值）。
+### US-3: Configure the compaction threshold
+> As a user, I want to be able to adjust the threshold percentage that triggers compaction to meet the needs of different scenarios (e.g. lower the threshold when cost-sensitive, raise it when preserving information is the priority).
 
-### US-4: Tool 调用优化
-> 作为用户，我不希望历史中的大量搜索结果、文件读取结果等 tool 调用占用我宝贵的上下文空间，系统应该只保留最近几次的 tool 调用。
+### US-4: Tool call optimization
+> As a user, I do not want large amounts of historical tool calls such as search results and file read results to occupy my precious context space; the system should keep only the most recent tool calls.
 
-### US-5: 模型切换适配
-> 作为用户，当我切换到上下文窗口较小的模型时，我希望系统能自动适应，必要时触发压缩，而不是报错。
+### US-5: Model switch adaptation
+> As a user, when I switch to a model with a smaller context window, I want the system to adapt automatically and trigger compaction when needed instead of raising an error.
 
-### US-6: 未知模型配置
-> 作为使用自定义模型的用户，当系统无法获取模型的 contextWindow 时，我希望能收到提示并手动配置，而不是使用错误的默认值导致问题。
+### US-6: Unknown model configuration
+> As a user of a custom model, when the system cannot obtain the model's contextWindow, I want to receive a prompt and configure it manually instead of having problems caused by a wrong default value.
 
 ## 4. Functional Requirements
 
-### 4.1 上下文压缩机制
+### 4.1 Context compaction mechanism
 
 | ID | Requirement | Priority |
 |----|-------------|----------|
-| FR-1.1 | 系统必须在消息完成后检测当前 token 使用量是否超过阈值 | P0 |
-| FR-1.2 | 阈值计算公式：`threshold = (contextWindow - outputReserve) * compactionThreshold`，其中 `compactionThreshold` 为用户可配置的百分比（默认 60%） | P0 |
-| FR-1.3 | 当超过阈值时，系统必须使用摘要模型生成对话总结 | P0 |
-| FR-1.4 | 摘要内容必须包含：已完成的任务、当前状态、关键上下文（文件路径、代码片段等）、下一步计划 | P0 |
-| FR-1.5 | 压缩后，原始消息**保持不变**（用户 UI 中仍可完整查看所有历史消息） | P0 |
-| FR-1.6 | 压缩后，系统必须在消息列表中**追加**一条摘要消息（`isSummary=true`），并记录压缩边界点 | P0 |
-| FR-1.7 | 发送给 AI 的上下文必须**动态构建**：从最近的压缩点开始，不包含压缩点之前的消息，但包含摘要消息 | P0 |
-| FR-1.8 | 每个 thread 必须维护独立的压缩状态，互不影响 | P0 |
+| FR-1.1 | The system must check whether current token usage exceeds the threshold after a message completes | P0 |
+| FR-1.2 | Threshold formula: `threshold = (contextWindow - outputReserve) * compactionThreshold`, where `compactionThreshold` is a user-configurable percentage (default 60%) | P0 |
+| FR-1.3 | When the threshold is exceeded, the system must use the summary model to generate a conversation summary | P0 |
+| FR-1.4 | The summary must include: completed tasks, current state, key context (file paths, code snippets, etc.), and the next-step plan | P0 |
+| FR-1.5 | After compaction, the original messages **remain unchanged** (users can still view all historical messages completely in the UI) | P0 |
+| FR-1.6 | After compaction, the system must **append** a summary message (`isSummary=true`) to the message list and record the compaction boundary point | P0 |
+| FR-1.7 | The context sent to the AI must be **built dynamically**: starting from the most recent compaction point, excluding messages before the compaction point but including the summary message | P0 |
+| FR-1.8 | Each thread must maintain an independent compaction state, unaffected by others | P0 |
 
-### 4.2 Tool 调用清理
-
-| ID | Requirement | Priority |
-|----|-------------|----------|
-| FR-2.1 | Tool 调用清理必须是**动态的**，不修改存储的原始消息 | P0 |
-| FR-2.2 | 构建发送给 AI 的上下文时，仅保留最近 2 轮对话（2 对 user-assistant）中的 tool-call 部分 | P0 |
-| FR-2.3 | 超过 2 轮对话的消息中，tool-call 部分必须被动态移除（仅保留文本内容） | P0 |
-| FR-2.4 | Tool 调用清理必须在压缩检测之前执行（先清理再计算 token） | P0 |
-| FR-2.5 | 用户 UI 中显示的消息必须保持完整（包含所有 tool 调用详情） | P0 |
-
-### 4.3 模型 contextWindow 获取
+### 4.2 Tool call cleanup
 
 | ID | Requirement | Priority |
 |----|-------------|----------|
-| FR-3.1 | 系统必须内置常用模型的 contextWindow 配置（基于 models.dev 数据） | P0 |
-| FR-3.2 | 系统应该定期（每周）从 models.dev 获取最新模型数据并缓存 | P1 |
-| FR-3.3 | 对于未知模型，系统必须使用默认值 96,000 tokens | P0 |
-| FR-3.4 | 对于无法获取 contextWindow 的模型，系统必须在自动压缩开关处提示用户手动配置 | P0 |
-| FR-3.5 | 模型匹配逻辑：精确匹配 modelId > 前缀匹配 > 默认值 | P0 |
+| FR-2.1 | Tool call cleanup must be **dynamic**, without modifying the stored original messages | P0 |
+| FR-2.2 | When building the context sent to the AI, keep only the tool-call parts within the most recent 2 conversation rounds (2 user-assistant pairs) | P0 |
+| FR-2.3 | In messages older than 2 conversation rounds, tool-call parts must be dynamically removed (keeping only the text content) | P0 |
+| FR-2.4 | Tool call cleanup must run before compaction detection (clean first, then calculate tokens) | P0 |
+| FR-2.5 | Messages displayed in the user UI must remain complete (including all tool call details) | P0 |
 
-### 4.4 用户配置
-
-| ID | Requirement | Priority |
-|----|-------------|----------|
-| FR-4.1 | 用户必须能够在设置页面配置全局自动压缩开关（默认开启） | P0 |
-| FR-4.2 | 用户必须能够在上下文预估 Modal 中配置当前会话的自动压缩开关 | P0 |
-| FR-4.3 | 会话级设置优先于全局设置；未设置时使用全局设置 | P0 |
-| FR-4.4 | 用户必须能够配置压缩阈值百分比（范围 40%-90%，默认 60%） | P0 |
-| FR-4.5 | UI 应显示当前阈值对应的策略提示（如 40%-60% 显示"成本优先"，60%-75% 显示"平衡模式"，75%-90% 显示"信息保留"） | P1 |
-
-### 4.5 摘要模型选择
+### 4.3 Model contextWindow retrieval
 
 | ID | Requirement | Priority |
 |----|-------------|----------|
-| FR-5.1 | ChatboxAI 后端 GetRemoteConfig 接口必须增加 `fastModel` 配置，下发推荐的快速模型 | P0 |
-| FR-5.2 | ChatboxAI 用户：默认使用 RemoteConfig 下发的 `fastModel` 生成摘要（同时用于 threadNaming） | P0 |
-| FR-5.3 | 非 ChatboxAI 用户：使用用户配置的 `threadNamingModel`（复用现有配置） | P0 |
-| FR-5.4 | 如果未配置任何摘要模型，回退使用当前会话的模型 | P0 |
+| FR-3.1 | The system must include built-in contextWindow configuration for common models (based on models.dev data) | P0 |
+| FR-3.2 | The system should periodically (weekly) fetch and cache the latest model data from models.dev | P1 |
+| FR-3.3 | For unknown models, the system must use the default value of 96,000 tokens | P0 |
+| FR-3.4 | For models whose contextWindow cannot be obtained, the system must prompt the user to configure it manually at the auto-compaction switch | P0 |
+| FR-3.5 | Model matching logic: exact modelId match > prefix match > default value | P0 |
+
+### 4.4 User configuration
+
+| ID | Requirement | Priority |
+|----|-------------|----------|
+| FR-4.1 | Users must be able to configure the global auto-compaction switch on the settings page (default on) | P0 |
+| FR-4.2 | Users must be able to configure the current session's auto-compaction switch in the context estimation modal | P0 |
+| FR-4.3 | Session-level settings take precedence over global settings; the global setting is used when unset | P0 |
+| FR-4.4 | Users must be able to configure the compaction threshold percentage (range 40%-90%, default 60%) | P0 |
+| FR-4.5 | The UI should show the strategy hint for the current threshold (e.g. 40%-60% shows "Cost-first", 60%-75% shows "Balanced mode", 75%-90% shows "Information preservation") | P1 |
+
+### 4.5 Summary model selection
+
+| ID | Requirement | Priority |
+|----|-------------|----------|
+| FR-5.1 | The ChatboxAI backend GetRemoteConfig API must add a `fastModel` configuration that delivers the recommended fast model | P0 |
+| FR-5.2 | ChatboxAI users: use the RemoteConfig-delivered `fastModel` by default to generate summaries (also used for threadNaming) | P0 |
+| FR-5.3 | Non-ChatboxAI users: use the user-configured `threadNamingModel` (reusing the existing configuration) | P0 |
+| FR-5.4 | If no summary model is configured, fall back to the current session's model | P0 |
 
 ## 5. Non-Goals (Out of Scope)
 
-1. **增量式压缩**：本版本不实现多次递进压缩（压缩摘要的摘要），每次压缩都从上次压缩点开始
-2. **跨会话上下文**：不支持在不同会话间共享上下文
-3. **语义重要性排序**：不实现基于语义的消息重要性判断，仅使用时间顺序
-4. **实时 token 计数显示优化**：token 计数 UI 优化不在本 PRD 范围内
-5. **服务端压缩**：所有压缩逻辑在客户端执行，不依赖后端服务
+1. **Incremental compaction**: this version does not implement multiple progressive compactions (summarizing summaries); each compaction starts from the last compaction point
+2. **Cross-session context**: no support for sharing context between different sessions
+3. **Semantic importance ranking**: no semantic-based message importance judgment; only chronological order is used
+4. **Real-time token count display optimization**: token count UI optimization is out of scope for this PRD
+5. **Server-side compaction**: all compaction logic runs on the client without depending on backend services
 
 ## 6. Design Considerations
 
-### 6.1 数据结构变更
+### 6.1 Data structure changes
 
 ```typescript
-// SessionThread 扩展（每个 thread 独立的压缩状态）
+// SessionThread extension (independent compaction state per thread)
 interface SessionThread {
   // ... existing fields (id, name, messages, createdAt)
-  compactionPoints?: CompactionPoint[]  // 该 thread 的压缩点列表
+  compactionPoints?: CompactionPoint[]  // compaction point list for this thread
 }
 
-// Session 扩展（当前活跃 thread 的压缩状态）
+// Session extension (compaction state of the currently active thread)
 interface Session {
   // ... existing fields
-  compactionPoints?: CompactionPoint[]  // 当前 thread 的压缩点列表
+  compactionPoints?: CompactionPoint[]  // compaction point list for the current thread
 }
 
-// 压缩点记录
+// Compaction point record
 interface CompactionPoint {
-  summaryMessageId: string    // 摘要消息的 ID
-  boundaryMessageId: string   // 压缩边界：此 ID 之前的消息不再发送给 AI
-  createdAt: number           // 压缩时间
+  summaryMessageId: string    // ID of the summary message
+  boundaryMessageId: string   // compaction boundary: messages before this ID are no longer sent to the AI
+  createdAt: number           // compaction time
 }
 
-// Message 扩展
+// Message extension
 interface Message {
   // ... existing fields
-  isSummary?: boolean      // 标记为压缩摘要消息
+  isSummary?: boolean      // marks a compaction summary message
 }
 ```
 
-**设计说明**：
+**Design notes**:
 
-1. **存储不变原则**：原始消息保持完整存储，用户可在 UI 中查看所有历史
-2. **压缩点列表**：支持多次压缩，每次压缩记录一个点
-3. **动态构建上下文**：发送给 AI 时，从最近压缩点的 `boundaryMessageId` 之后开始，并包含对应的摘要消息
+1. **Storage-immutability principle**: original messages remain fully stored, and users can view all history in the UI
+2. **Compaction point list**: supports multiple compactions, recording one point per compaction
+3. **Dynamic context building**: when sending to the AI, start after the most recent compaction point's `boundaryMessageId` and include the corresponding summary message
 
-### 6.2 设置项扩展
+### 6.2 Settings extensions
 
 ```typescript
-// 全局设置
+// Global settings
 interface Settings {
   // ... existing fields
   
-  // 上下文管理配置（全局默认）
-  autoCompaction?: boolean           // 是否启用自动压缩，默认 true
-  compactionThreshold?: number       // 压缩阈值百分比，范围 0.4-0.9，默认 0.6
+  // Context management configuration (global defaults)
+  autoCompaction?: boolean           // whether to enable auto compaction, default true
+  compactionThreshold?: number       // compaction threshold percentage, range 0.4-0.9, default 0.6
   
-  // threadNamingModel 已存在，复用于摘要生成
+  // threadNamingModel already exists and is reused for summary generation
   // threadNamingModel?: { provider: string; model: string }
 }
 
-// 会话设置（覆盖全局）
+// Session settings (override global)
 interface SessionSettings {
   // ... existing fields
   
-  // 会话级上下文管理配置（可选，未设置时使用全局）
-  autoCompaction?: boolean | undefined  // undefined = 使用全局设置
+  // Session-level context management configuration (optional; global used when unset)
+  autoCompaction?: boolean | undefined  // undefined = use the global setting
 }
 
-// RemoteConfig 扩展（后端下发）
+// RemoteConfig extension (delivered by the backend)
 interface RemoteConfig {
   // ... existing fields
-  fastModel?: {                      // 快速模型配置，用于 threadNaming 和压缩摘要
+  fastModel?: {                      // fast model configuration, used for threadNaming and compaction summaries
     provider: string
     model: string
   }
 }
 ```
 
-### 6.3 UI 变更
+### 6.3 UI changes
 
-#### 6.3.1 上下文预估 Modal（InputBox 内）
+#### 6.3.1 Context estimation modal (inside InputBox)
 
-用户悬浮（Desktop）或触摸（Mobile）InputBox 内的上下文预估数字时，显示上下文预估详情 Modal。在此 Modal 中增加自动压缩开关：
+When the user hovers (Desktop) or taps (Mobile) the context estimation number inside the InputBox, show the context estimation details modal. Add the auto-compaction switch in this modal:
 
 ```
 ┌─────────────────────────────────────────────────────────┐
-│ 上下文预估                                               │
+│ Context estimation                                         │
 ├─────────────────────────────────────────────────────────┤
 │                                                         │
-│ 当前上下文: 45,230 tokens                               │
-│ 模型上限:   128,000 tokens                              │
-│ 使用率:     35.3%                                       │
+│ Current context: 45,230 tokens                             │
+│ Model limit:   128,000 tokens                              │
+│ Usage:     35.3%                                           │
 │                                                         │
 │ ─────────────────────────────────────────────────────── │
 │                                                         │
-│ [压缩上下文]        自动压缩 [●] (本会话)               │
+│ [Compact context]        Auto compaction [●] (this session) │
 │                                                         │
 └─────────────────────────────────────────────────────────┘
 ```
 
-| 状态 | 显示 |
+| State | Display |
 |------|------|
-| 正常可用 | 开关 + "自动压缩 (本会话)" |
-| 无 contextWindow | 开关禁用 + Tooltip: "当前模型未配置上下文窗口，请在设置中配置" |
-| 压缩进行中 | 开关禁用 + "正在压缩..." |
-| 使用全局设置 | 开关状态跟随全局，可点击切换为会话独立设置 |
+| Normal | Switch + "Auto compaction (this session)" |
+| No contextWindow | Switch disabled + Tooltip: "The current model has no configured context window; configure it in settings" |
+| Compaction in progress | Switch disabled + "Compacting..." |
+| Using global settings | Switch state follows global; clicking toggles to a session-specific setting |
 
-#### 6.3.2 设置页面（完整配置）
+#### 6.3.2 Settings page (full configuration)
 
-在 "Chat" 或 "Advanced" tab 添加 "上下文管理" 配置区域：
+Add a "Context management" configuration section in the "Chat" or "Advanced" tab:
 
 ```
 ┌─────────────────────────────────────────────────────────┐
-│ 上下文管理                                               │
+│ Context management                                         │
 ├─────────────────────────────────────────────────────────┤
 │                                                         │
-│ 自动压缩（全局默认）                                     │
-│ [●] 开启                                                │
-│ 当对话上下文接近模型限制时，自动生成摘要并压缩历史消息    │
-│ 单个会话可在上下文预估面板中覆盖此设置                   │
+│ Auto compaction (global default)                           │
+│ [●] On                                                    │
+│ Automatically generate a summary and compact historical messages when the conversation context approaches the model limit │
+│ Individual sessions can override this setting in the context estimation panel │
 │                                                         │
 │ ─────────────────────────────────────────────────────── │
 │                                                         │
-│ 压缩阈值                                                │
+│ Compaction threshold                                      │
 │ [====●==========] 60%                                   │
-│ 成本优先 ←─────────────────────────────→ 信息保留       │
-│ 当前策略: 平衡模式 - 在成本和上下文间取得平衡            │
+│ Cost-first ←─────────────────────────────→ Information preservation │
+│ Current strategy: Balanced mode - balances cost and context │
 │                                                         │
 │ ─────────────────────────────────────────────────────── │
 │                                                         │
-│ 摘要模型                                                │
-│ [使用默认模型 ▼]                                        │
-│ ChatboxAI 用户使用系统推荐模型，其他用户可自定义         │
-│ （此设置同时影响自动生成话题名称功能）                   │
+│ Summary model                                             │
+│ [Use default model ▼]                                     │
+│ ChatboxAI users use the system-recommended model; others can customize │
+│ (This setting also affects automatic topic name generation) │
 │                                                         │
 └─────────────────────────────────────────────────────────┘
 ```
 
-配置项说明：
+Configuration options:
 
-| 配置项 | 类型 | 默认值 | 说明 |
+| Option | Type | Default | Description |
 |--------|------|--------|------|
-| 自动压缩（全局） | 开关 | **开启** | 全局默认开关，会话可覆盖 |
-| 压缩阈值 | 滑块 | 60% | 范围 40%-90%，步长 5% |
-| 摘要模型 | 下拉 | 使用默认模型 | 可选择已配置的模型 |
+| Auto compaction (global) | Switch | **On** | Global default switch; sessions can override |
+| Compaction threshold | Slider | 60% | Range 40%-90%, step 5% |
+| Summary model | Dropdown | Use default model | Configured models can be selected |
 
-#### 6.3.3 策略提示映射
+#### 6.3.3 Strategy hint mapping
 
-| 阈值范围 | 策略名称 | 描述 |
+| Threshold range | Strategy name | Description |
 |----------|----------|------|
-| 40%-60% | 成本优先 | 更频繁压缩，节省 token 消耗 |
-| 60%-75% | 平衡模式 | 在成本和上下文保留间取得平衡 |
-| 75%-90% | 信息保留 | 尽可能保留更多上下文信息 |
+| 40%-60% | Cost-first | Compact more frequently to save token consumption |
+| 60%-75% | Balanced mode | Balances cost and context retention |
+| 75%-90% | Information preservation | Retains as much context information as possible |
 
-#### 6.3.4 压缩状态提示
+#### 6.3.4 Compaction status hint
 
-压缩进行时在消息区域顶部显示状态条："正在优化上下文..."
+While compaction runs, show a status bar at the top of the message area: "Optimizing context..."
 
 ## 7. Technical Considerations
 
-### 7.1 依赖关系
+### 7.1 Dependencies
 
-- 复用现有 `token.ts` 的 token 估算逻辑
-- 复用现有 `compressAndCreateThread` 函数的 thread 创建逻辑
-- 复用现有 `streamText` / `generateText` 调用摘要模型
-- 复用现有 `threadNamingModel` 配置
+- Reuse the existing token estimation logic in `token.ts`
+- Reuse the existing thread creation logic in `compressAndCreateThread`
+- Reuse the existing `streamText` / `generateText` calls to invoke the summary model
+- Reuse the existing `threadNamingModel` configuration
 
-### 7.2 models.dev 集成
+### 7.2 models.dev integration
 
 ```typescript
-// 内置模型数据示例（构建时生成）
+// Example built-in model data (generated at build time)
 const BUILTIN_MODEL_CONTEXT: Record<string, number> = {
   'gpt-4o': 128_000,
   'gpt-4o-mini': 128_000,
@@ -276,50 +276,50 @@ const BUILTIN_MODEL_CONTEXT: Record<string, number> = {
   // ... more models
 }
 
-// 默认值（未知模型）
+// Default value (unknown models)
 const DEFAULT_CONTEXT_WINDOW = 96_000
 
-// 运行时更新缓存
+// Update the cache at runtime
 async function updateModelContextCache() {
   try {
     const data = await fetch('https://models.dev/api/models')
-    // 存储到 localStorage，设置 7 天过期
+    // Store in localStorage with a 7-day expiry
     localStorage.setItem('modelContextCache', JSON.stringify({
       data,
       expiry: Date.now() + 7 * 24 * 60 * 60 * 1000
     }))
   } catch (e) {
-    // 静默失败，使用内置数据
+    // Fail silently and use the built-in data
   }
 }
 
-// 获取模型 contextWindow
+// Get the model contextWindow
 function getModelContextWindow(modelId: string): number | null {
-  // 1. 精确匹配
+  // 1. Exact match
   if (BUILTIN_MODEL_CONTEXT[modelId]) return BUILTIN_MODEL_CONTEXT[modelId]
   
-  // 2. 缓存匹配
+  // 2. Cache match
   const cached = getCachedModelData(modelId)
   if (cached?.contextWindow) return cached.contextWindow
   
-  // 3. 前缀匹配
+  // 3. Prefix match
   for (const [key, value] of Object.entries(BUILTIN_MODEL_CONTEXT)) {
     if (modelId.startsWith(key)) return value
   }
   
-  // 4. 返回 null 表示未知，由调用方决定是否使用默认值或提示用户
+  // 4. Return null for unknown; the caller decides whether to use the default value or prompt the user
   return null
 }
 ```
 
-### 7.3 Thread 独立压缩状态
+### 7.3 Independent per-thread compaction state
 
 ```typescript
-// 切换 thread 时的状态处理
+// State handling when switching threads
 async function switchThread(sessionId: string, threadId: string) {
   const session = await getSession(sessionId)
   
-  // 保存当前 thread 的压缩状态到 threads 数组
+  // Save the current thread's compaction state to the threads array
   if (session.threads) {
     const currentThread = session.threads.find(t => t.id === currentThreadId)
     if (currentThread) {
@@ -328,7 +328,7 @@ async function switchThread(sessionId: string, threadId: string) {
     }
   }
   
-  // 加载目标 thread 的压缩状态
+  // Load the target thread's compaction state
   const targetThread = session.threads?.find(t => t.id === threadId)
   session.lastCompactionMessageId = targetThread?.lastCompactionMessageId
   session.compactionCount = targetThread?.compactionCount ?? 0
@@ -337,29 +337,29 @@ async function switchThread(sessionId: string, threadId: string) {
 }
 ```
 
-### 7.4 平台差异
+### 7.4 Platform differences
 
-| 平台 | 差异点 |
+| Platform | Differences |
 |------|--------|
-| Desktop | 完整功能支持 |
-| Web | 完整功能支持，models.dev 请求可能需要处理 CORS |
-| Mobile | 完整功能支持，注意后台任务可能被系统中断 |
+| Desktop | Full feature support |
+| Web | Full feature support; models.dev requests may need CORS handling |
+| Mobile | Full feature support; note that background tasks may be interrupted by the system |
 
-### 7.5 性能考虑
+### 7.5 Performance considerations
 
-1. **压缩时机**：在消息生成完成后异步执行，不阻塞 UI
-2. **摘要生成**：使用流式输出，让用户看到进度
-3. **Token 计算缓存**：消息的 token 数应缓存在 `tokenCountMap` 中
+1. **Compaction timing**: run asynchronously after message generation completes, without blocking the UI
+2. **Summary generation**: use streaming output so users see progress
+3. **Token calculation cache**: message token counts should be cached in `tokenCountMap`
 
-### 7.6 后端接口变更
+### 7.6 Backend API changes
 
 ```typescript
-// chatbox-backend: GetRemoteConfig 响应扩展
+// chatbox-backend: GetRemoteConfig response extension
 interface RemoteConfigResponse {
   // ... existing fields
   fast_model?: {
     provider: string    // e.g., "chatbox-ai"
-    model: string       // e.g., "chatboxai-3.5" 或快速模型
+    model: string       // e.g., "chatboxai-3.5" or a fast model
   }
 }
 ```
@@ -368,110 +368,110 @@ interface RemoteConfigResponse {
 
 | Metric | Target | Measurement |
 |--------|--------|-------------|
-| 上下文溢出错误率 | 减少 90% | 统计 "context too long" 相关错误 |
-| 平均会话长度 | 增加 50% | 统计每个会话的消息数量 |
-| 自动压缩触发次数 | 正常增长 | 统计 compactionCount |
-| 用户手动清理频率 | 减少 70% | 统计 startNewThread 调用 |
-| 摘要质量满意度 | > 80% | 用户反馈（后续迭代） |
+| Context overflow error rate | Reduce by 90% | Count "context too long" related errors |
+| Average session length | Increase by 50% | Count messages per session |
+| Auto-compaction trigger count | Grow normally | Count compactionCount |
+| Manual user cleanup frequency | Reduce by 70% | Count startNewThread calls |
+| Summary quality satisfaction | > 80% | User feedback (later iterations) |
 
 ## 9. Open Questions
 
-1. **摘要 prompt 模板**：需要设计一个通用的摘要 prompt，既能保留关键信息又不会过长。是否需要针对不同语言（中/英）准备不同模板？
+1. **Summary prompt template**: a general-purpose summary prompt must be designed that retains key information without being too long. Should different templates be prepared for different languages (Chinese/English)?
 
-2. **models.dev API 稳定性**：models.dev 是否有稳定的 API？是否需要备选数据源？
+2. **models.dev API stability**: does models.dev have a stable API? Is an alternative data source needed?
 
-3. **压缩失败处理**：如果摘要模型调用失败，应该如何处理？是否回退到简单截断？
+3. **Compaction failure handling**: if the summary model call fails, how should it be handled? Fall back to simple truncation?
 
-4. **~~多轮 tool 调用~~**：已确定按对话轮次（2 轮 user-assistant）清理，而非按 tool 调用数量
+4. **~~Multi-round tool calls~~**: decided to clean by conversation rounds (2 user-assistant rounds) rather than by tool call count
 
-5. **图片消息处理**：包含图片的消息在压缩时如何处理？是否需要将图片转为文字描述？
+5. **Image message handling**: how should messages containing images be handled during compaction? Should images be converted to text descriptions?
 
 ---
 
-## Appendix A: 参考实现
+## Appendix A: Reference implementation
 
-### chatbox-pro 上下文构建流程
-
-```
-发送消息给 AI 时的上下文构建流程：
-
-1. 获取所有消息: getAllMessages(session)
-2. 查找最近压缩点: getLatestCompactionPoint(session)
-3. 截断历史消息: 
-   - 如果有压缩点，从 boundaryMessageId 之后开始
-   - 在开头插入对应的摘要消息
-4. 清理 Tool 调用:
-   - 计算最近 2 轮对话的边界
-   - 动态移除更早消息中的 tool-call parts（不修改存储）
-5. 计算 token 并检测是否需要压缩
-6. 发送给 AI
-```
-
-### chatbox-pro 压缩执行流程
+### chatbox-pro context building flow
 
 ```
-当检测到需要压缩时：
+Context building flow when sending a message to the AI:
 
-1. 检测溢出: isOverflow({ tokens, modelId, threshold })
-2. 确定压缩范围: 从上次压缩点到当前最新消息
-3. 生成摘要: generateSummary(messages, summaryModel)
-4. 追加摘要消息: 
-   - 在消息列表末尾追加 summary message (isSummary=true)
-   - 记录新的压缩点 { summaryMessageId, boundaryMessageId }
-5. 用户 UI: 所有历史消息保持可见，摘要消息有特殊样式
-6. 后续对话: 自动使用新的压缩点构建上下文
+1. Get all messages: getAllMessages(session)
+2. Find the most recent compaction point: getLatestCompactionPoint(session)
+3. Truncate historical messages: 
+   - If there is a compaction point, start after boundaryMessageId
+   - Insert the corresponding summary message at the beginning
+4. Clean tool calls:
+   - Compute the boundary of the most recent 2 conversation rounds
+   - Dynamically remove tool-call parts from earlier messages (without modifying storage)
+5. Compute tokens and detect whether compaction is needed
+6. Send to the AI
 ```
 
-### Token 阈值计算示例
+### chatbox-pro compaction execution flow
+
+```
+When compaction is detected as needed:
+
+1. Detect overflow: isOverflow({ tokens, modelId, threshold })
+2. Determine the compaction range: from the last compaction point to the current latest message
+3. Generate the summary: generateSummary(messages, summaryModel)
+4. Append the summary message: 
+   - Append a summary message (isSummary=true) at the end of the message list
+   - Record the new compaction point { summaryMessageId, boundaryMessageId }
+5. User UI: all historical messages remain visible; the summary message has a special style
+6. Subsequent conversation: automatically build context using the new compaction point
+```
+
+### Token threshold calculation example
 
 ```typescript
-// 模型上下文窗口
+// Model context window
 const contextWindow = 200_000  // claude-3-5-sonnet
 
-// 预留输出空间
+// Reserved output space
 const outputReserve = 32_000
 
-// 可用上下文
+// Available context
 const usableContext = contextWindow - outputReserve  // 168,000
 
-// 用户配置的压缩阈值（默认 60%）
+// User-configured compaction threshold (default 60%)
 const compactionThreshold = settings.compactionThreshold ?? 0.6
 
-// 触发阈值
+// Trigger threshold
 const threshold = usableContext * compactionThreshold  // 100,800
 
-// UI 显示的策略提示
+// Strategy hint displayed in the UI
 function getStrategyLabel(threshold: number): string {
-  if (threshold <= 0.6) return '成本优先'
-  if (threshold <= 0.75) return '平衡模式'
-  return '信息保留'
+  if (threshold <= 0.6) return 'Cost-first'
+  if (threshold <= 0.75) return 'Balanced mode'
+  return 'Information preservation'
 }
 ```
 
-### 上下文构建示例
+### Context building example
 
 ```typescript
 /**
- * 构建发送给 AI 的上下文（动态处理，不修改存储）
+ * Build the context sent to the AI (dynamic processing, without modifying storage)
  */
 function buildContextForAI(session: Session, allMessages: Message[]): Message[] {
   const context: Message[] = []
   
-  // 1. 获取最近的压缩点
+  // 1. Get the most recent compaction point
   const latestCompaction = session.compactionPoints?.at(-1)
   
-  // 2. 确定起始位置
+  // 2. Determine the start position
   let startIndex = 0
   if (latestCompaction) {
-    // 找到压缩边界消息的索引
+    // Find the index of the compaction boundary message
     const boundaryIndex = allMessages.findIndex(
       m => m.id === latestCompaction.boundaryMessageId
     )
     if (boundaryIndex >= 0) {
-      startIndex = boundaryIndex + 1  // 从边界之后开始
+      startIndex = boundaryIndex + 1  // Start after the boundary
     }
     
-    // 插入摘要消息
+    // Insert the summary message
     const summaryMessage = allMessages.find(
       m => m.id === latestCompaction.summaryMessageId
     )
@@ -480,10 +480,10 @@ function buildContextForAI(session: Session, allMessages: Message[]): Message[] 
     }
   }
   
-  // 3. 添加压缩点之后的消息
+  // 3. Add messages after the compaction point
   const recentMessages = allMessages.slice(startIndex)
   
-  // 4. 动态清理 tool 调用（保留最近 2 轮对话）
+  // 4. Dynamically clean tool calls (keep the most recent 2 conversation rounds)
   const cleanedMessages = cleanToolCalls(recentMessages, 2)
   
   context.push(...cleanedMessages)
@@ -491,10 +491,10 @@ function buildContextForAI(session: Session, allMessages: Message[]): Message[] 
 }
 
 /**
- * 清理超过 N 轮对话的 tool 调用（动态处理，不修改原消息）
+ * Clean tool calls older than N conversation rounds (dynamic processing, without modifying original messages)
  */
 function cleanToolCalls(messages: Message[], keepRounds: number): Message[] {
-  // 从后往前计算轮次（一轮 = 一对 user + assistant）
+  // Count rounds from back to front (one round = one user + assistant pair)
   let roundCount = 0
   let roundBoundaryIndex = messages.length
   
@@ -508,13 +508,13 @@ function cleanToolCalls(messages: Message[], keepRounds: number): Message[] {
     }
   }
   
-  // 清理边界之前的消息中的 tool-call parts
+  // Clean tool-call parts in messages before the cleanup boundary
   return messages.map((msg, index) => {
     if (index < roundBoundaryIndex && msg.contentParts) {
       const cleanedParts = msg.contentParts.filter(
         part => part.type !== 'tool-call'
       )
-      // 如果有变化，返回新对象（不修改原消息）
+      // If changed, return a new object (without modifying the original message)
       if (cleanedParts.length !== msg.contentParts.length) {
         return { ...msg, contentParts: cleanedParts }
       }
@@ -524,62 +524,62 @@ function cleanToolCalls(messages: Message[], keepRounds: number): Message[] {
 }
 ```
 
-## Appendix B: 配置示例
+## Appendix B: Configuration examples
 
-### 默认配置
+### Default configuration
 
 ```typescript
-// 全局默认配置
+// Global default configuration
 const DEFAULT_CONTEXT_MANAGEMENT = {
-  autoCompaction: true,         // 全局默认开启
-  compactionThreshold: 0.6,     // 60% 阈值
+  autoCompaction: true,         // Global default on
+  compactionThreshold: 0.6,     // 60% threshold
 }
 
-// 会话级配置
+// Session-level configuration
 // session.settings.autoCompaction:
-//   - undefined: 使用全局设置
-//   - true: 强制开启
-//   - false: 强制关闭
+//   - undefined: use the global setting
+//   - true: force on
+//   - false: force off
 ```
 
-### 上下文预估 Modal UI 示意
+### Context estimation modal UI sketch
 
 ```
-// 正常状态
+// Normal state
 ┌─────────────────────────────────────────────────────────┐
-│ 上下文预估                                         [×] │
+│ Context estimation                                 [×] │
 ├─────────────────────────────────────────────────────────┤
 │                                                         │
-│ 当前上下文    45,230 tokens                             │
-│ 模型上限      128,000 tokens                            │
-│ 使用率        ████████░░░░░░░░░░░░░░ 35.3%             │
+│ Current context  45,230 tokens                      │
+│ Model limit     128,000 tokens                      │
+│ Usage          ████████░░░░░░░░░░░░░░ 35.3%         │
 │                                                         │
 │ ─────────────────────────────────────────────────────── │
 │                                                         │
-│ [压缩上下文]              自动压缩 (本会话) [●]        │
+│ [Compact context]        Auto compaction (this session) [●] │
 │                                                         │
 └─────────────────────────────────────────────────────────┘
 
-// 无 contextWindow 时
+// When there is no contextWindow
 ┌─────────────────────────────────────────────────────────┐
-│ 上下文预估                                         [×] │
+│ Context estimation                                 [×] │
 ├─────────────────────────────────────────────────────────┤
 │                                                         │
-│ 当前上下文    45,230 tokens                             │
-│ 模型上限      未知                                      │
+│ Current context  45,230 tokens                      │
+│ Model limit     Unknown                            │
 │                                                         │
 │ ─────────────────────────────────────────────────────── │
 │                                                         │
-│ [压缩上下文]              自动压缩 (本会话) [○]        │
+│ [Compact context]        Auto compaction (this session) [○] │
 │                           ↑                             │
 │              ┌────────────────────────────────┐         │
-│              │ 当前模型未配置上下文窗口        │         │
-│              │ 请在设置中配置后启用自动压缩    │         │
+│              │ The current model has no context window │         │
+│              │ Configure it in settings to enable auto compaction │         │
 │              └────────────────────────────────┘         │
 └─────────────────────────────────────────────────────────┘
 
-// 会话开关状态说明
-- [●] 开启：本会话启用自动压缩（可能跟随全局或独立设置）
-- [○] 关闭：本会话禁用自动压缩
-- 点击开关可在 "跟随全局" / "强制开启" / "强制关闭" 间切换
+// Session switch state notes
+- [●] On: auto compaction enabled for this session (may follow global or a session-specific setting)
+- [○] Off: auto compaction disabled for this session
+- Clicking the switch toggles between "Follow global" / "Force on" / "Force off"
 ```

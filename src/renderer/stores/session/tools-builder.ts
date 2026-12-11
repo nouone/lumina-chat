@@ -23,6 +23,10 @@ import {
   builtInBrowserSkillBody,
 } from '@/packages/model-calls/toolsets/built-in-browser-skill'
 import { buildChatboxCliToolSet } from '@/packages/model-calls/toolsets/chatbox-cli'
+import {
+  buildImageGenerationToolSet,
+  hasConfiguredImageModel,
+} from '@/packages/model-calls/toolsets/image-generation'
 import { buildCodeExecutionTools } from '@/packages/model-calls/toolsets/code-execution'
 import { buildFileTools, fileToolSetDescription } from '@/packages/model-calls/toolsets/file'
 import { buildFilesystemTools } from '@/packages/model-calls/toolsets/filesystem'
@@ -455,6 +459,13 @@ When you create a Git commit that includes code changes, append this exact trail
     }
   }
 
+  // Image generation: any tool-capable model, in or out of agent mode, once an image model is configured.
+  if (model.isSupportToolUse() && hasConfiguredImageModel(settingsStore.getState())) {
+    const imageToolSet = buildImageGenerationToolSet({ sessionId: options.sessionId })
+    instructions += imageToolSet.description
+    tools = { ...tools, ...imageToolSet.tools }
+  }
+
   if (kbToolSet && kbSupported) {
     tools = { ...tools, ...kbToolSet.tools }
   }
@@ -646,7 +657,7 @@ When you create a Git commit that includes code changes, append this exact trail
       codeExecution !== undefined
     )
     tools.load_skill = buildLoadSkillTool(options, toolsetSkills)
-    if (enabledSkills.some((skill) => skill.name === 'chatbox-product-info')) {
+    if (!tools.chatbox_cli && enabledSkills.some((skill) => skill.name === 'chatbox-product-info')) {
       const chatboxCliToolSet = buildChatboxCliToolSet({
         sessionId: options.sessionId,
         onUsed: options.onAgentModeActivated,

@@ -156,8 +156,8 @@ export default class DesktopPlatform implements Platform {
   }
 
   public async setStoreValue(key: string, value: any) {
-    // 为什么序列化成 JSON？
-    // 因为 IndexedDB 作为底层驱动时，可以直接存储对象，但是如果对象中包含函数或引用，将会直接报错
+    // Why serialize to JSON?
+    // Because IndexedDB as the underlying driver can store objects directly, but errors immediately if the object contains functions or references
     let valueJson: string
     try {
       valueJson = JSON.stringify(value)
@@ -259,7 +259,7 @@ export default class DesktopPlatform implements Platform {
     let result: { text: string; isSupported: boolean; errorCode?: string }
     const filePath = this.getLocalFilePath(file)
     if (!filePath) {
-      // 复制长文本粘贴的文件是没有 path 的
+      // Files pasted from long text copies have no path
       result = await parseTextFileLocally(file)
     } else {
       const resultJSON = await this.ipc.invoke('parseFileLocally', JSON.stringify({ filePath }))

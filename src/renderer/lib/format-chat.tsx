@@ -61,7 +61,7 @@ async function renderMessageHtml(message: Message): Promise<string> {
       content += ReactDOMServer.renderToStaticMarkup(
         <MantineProvider>
           <BlockCodeCollapsedStateProvider defaultCollapsed={false}>
-            {/* 导出页面没有 theme，代码块应该总是使用 dark 否则 color scheme 看不清 */}
+            {/* The export page has no theme; code blocks should always use dark, otherwise the color scheme is unreadable */}
             <Markdown hiddenCodeActions forceColorScheme="dark">
               {part.text}
             </Markdown>

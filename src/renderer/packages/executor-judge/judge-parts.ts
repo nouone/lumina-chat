@@ -22,6 +22,7 @@ export function buildExecutorJudgePart(update: JudgePartUpdate): ExecutorJudgePa
     cycle: update.cycle,
     maxCycles: update.maxCycles,
     ...(update.issues ? { issues: update.issues } : {}),
+    ...(update.notes?.length ? { notes: update.notes } : {}),
     ...(update.summary ? { summary: update.summary } : {}),
     ...(update.evidence?.length ? { evidence: update.evidence } : {}),
     ...(update.error ? { error: update.error } : {}),

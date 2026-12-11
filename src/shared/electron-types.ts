@@ -30,7 +30,7 @@ export interface ElectronIPC {
     callback?: (...args: Args) => void
   ) => () => void
   onNavigate: (callback: (path: string) => void) => () => void
-  // 内置 skill 后台同步完成（有更新）时由 main 推送，renderer 据此刷新 skill 列表与工具缓存
+  // Pushed by main when background built-in skill sync completes with updates; the renderer refreshes the skill list and tool cache accordingly
   onSkillsBuiltinUpdated: (callback: () => void) => () => void
   onBuiltInBrowserTabs: (callback: (tabs: BuiltInBrowserTabs) => void) => () => void
   /** Programmatic Tool Calling: main pushes one bridge request per tool call made inside a running program. */

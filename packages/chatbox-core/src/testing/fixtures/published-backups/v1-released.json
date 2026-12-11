@@ -3,14 +3,14 @@
   "chat-sessions-list": [
     {
       "id": "released-v1235-session",
-      "name": "Released fixture 你好",
+      "name": "Released fixture Hello",
       "sortOrder": 3,
       "createdAt": 1
     }
   ],
   "session:released-v1235-session": {
     "id": "released-v1235-session",
-    "name": "Released fixture 你好",
+    "name": "Released fixture Hello",
     "settings": {},
     "messages": [
       {
@@ -19,7 +19,7 @@
         "contentParts": [
           {
             "type": "text",
-            "text": "Released backup 你好 🌍"
+            "text": "Released backup Hello 🌍"
           },
           {
             "type": "image",
@@ -70,7 +70,7 @@
             "contentParts": [
               {
                 "type": "text",
-                "text": "Historical thread 过去"
+                "text": "Historical thread past"
               }
             ]
           }
@@ -80,6 +80,6 @@
   },
   "picture:released-a": "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAusB9YGnHnoAAAAASUVORK5CYII=",
   "picture:released-b": "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAusB9YGnHnoAAAAASUVORK5CYII=",
-  "file:released-text": "Synthetic parsed text 资料\n",
-  "link:released-text": "Synthetic parsed text 资料\n"
+  "file:released-text": "Synthetic parsed text data\n",
+  "link:released-text": "Synthetic parsed text data\n"
 }

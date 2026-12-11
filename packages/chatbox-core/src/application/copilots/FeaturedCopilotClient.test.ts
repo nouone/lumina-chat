@@ -69,7 +69,7 @@ describe('FeaturedCopilotClient', () => {
     async ({ data }) => {
       const { client, request } = setup()
       request.mockResolvedValue(Response.json({ data, has_more: false }))
-      expect(await client.list({ lang: 'zh-Hans', tag: '学习教育' })).toEqual({
+      expect(await client.list({ lang: 'zh-Hans', tag: 'Education' })).toEqual({
         data,
         next_cursor: null,
       })

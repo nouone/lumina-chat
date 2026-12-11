@@ -417,7 +417,8 @@ The program receives async \`read_file\`, \`search_files\` and \`run_command\` f
   return { tool, description }
 }
 
-function toModelFacingResult(outcome: PtcExecOutcome): Record<string, unknown> {
+/** Paused outcomes never reach here: the caller turns them into a pause error first. */
+function toModelFacingResult(outcome: Exclude<PtcExecOutcome, { status: 'paused' }>): Record<string, unknown> {
   switch (outcome.status) {
     case 'completed':
       return {
@@ -436,7 +437,7 @@ function toModelFacingResult(outcome: PtcExecOutcome): Record<string, unknown> {
         usage: outcome.usage,
         ...(outcome.logPath ? { logPath: outcome.logPath } : {}),
       }
-    default:
+    case 'error':
       return {
         error: outcome.error,
         consoleOutput: outcome.consoleOutput,

@@ -8,11 +8,14 @@ import { getImageGenerationQueryBridge, type ImageGenerationQueryBridge } from '
 import { getModel } from '@shared/providers'
 import { validateImageGenerationRequest } from '@shared/providers/definitions/image-models'
 import type { ImageGeneration } from '@shared/types'
+import { ESRGAN_CHANNELS, type EsrganStatus, type EsrganUpscaleResult } from '@shared/esrgan'
 import { createModelDependencies } from '@/adapters'
 import { currentBlobStorage } from '@/adapters/CurrentBlobStorage'
 import { normalizePlausibleModel, normalizePlausibleProvider } from '@/analytics/plausible'
 import { getLogger } from '@/lib/utils'
 import { getImageModelCapabilities } from '@/packages/image-model-catalog'
+import { imageProgressSupport, upscaleProviderImage } from '@/packages/image-progress'
+import { publishImageGenerationProgress } from '@/stores/imageGenerationProgress'
 import { pollImageTask, submitImageGeneration } from '@/packages/remote'
 import platform from '@/platform'
 import { StorageKeyGenerator } from '@/storage/StoreStorage'
@@ -66,6 +69,7 @@ export function getImageGenerationService(): ImageGenerationService {
         })
       },
       createImageKey: (recordId) => StorageKeyGenerator.picture(`image-gen:${recordId}`),
+      imageProgress: imageProgressSupport,
       onGenerate: (params, path) =>
         trackEvent('generate_image', {
           provider: normalizePlausibleProvider(params.model.provider),
@@ -86,6 +90,7 @@ export function getImageGenerationService(): ImageGenerationService {
         }
       }
     })
+    instance.subscribeProgress((event) => publishImageGenerationProgress(event))
     queries = getImageGenerationQueryBridge(instance, queryClient)
     service = instance
   }
@@ -134,6 +139,40 @@ export function clearCurrentRecord(): void {
 
 export function resumeGeneration(recordId: string): Promise<ImageGeneration | null> {
   return getImageGenerationService().resume(recordId)
+}
+
+/**
+ * Upscales one finished image of a record with the provider's ESRGAN model and
+ * attaches the result to the same record, next to the original.
+ */
+export async function upscaleRecordImage(
+  record: ImageGeneration,
+  imageKey: string
+): Promise<{ width?: number; height?: number; scale?: number }> {
+  const source = /^(https?:|data:)/.test(imageKey) ? imageKey : await currentBlobStorage.get(imageKey)
+  if (!source) throw new Error('The image could not be read from storage.')
+  if (/^https?:/.test(source)) throw new Error('Only locally stored images can be upscaled.')
+  // In-app ESRGAN first (pure super-resolution, seconds); the image server only as a fallback.
+  const local = await localEsrganStatus()
+  const result = local?.available
+    ? ((await window.electronAPI.invoke(ESRGAN_CHANNELS.upscale, toDataUrl(source))) as EsrganUpscaleResult)
+    : await upscaleProviderImage(record.model.provider, source)
+  await getImageGenerationService().addImage(record.id, result.image)
+  return { width: result.width, height: result.height, scale: result.scale }
+}
+
+function toDataUrl(image: string): string {
+  return image.startsWith('data:') ? image : `data:image/png;base64,${image}`
+}
+
+/** Status of the in-app ESRGAN upscaler; undefined outside the desktop app. */
+export async function localEsrganStatus(): Promise<EsrganStatus | undefined> {
+  if (typeof window === 'undefined' || !window.electronAPI?.invoke) return undefined
+  try {
+    return (await window.electronAPI.invoke(ESRGAN_CHANNELS.status)) as EsrganStatus
+  } catch {
+    return undefined
+  }
 }
 
 export async function retryGeneration(recordId: string): Promise<void> {

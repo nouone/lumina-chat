@@ -5,7 +5,8 @@ import { safeStorage } from './safeStorage'
 /**
  * Application-level terminal state. Global across conversations: sessions are flat metadata,
  * the processes themselves live in the main process. Persisted state is only metadata plus the
- * last layout; nothing claims a shell survives a restart.
+ * last layout; sessions flagged autoStart are recreated at launch, nothing else claims a shell
+ * survives a restart.
  */
 
 export type TerminalMode = 'normal' | 'collapsed' | 'maximized' | 'hidden'
@@ -14,6 +15,10 @@ export interface TerminalSessionMeta {
   id: string
   name: string
   cwd?: string
+  /** Command line typed into the shell whenever its process starts. */
+  command?: string
+  /** When true, the terminal process is (re)created when the app launches. */
+  autoStart?: boolean
 }
 
 /** Default lower-section height when nothing is persisted yet. */
@@ -33,6 +38,10 @@ interface TerminalStoreState {
   addSession: (session: TerminalSessionMeta) => void
   renameSession: (id: string, name: string) => void
   removeSession: (id: string) => void
+  updateSession: (
+    id: string,
+    patch: Partial<Pick<TerminalSessionMeta, 'command' | 'autoStart' | 'cwd'>>
+  ) => void
 }
 
 export const useTerminalStore = create<TerminalStoreState>()(
@@ -70,6 +79,11 @@ export const useTerminalStore = create<TerminalStoreState>()(
           const activeId = state.activeId === id ? (sessions[0]?.id ?? null) : state.activeId
           return { sessions, activeId }
         }),
+
+      updateSession: (id, patch) =>
+        set((state) => ({
+          sessions: state.sessions.map((s) => (s.id === id ? { ...s, ...patch } : s)),
+        })),
     }),
     {
       name: 'terminal-store',

@@ -6,7 +6,7 @@ export const AGENT_MODE_SUGGESTION_DEFAULT_LANGUAGE = 'English'
 
 /**
  * Classifier system prompt. The user-facing reason must be written in the
- * language the user selected in Settings (native name, e.g. 简体中文), not in
+ * language the user selected in Settings (native name, e.g. Simplified Chinese), not in
  * the language of the message being classified. Falls back to English.
  */
 export function buildAgentModeSuggestionPrompt(languageName?: string): string {

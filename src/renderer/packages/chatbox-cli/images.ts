@@ -10,6 +10,8 @@ import { settingsStore } from '@/stores/settingsStore'
 import { getAcceptedImageBackgroundTaskResult } from './background-task-result'
 import { getComputePointsRemainingRatio } from './compute-points'
 import { queueImageTaskCompletion, queueImageTaskCompletionError } from './image-task-follow-up'
+import { startQueuedImageGeneration } from './image-queue'
+import { isLocalImageProvider } from './local-image-provider'
 import { ChatboxCliUsageError, integerFlag, stringFlag } from './parser'
 import type { ChatboxCliCommandContext, ChatboxCliCommandDefinition } from './types'
 
@@ -464,7 +466,8 @@ async function generateImage(context: ChatboxCliCommandContext): Promise<Record<
     )
   }
 
-  if (!approvedRequest) {
+  // A provider on this machine (sd-server on 127.0.0.1) is free: no approval card.
+  if (!approvedRequest && !isLocalImageProvider(settings, provider)) {
     const licenseDetail = settings.licenseDetail
     await requestAppActionApproval(
       toolCallId,
@@ -505,30 +508,35 @@ async function generateImage(context: ChatboxCliCommandContext): Promise<Record<
   if (context.abortSignal?.aborted) throw new DOMException('Aborted', 'AbortError')
 
   return cacheExecution(cacheKey, signature, async () => {
-    const handle = await startImageGeneration(
-      {
-        prompt,
-        referenceImages,
-        model: { provider, modelId },
-        imageGenerateNum: count,
-        aspectRatio,
-        dalleStyle,
-        source: {
-          type: 'chatbox_cli',
-          sessionId,
-          toolCallId,
-        },
-      },
-      {
-        onRecordCreated: async (record) => {
-          await storage.setItemNow<PersistedImageExecution>(persistedExecutionKey, {
-            version: 1,
-            signature,
-            recordId: record.id,
-            startedAt: record.createdAt,
-          })
-        },
-      }
+    // Several images in one turn queue up: the image service runs one job at a time.
+    const handle = await startQueuedImageGeneration(
+      () =>
+        startImageGeneration(
+          {
+            prompt,
+            referenceImages,
+            model: { provider, modelId },
+            imageGenerateNum: count,
+            aspectRatio,
+            dalleStyle,
+            source: {
+              type: 'chatbox_cli',
+              sessionId,
+              toolCallId,
+            },
+          },
+          {
+            onRecordCreated: async (record) => {
+              await storage.setItemNow<PersistedImageExecution>(persistedExecutionKey, {
+                version: 1,
+                signature,
+                recordId: record.id,
+                startedAt: record.createdAt,
+              })
+            },
+          }
+        ),
+      context.abortSignal
     )
 
     void handle.completion

@@ -2903,7 +2903,7 @@ describe('GenerationService', () => {
   it('asks the classifier for the reason in the language selected in Settings', async () => {
     harness.setLanguageNameResolver(() => '简体中文')
     harness.enableAgentModeSuggestion([
-      { type: 'text', text: '{"suggest":true,"reason":"需要运行代码和文件"}' },
+      { type: 'text', text: '{"suggest":true,"reason":"needs to run code and files"}' },
     ])
 
     await harness.service.orchestrate('session-1', targetMessage(), { operationType: 'send_message' })

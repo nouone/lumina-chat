@@ -15,7 +15,7 @@ import { TavilySearch } from './tavily'
 
 const MAX_CONTEXT_ITEMS = 10
 
-// 根据配置的搜索提供方来选择搜索服务
+// Choose the search service based on the configured search provider
 function getSearchProviders() {
   const settings = getExtensionSettings()
   const licenseKey = getLicenseKey()
@@ -37,7 +37,7 @@ function getSearchProviders() {
     case 'bing':
       selectedProviders.push(new BingSearch())
       if (language !== 'zh-Hans' && platform.type !== 'mobile') {
-        selectedProviders.push(new BingNewsSearch()) // 国内和移动端容易被重定向到 Bing 首页
+        selectedProviders.push(new BingNewsSearch()) // On mainland China and mobile, searches easily get redirected to the Bing homepage
       }
       break
     case 'tavily':

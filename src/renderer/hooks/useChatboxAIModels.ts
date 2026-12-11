@@ -85,13 +85,13 @@ const useChatboxAIModels = () => {
       const modelListModels = modelListToProviderModels(modelList)
       const models = modelListModels.length > 0 ? modelListModels : manifest.models.map(toProviderModelInfo)
 
-      // 只更新 ChatboxAI provider 的 models 配置，不影响其他 provider
+      // Only update the ChatboxAI provider's models config, without affecting other providers
       if (models.length > 0) {
-        // 使用函数式更新，确保只修改 models 字段，保留其他配置
+        // Use functional updates to ensure only the models field is modified, preserving other config
         setProviderSettings((prevChatboxAISettings) => ({
-          // 保留现有的 ChatboxAI 配置（如 excludedModels 等）
+          // Preserve existing ChatboxAI config (e.g. excludedModels)
           ...prevChatboxAISettings,
-          // 只更新 models 字段
+          // Only update the models field
           models,
         }))
       }

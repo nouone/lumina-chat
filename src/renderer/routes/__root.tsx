@@ -46,6 +46,7 @@ import { ErrorBoundary } from '@/components/common/ErrorBoundary'
 import Toasts from '@/components/common/Toasts'
 import { AppTitleBar, useAppTitleBarHeight } from '@/components/layout/AppTitleBar'
 import ExitFullscreenButton from '@/components/layout/ExitFullscreenButton'
+import { useTerminalAutoStart } from '@/components/terminal/useTerminalAutoStart'
 import useAppTheme from '@/hooks/useAppTheme'
 import { useSystemLanguageWhenInit } from '@/hooks/useDefaultSystemLanguage'
 import { useI18nEffect } from '@/hooks/useI18nEffect'
@@ -276,8 +277,8 @@ function Root() {
         return
       }
 
-      // 是否需要弹出关于窗口（更新后首次启动）
-      // 目前仅在桌面版本更新后首次启动、且网络环境为"外网"的情况下才自动弹窗
+      // Whether to show the About window (first launch after update)
+      // Currently only auto-shown on desktop's first launch after update, and only when the network is 'external'
       const shouldShowAboutDialogWhenStartUp = await platform.shouldShowAboutDialogWhenStartUp()
       if (shouldShowAboutDialogWhenStartUp && remoteConfig.setting_chatboxai_first) {
         setOpenAboutDialog(true)
@@ -329,12 +330,12 @@ function Root() {
 
   useEffect(() => {
     if (platform.onNavigate) {
-      // 移动端和其他平台的导航监听器
+      // Navigation listener for mobile and other platforms
       return platform.onNavigate((path) => {
-        // 如果是 settings 路径，使用 navigateToSettings 以保持与主页面设置按钮一致的行为
-        // 在桌面端会打开 Modal，在移动端会正常导航
+        // For the settings path, use navigateToSettings to stay consistent with the main page's settings button behavior
+        // On desktop it opens a modal; on mobile it navigates normally
         if (path.startsWith('/settings')) {
-          // 提取 settings 之后的路径部分（包含查询参数）
+          // Extract the path part after settings (including query params)
           const settingsPath = path.substring('/settings'.length)
           navigateToSettings(settingsPath || '/')
         } else {
@@ -351,7 +352,7 @@ function Root() {
     const shouldTrackPageView = pageViewVisitGate.current.shouldTrack(pathname, settingsSearch)
     let pageName: string | undefined
 
-    // 桌面端 settings 以 modal 方式打开，pathname 不变，通过 search.settings 控制
+    // Desktop settings open as a modal; pathname doesn't change, controlled via search.settings
     if (settingsSearch) {
       pageName = JK_PAGE_NAMES.SETTING_PAGE
     } else if (pathname === '/' || pathname.startsWith('/session/')) {
@@ -439,36 +440,34 @@ function Root() {
           </Box>
         </Box>
       </Grid>
-      {/* 对话设置 */}
+      {/* Conversation settings */}
       {/* <AppStoreRatingDialog /> */}
-      {/* 代码预览 */}
+      {/* Code preview */}
       {/* <ArtifactDialog /> */}
-      {/* 对话列表清理 */}
+      {/* Conversation list cleanup */}
       {/* <ChatConfigWindow /> */}
-      {/* 似乎未使用 */}
+      {/* Appears unused */}
       {/* <CleanWidnow /> */}
-      {/* 对话列表清理 */}
+      {/* Conversation list cleanup */}
       {/* <ClearConversationListWindow /> */}
-      {/* 导出聊天记录 */}
+      {/* Export chat history */}
       {/* <ExportChatDialog /> */}
-      {/* 编辑消息 */}
+      {/* Edit message */}
       {/* <MessageEditDialog /> */}
-      {/* 添加链接 */}
+      {/* Add link */}
       {/* <OpenAttachLinkDialog /> */}
-      {/* 图片预览 */}
+      {/* Image preview */}
       <PictureDialog />
-      {/* 似乎是从后端拉一个弹窗的配置 */}
+      {/* Seems to pull a popup config from the backend */}
       {/* Lite does not load remote promotional dialogs. */}
-      {/* 一次性客户端通知，与现有远程弹窗和更新提示保持独立 */}
+      {/* One-time client notification, kept independent of existing remote popups and update prompts */}
       {/* Lite does not load vendor notifications. */}
-      {/* IndexedDB schema 与当前版本不匹配时的升级/刷新引导 */}
+      {/* Upgrade/refresh guidance when the IndexedDB schema doesn't match the current version */}
       <DbSchemaGuardDialog />
       <BackupTaskOverlay />
-      {/* 手机端举报内容 */}
-      {/* <ReportContentDialog /> */}
-      {/* 搜索 */}
+      {/* Search */}
       <SearchDialog />
-      {/* 没有配置模型时的欢迎弹窗 */}
+      {/* Welcome popup when no model is configured */}
       {/* <WelcomeDialog /> */}
       <Toasts /> {/* mui */}
       <ErrorBoundary name="settings-modal" fallback={SettingsModalErrorFallback}>
@@ -758,9 +757,10 @@ const creteMantineTheme = (scale = 1) =>
 export const Route = createRootRoute({
   component: () => {
     useI18nEffect()
-    premiumActions.useAutoValidate() // 每次启动都执行 license 检查，防止用户在lemonsqueezy管理页面中取消了当前设备的激活
+    premiumActions.useAutoValidate() // Run the license check on every launch, in case the user deactivated this device on the Lemon Squeezy management page
     useSystemLanguageWhenInit()
     useShortcut()
+    useTerminalAutoStart() // Recreate launch-on-startup terminal tabs; processes live in main.
     const theme = useAppTheme()
     const _theme = useTheme()
     const fontSize = useSettingsStore((state) => state.fontSize)

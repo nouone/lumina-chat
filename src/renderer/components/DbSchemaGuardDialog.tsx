@@ -7,7 +7,7 @@ import { installUpdate, useUpdateStore } from '@/stores/updateStore'
 
 /**
  * Blocking guidance for the two IndexedDB schema-mismatch situations
- * (see docs/technical/storage.md, "IndexedDB 版本策略"):
+ * (see docs/technical/storage.md, "IndexedDB versioning policy"):
  * - schema-too-new: the user downgraded across a schema bump; data cannot be
  *   read by this build but is intact — guide them through an in-app update
  *   (the updater runs in the main process and is unaffected).

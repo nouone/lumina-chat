@@ -18,11 +18,11 @@ export function isChatboxAPI(input: RequestInfo | URL) {
 }
 
 /**
- * 按顺序测试 API 的可用性，只要有一个 API 域名可用，就终止测试并切换所有流量到该域名。
- * 在测试过程中，会根据服务器返回添加新的 API 域名，并缓存到本地
+ * Test API availability in order; as soon as one API domain is available, stop testing and switch all traffic to it.
+ * During testing, new API domains returned by the server are added and cached locally
  */
 export async function testApiOrigins() {
-  // 按顺序测试 API 的可用性
+  // Test API availability in order
   const result = await cache(
     'api_origins',
     async () => {
@@ -32,19 +32,19 @@ export async function testApiOrigins() {
         try {
           const origin: string = pool[i]
           const controller = new AbortController()
-          setTimeout(() => controller.abort(), 2000) // 2秒超时
+          setTimeout(() => controller.abort(), 2000) // 2-second timeout
           const res = await ofetch<{ data: { api_origins: string[] } }>(`${origin}/api/api_origins`, {
             // ofetch and React Native expose compatible signals through different declarations.
             signal: controller.signal as unknown as NonNullable<Parameters<typeof ofetch>[1]>['signal'],
             retry: 1,
           })
-          // 如果服务器返回了新的 API 域名，则更新缓存
+          // If the server returned a new API domain, update the cache
           if (res.data.api_origins.length > 0) {
             pool = uniq([...pool, ...res.data.api_origins])
           }
-          // 如果当前 API 可用，则切换所有流量到该域名
+          // If the current API is available, switch all traffic to it
           setDynamicChatboxAPIOrigin(origin)
-          pool = uniq([origin, ...pool]) // 将当前 API 域名添加到列表顶部
+          pool = uniq([origin, ...pool]) // Add the current API domain to the top of the list
           POOL = pool
           return pool
         } catch {
@@ -53,7 +53,7 @@ export async function testApiOrigins() {
       }
       return POOL
     },
-    { ttl: 1000 * 60 * 60, refreshFallbackToCache: true } // 1小时缓存，失败时使用旧缓存
+    { ttl: 1000 * 60 * 60, refreshFallbackToCache: true } // 1-hour cache; use the stale cache on failure
   )
 
   return result

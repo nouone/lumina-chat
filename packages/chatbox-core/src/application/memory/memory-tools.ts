@@ -83,7 +83,7 @@ function buildDeleteMemoryTool(memory: MemoryToolsPort, scope: MemoryScope): Too
 export type MemoryToolsPort = Pick<MemoryService, 'addMemoryForScope' | 'deleteMemoryForScope'>
 export interface MemoryToolsOptions {
   memory: MemoryToolsPort
-  /** Native name of the user's UI language (for example 简体中文); memories are written in it. */
+  /** Native name of the user's UI language (for example, Simplified Chinese); memories are written in it. */
   languageName?: string
   /** Memory store the tools read and write; defaults to the global one. */
   scope?: MemoryScope

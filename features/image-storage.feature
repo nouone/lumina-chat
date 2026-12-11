@@ -1,89 +1,89 @@
 @P1 @storage
-Feature: 图片与 Blob 存储
+Feature: Image and Blob storage
 
-  作为用户，应用中所有图片 (生成的、上传的头像、聊天中收到的)
-  都应该正确存储在本地 IndexedDB 中，
-  切换会话或重启应用后仍然能加载显示。
+  As a user, all images in the app (generated, uploaded avatars, received in chat)
+  should be stored correctly in local IndexedDB,
+  and still load and display after switching sessions or restarting the app.
 
   Background:
-    Given 用户已打开应用 (http://localhost:1212)
+    Given the user has opened the app (http://localhost:1212)
 
   # ============================================
-  #  聊天中的图片存储与加载
+  #  Image storage and loading in chat
   # ============================================
 
   @BLOB-001
-  Scenario: 聊天中生成的图片在切换会话后仍可加载
-    Given 用户在绘图会话中已成功生成过图片
-    When 用户切换到另一个会话
-    And 再切换回包含图片的绘图会话
-    Then 之前生成的图片应该正确加载显示
-    And 不应该出现 broken image 图标 (BrokenImageOutlinedIcon)
-    And 不应该出现持续的加载转圈 (CircularProgress)
+  Scenario: A generated chat image still loads after switching sessions
+    Given the user has successfully generated an image in a picture session
+    When the user switches to another session
+    And switches back to the picture session containing the image
+    Then the previously generated images should load and display correctly
+    And no broken image icon should appear (BrokenImageOutlinedIcon)
+    And no persistent loading spinner should appear (CircularProgress)
 
   @BLOB-002
-  Scenario: 图片加载中显示 loading 状态
-    Given 用户打开一个包含图片消息的会话
-    When 图片数据正在从 IndexedDB 加载
-    Then 应该显示加载指示器 (CircularProgress 转圈)
-    And 加载完成后自动替换为实际图片
+  Scenario: Show a loading state while an image loads
+    Given the user opens a session containing image messages
+    When the image data is loading from IndexedDB
+    Then a loading indicator should be displayed (CircularProgress spinner)
+    And it should be replaced by the actual image automatically after loading completes
 
   @BLOB-003
-  Scenario: 图片数据丢失时显示 broken image
-    Given 会话中引用了一张已不存在于存储中的图片
-    When 用户查看该消息
-    Then 应该显示 broken image 图标 (BrokenImageOutlinedIcon)
-    And 不应该出现空白区域或报错
+  Scenario: Show a broken image when image data is lost
+    Given a session references an image that no longer exists in storage
+    When the user views that message
+    Then a broken image icon should be displayed (BrokenImageOutlinedIcon)
+    And no blank area or error should appear
 
   # ============================================
-  #  头像上传与存储
+  #  Avatar upload and storage
   # ============================================
 
   @BLOB-004
-  Scenario: 上传用户头像
-    Given 用户打开设置页面 (/settings) 的聊天设置 (Chat 标签)
-    When 用户点击用户头像区域上传一张图片
-    Then 头像图片应该立即显示在设置页面
-    And 返回聊天界面后，用户消息旁的头像应该更新为新上传的图片
+  Scenario: Upload a user avatar
+    Given the user opens the chat settings (Chat tab) of the settings page (/settings)
+    When the user clicks the user avatar area to upload an image
+    Then the avatar image should appear immediately on the settings page
+    And after returning to the chat interface, the avatar next to the user's messages should update to the newly uploaded image
 
   @BLOB-005
-  Scenario: 上传会话助手头像
-    Given 用户打开某个会话的设置 (Session Settings)
-    When 用户点击助手头像区域上传一张图片
-    Then 助手头像应该立即更新显示
-    And 该会话中所有助手消息旁的头像应该变为新头像
-    And 其他会话的助手头像不应该受影响
+  Scenario: Upload a session assistant avatar
+    Given the user opens the settings of a session (Session Settings)
+    When the user clicks the assistant avatar area to upload an image
+    Then the assistant avatar should update immediately
+    And the avatar next to all assistant messages in that session should become the new avatar
+    And assistant avatars in other sessions should not be affected
 
   @BLOB-006
-  Scenario: 头像在重启应用后保持
-    Given 用户已上传过自定义用户头像
-    When 用户关闭并重新打开应用 (刷新页面 http://localhost:1212)
-    Then 用户头像应该仍然显示为自定义图片
-    And 不应该回退到默认头像
+  Scenario: Avatars persist after restarting the app
+    Given the user has uploaded a custom user avatar
+    When the user closes and reopens the app (refreshes the page http://localhost:1212)
+    Then the user avatar should still display as the custom image
+    And it should not fall back to the default avatar
 
   # ============================================
-  #  InputBox 图片附件
+  #  InputBox image attachments
   # ============================================
 
   @BLOB-007
-  Scenario: 通过粘贴添加图片附件
-    Given 用户焦点在输入框中
-    When 用户从剪贴板粘贴一张图片
-    Then 输入框下方应该显示图片附件预览 (Attachments 组件)
-    And 图片数据应该被正确存储
+  Scenario: Add an image attachment by pasting
+    Given the user's focus is in the input box
+    When the user pastes an image from the clipboard
+    Then an image attachment preview should appear below the input box (Attachments component)
+    And the image data should be stored correctly
 
   @BLOB-008
-  Scenario: 通过拖拽添加图片附件
-    Given 用户在聊天界面
-    When 用户将一张图片文件拖拽到输入框区域
-    Then 应该显示拖拽放置提示
-    And 放置后输入框下方应该显示图片附件预览
-    And 图片数据应该被正确存储
+  Scenario: Add an image attachment by dragging
+    Given the user is on the chat interface
+    When the user drags an image file onto the input box area
+    Then a drop hint should be displayed
+    And after dropping, an image attachment preview should appear below the input box
+    And the image data should be stored correctly
 
   @BLOB-009
-  Scenario: 发送带图片附件的消息
-    Given 用户已在输入框添加了图片附件
-    And 用户在输入框中输入了文本 "描述一下这张图片"
-    When 用户点击发送
-    Then 用户消息气泡中应该同时显示文本和图片附件
-    And 助手应该能够识别图片内容并给出相关回复
+  Scenario: Send a message with an image attachment
+    Given the user has added an image attachment in the input box
+    And the user has typed the text "Describe this image" in the input box
+    When the user clicks send
+    Then the user message bubble should display both the text and the image attachment
+    And the assistant should be able to recognize the image content and give a relevant reply

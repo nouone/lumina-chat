@@ -11,7 +11,7 @@ const app = vi.hoisted(() => ({
 }))
 vi.mock('electron', () => ({ app }))
 
-describe('Wao profile bootstrap', () => {
+describe('Lumina Chat profile bootstrap', () => {
   let appData: string
 
   beforeEach(() => {
@@ -27,11 +27,12 @@ describe('Wao profile bootstrap', () => {
   })
 
   it.each([
-    { label: 'fresh install', folders: [], expected: 'Wao' },
-    { label: 'legacy profile only', folders: ['xyz.chatboxapp.ce'], expected: 'xyz.chatboxapp.ce' },
-    { label: 'renamed profile only', folders: ['Wao'], expected: 'Wao' },
-    { label: 'renamed and recreated profiles', folders: ['Wao', 'xyz.chatboxapp.ce'], expected: 'Wao' },
-    { label: 'explicit override', folders: ['Wao', 'xyz.chatboxapp.ce'], override: 'isolated', expected: 'isolated' },
+    { label: 'fresh install', folders: [], expected: 'Lumina Chat' },
+    { label: 'legacy chatbox profile only', folders: ['xyz.chatboxapp.ce'], expected: 'xyz.chatboxapp.ce' },
+    { label: 'legacy Wao profile only', folders: ['Wao'], expected: 'Wao' },
+    { label: 'both legacy profiles', folders: ['Wao', 'xyz.chatboxapp.ce'], expected: 'Wao' },
+    { label: 'current and legacy profiles', folders: ['Lumina Chat', 'Wao'], expected: 'Lumina Chat' },
+    { label: 'explicit override', folders: ['Lumina Chat', 'Wao'], override: 'isolated', expected: 'isolated' },
   ])('selects the same settings and browser profile for $label', async ({ folders, override, expected }) => {
     for (const folder of folders) {
       mkdirSync(path.join(appData, folder))
@@ -44,7 +45,7 @@ describe('Wao profile bootstrap', () => {
     await import('./profile')
 
     const profile = path.join(appData, expected)
-    expect(app.setName).toHaveBeenCalledWith('Wao')
+    expect(app.setName).toHaveBeenCalledWith('Lumina Chat')
     expect(app.setPath.mock.calls).toEqual([
       ['userData', profile],
       ['sessionData', profile],

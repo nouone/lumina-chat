@@ -78,7 +78,7 @@ export const LoggedInView = forwardRef<HTMLDivElement, LoggedInViewProps>(
     const licenseInstances = useSettingsStore((state) => state.licenseInstances)
     const lastSelectedLicenseByUser = useSettingsStore((state) => state.lastSelectedLicenseByUser)
     const [selectedLicenseKey, setSelectedLicenseKey] = useState<string | null>(null)
-    const [displayLicenseKey, setDisplayLicenseKey] = useState<string | null>(null) // 用于显示在Select中的key，即使激活失败也保留
+    const [displayLicenseKey, setDisplayLicenseKey] = useState<string | null>(null) // Key used for display in Select, kept even if activation fails
     const [activationError, setActivationError] = useState<string | null>(null)
     const [switchingLicense, setSwitchingLicense] = useState(false)
     const [pendingExternalAction, setPendingExternalAction] = useState<
@@ -86,14 +86,14 @@ export const LoggedInView = forwardRef<HTMLDivElement, LoggedInViewProps>(
     >(null)
     const pendingExternalActionRef = useRef(false)
 
-    // 使用TanStack Query获取数据，不持久化
+    // Fetch data with TanStack Query, don't persist
     const { data: userProfile, error: profileError } = useQuery({
       queryKey: ['userProfile'],
       queryFn: initialAccountData ? () => Promise.resolve(initialAccountData.userProfile) : getUserProfile,
-      staleTime: 0, // 数据立即过期，总是刷新
-      gcTime: 24 * 60 * 60 * 1000, // 缓存保留24小时
+      staleTime: 0, // Data expires immediately, always refresh
+      gcTime: 24 * 60 * 60 * 1000, // Cache kept for 24 hours
       refetchOnWindowFocus: true,
-      placeholderData: (previousData) => previousData, // 使用之前的数据作为占位符
+      placeholderData: (previousData) => previousData, // Use previous data as a placeholder
       enabled: !initialAccountData,
       initialData: initialAccountData?.userProfile,
     })
@@ -101,10 +101,10 @@ export const LoggedInView = forwardRef<HTMLDivElement, LoggedInViewProps>(
     const { data: licenses = [], error: licensesError } = useQuery({
       queryKey: ['userLicenses'],
       queryFn: initialAccountData ? () => Promise.resolve(initialAccountData.licenses) : listLicensesByUser,
-      staleTime: 0, // 数据立即过期，总是刷新
-      gcTime: 24 * 60 * 60 * 1000, // 缓存保留24小时
+      staleTime: 0, // Data expires immediately, always refresh
+      gcTime: 24 * 60 * 60 * 1000, // Cache kept for 24 hours
       refetchOnWindowFocus: true,
-      placeholderData: (previousData) => previousData, // 使用之前的数据作为占位符
+      placeholderData: (previousData) => previousData, // Use previous data as a placeholder
       enabled: !initialAccountData,
       initialData: initialAccountData?.licenses,
     })
@@ -125,8 +125,8 @@ export const LoggedInView = forwardRef<HTMLDivElement, LoggedInViewProps>(
         return getLicenseDetailForInspection({ licenseKey: selectedLicenseKey })
       },
       enabled: !!selectedLicenseKey && !activationError && !initialAccountData,
-      staleTime: 0, // 数据立即过期，总是刷新
-      gcTime: 24 * 60 * 60 * 1000, // 缓存保留24小时
+      staleTime: 0, // Data expires immediately, always refresh
+      gcTime: 24 * 60 * 60 * 1000, // Cache kept for 24 hours
       refetchOnWindowFocus: true,
       initialData: initialAccountData?.licenseDetailResponse,
     })
@@ -142,7 +142,7 @@ export const LoggedInView = forwardRef<HTMLDivElement, LoggedInViewProps>(
         !licenseInstances?.[selectedLicenseKey!] ||
         !getSharedLicenseStatus(accountLicenseFromApi(viewedLicense)).usable)
     const lastSelectedLicenseKey = userProfile ? lastSelectedLicenseByUser?.[userProfile.email] : undefined
-    // 合并两种错误来源：1) API 返回 200 但带有 error 字段  2) API 返回 4xx/5xx 被 ofetch 抛出
+    // Merge two error sources: 1) API returns 200 but with an error field  2) API returns 4xx/5xx thrown by ofetch
     const licenseDetailError =
       licenseDetailResponse?.error || normalizedQueryError?.data?.error || normalizedQueryError?.error
 
@@ -273,7 +273,7 @@ export const LoggedInView = forwardRef<HTMLDivElement, LoggedInViewProps>(
         activatingLicenseRef.current = true
         setSwitchingLicense(true)
         setActivationError(null)
-        setDisplayLicenseKey(newKey) // 先设置显示的key
+        setDisplayLicenseKey(newKey) // Set the display key first
 
         try {
           const result = await premiumActions.activate(newKey, 'login', { accountEmail: userProfile.email })

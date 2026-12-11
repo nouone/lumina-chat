@@ -1,5 +1,5 @@
 /**
- * 可以判断当前文件是否为常见的文本文件
+ * Can determine whether the current file is a common text file
  */
 export function isTextFile(file: File) {
   return (

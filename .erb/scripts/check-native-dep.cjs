@@ -79,7 +79,11 @@ if (dependencies) {
     // - @libsql/client, @mastra/libsql: Native bindings for SQLite, externalized by electron-vite
     // - @mastra/core, @mastra/rag: Type imports in shared + runtime in main, externalized
     // - officeparser: Uses pdfjs-dist with native canvas, externalized by electron-vite
+    // - node-pty, onnxruntime-node: main-process native modules, externalized by
+    //   electron-vite and also listed in release/app/package.json for packaging
     const excludePackages = [
+        'node-pty',
+        'onnxruntime-node',
         'capacitor-stream-http',
         'epub',
         '@libsql/client',

@@ -886,11 +886,39 @@ describe('Judge search boundary (workspace confinement)', () => {
     const rootScan = await execute(tools.search_files, { path: 'C:\\', query: 'x' })
     expect(rootScan).toMatchObject({ error: expect.stringContaining('filesystem root') })
 
-    const relative = await execute(tools.search_files, { path: '.', query: 'x' })
-    expect(relative).toMatchObject({ error: expect.stringContaining('Relative paths') })
-
     expect(fsSearch).not.toHaveBeenCalled()
     expect(search).not.toHaveBeenCalled()
+  })
+
+  test('relative paths resolve against the first authorized root (Judge has no session sandbox)', async () => {
+    stubWindows()
+    // Regression: the Judge toolset carries no sandbox provider, so a relative
+    // path failed with "Relative paths require an active session sandbox".
+    // Relative paths must instead anchor to the inherited workspace root.
+    const tools = buildFilesystemTools({ boundary: { roots: [String.raw`H:\strata\lamina`] } }).tools
+    const result = await execute(tools.search_files, { path: '.', query: 'x' })
+    expect(result).toEqual({ content: 'match' })
+    expect(fsSearch).toHaveBeenCalledWith({
+      dirPath: String.raw`H:\strata\lamina`,
+      pattern: 'x',
+      regex: undefined,
+      include: undefined,
+      boundaryRoots: [String.raw`H:\strata\lamina`],
+    })
+
+    const sub = await execute(tools.search_files, { path: 'src/main', query: 'y' })
+    expect(sub).toEqual({ content: 'match' })
+    expect(fsSearch).toHaveBeenLastCalledWith(
+      expect.objectContaining({ dirPath: String.raw`H:\strata\lamina\src\main` })
+    )
+  })
+
+  test('relative paths stay denied when no root is authorized (fail-closed)', async () => {
+    stubWindows()
+    const tools = buildFilesystemTools({ boundary: { roots: [] } }).tools
+    const result = await execute(tools.search_files, { path: '.', query: 'x' })
+    expect(result).toMatchObject({ error: expect.stringContaining('No workspace is authorized') })
+    expect(fsSearch).not.toHaveBeenCalled()
   })
 
   test('denies every search when no workspace is authorized (fail-closed)', async () => {
@@ -947,11 +975,23 @@ describe('Judge search boundary (workspace confinement)', () => {
     expect(traversal).toMatchObject({ error: expect.stringContaining('outside the authorized workspace') })
     expect(fsRead).toHaveBeenCalledTimes(1)
 
+    // Regression: a relative path must resolve against the inherited workspace
+    // root, not fail (no sandbox) and not resolve against the app directory.
+    fsRead.mockClear()
+    const relative = await execute(boundaryTools.read_file, { file_path: String.raw`src\a.ts` })
+    expect(relative).toMatchObject({ content: 'line1\nline2' })
+    expect(fsRead).toHaveBeenCalledWith({ filePath: String.raw`C:\Users\Me\Project\src\a.ts` })
+
     // No authorized workspace: every read is denied fail-closed.
     const noWorkspace = buildFilesystemTools({ boundary: { roots: [] } })
     const denied = await execute(noWorkspace.judgeReadFile, { file_path: String.raw`C:\Users\Me\Project\a.ts` })
     expect(denied).toMatchObject({ error: expect.stringContaining('No workspace is authorized') })
     expect(fsRead).toHaveBeenCalledTimes(1)
+
+    fsRead.mockClear()
+    const deniedRelative = await execute(noWorkspace.judgeReadFile, { file_path: String.raw`src\a.ts` })
+    expect(deniedRelative).toMatchObject({ error: expect.stringContaining('No workspace is authorized') })
+    expect(fsRead).not.toHaveBeenCalled()
   })
 
   test('the Judge read is never exposed as read_file in the shared toolset', () => {

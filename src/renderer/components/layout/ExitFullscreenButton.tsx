@@ -3,7 +3,7 @@ import { useEffect, useState } from 'react'
 import platform from '@/platform'
 
 /**
- * 为 Windows 桌面用户准备的全屏退出按钮。一些用户会按 F11 强制进入全屏，但是却不知道怎么退出去。
+ * Fullscreen exit button prepared for Windows desktop users. Some users press F11 to force fullscreen but don't know how to exit.
  * @returns
  */
 export default function ExitFullscreenButton() {
@@ -13,9 +13,9 @@ export default function ExitFullscreenButton() {
       const isFullscreen = await platform.isFullscreen()
       setIsFullscreen(isFullscreen)
     }
-    // 初始检查
+    // Initial check
     checkFullscreen()
-    // 监听窗口变化事件
+    // Listen for window change events
     const handleResize = debounce(() => {
       checkFullscreen()
     }, 1 * 1000)

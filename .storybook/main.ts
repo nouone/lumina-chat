@@ -12,10 +12,10 @@ const config: StorybookConfig = {
   viteFinal: async (config, { configType }) => {
     const nodeEnv = configType === 'PRODUCTION' ? 'production' : 'development'
     config.envDir = __dirname
-    // 给 Storybook 独立的 Vite 依赖缓存目录。否则它与 electron-vite 渲染进程 dev server
-    // 共用默认的 node_modules/.vite，两个 server 会互相打断依赖预优化：打开 UI inventory
-    // 预览触发 Storybook 重优化依赖、改写该目录，渲染 server 检测到缓存失效后整页重载，
-    // 表现为 dev app 在访问预览时“自动重启”。
+    // Give Storybook its own Vite dependency cache directory. Otherwise it shares
+    // the default node_modules/.vite with the electron-vite renderer dev server, and the two servers interrupt
+    // each other's dependency pre-bundling: opening the UI inventory preview triggers Storybook to
+    // re-optimize and rewrite the directory, so the renderer server reloads the page, making the dev app look like it 'restarted on its own'.
     config.cacheDir = resolve(__dirname, '../node_modules/.cache/storybook-vite')
     config.resolve = config.resolve || {}
     config.resolve.alias = {
@@ -23,8 +23,8 @@ const config: StorybookConfig = {
       '@': resolve(__dirname, '../src/renderer'),
       '@shared': resolve(__dirname, '../src/shared'),
     }
-    // 强制 React 与 TanStack Router 单实例，避免依赖被优化成多份导致
-    // RouterProvider 的 context 与 <Link>/useLinkProps 读取的不是同一个（context 为 null）。
+    // Force React and TanStack Router to a single instance, avoiding dependencies being bundled into multiple copies so that
+    // RouterProvider's context and the one read by <Link>/useLinkProps are not the same (context is null).
     config.resolve.dedupe = [
       ...(config.resolve.dedupe ?? []),
       'react',
@@ -44,9 +44,9 @@ const config: StorybookConfig = {
       ...config.css,
       postcss: resolve(__dirname, '../postcss.config.js'),
     }
-    // 预先 include 重型公共依赖，让 Storybook 启动时一次性优化它们，避免打开某个 story
-    // 时才首次优化 @tanstack/react-router 触发整页 reload 的竞态（过渡瞬间 router context
-    // 为 null，渲染 <Link> 抛 "Cannot read properties of null (reading 'isServer')"）。
+    // Pre-include heavy shared dependencies so Storybook optimizes them once at startup, avoiding the race where opening a story
+    // triggers first-time optimization of @tanstack/react-router and a full page reload (router context is
+    // null for a moment, so rendering <Link> throws "Cannot read properties of null (reading 'isServer')").
     config.optimizeDeps = {
       ...config.optimizeDeps,
       include: [

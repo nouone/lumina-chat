@@ -1,11 +1,11 @@
 import React, { useState } from 'react'
 
-// 组件内部的错误测试工具
+// In-component error testing tool
 export function ErrorTestPanel() {
   const [shouldError, setShouldError] = useState(false)
 
   if (shouldError) {
-    // 模拟常见的 "cannot read properties of undefined" 错误
+    // Simulate the common "cannot read properties of undefined" error
     const obj: any = null
     return <div>{obj.nonExistentProperty.anotherProperty}</div>
   }

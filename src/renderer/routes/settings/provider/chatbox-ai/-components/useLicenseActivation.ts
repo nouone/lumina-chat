@@ -33,9 +33,9 @@ export function useLicenseActivation({ settings, onActivationSuccess }: UseLicen
   const [activating, setActivating] = useState(false)
   const [activateError, setActivateError] = useState<string | undefined>()
 
-  // 只有当是 manual 方式激活时才认为"已激活"，避免登录&手动使用同一个 license 时 UI 显示错误
+  // Only count as 'activated' when activated manually, avoiding UI errors when the same license is used via both login and manual
   const autoValidated = premiumActions.useAutoValidate()
-  // 兼容旧版本：如果没有 licenseActivationMethod 但有 licenseKey，也认为是 manual 模式
+  // Backward compatible: if there's no licenseActivationMethod but there is a licenseKey, also treat it as manual mode
   const activated =
     autoValidated &&
     ((settings as any).licenseActivationMethod === 'manual' ||
@@ -51,7 +51,7 @@ export function useLicenseActivation({ settings, onActivationSuccess }: UseLicen
   })
 
   const licenseDetail = licenseDetailResponse?.data
-  // 合并两种错误来源：1) API 返回 200 但带有 error 字段  2) API 返回 4xx/5xx 被 ofetch 抛出
+  // Merge two error sources: 1) API returns 200 but with an error field  2) API returns 4xx/5xx thrown by ofetch
   const licenseDetailError: LicenseDetailError | undefined =
     licenseDetailResponse?.error || (queryError as any)?.data?.error || (queryError as any)?.error
 
@@ -68,7 +68,7 @@ export function useLicenseActivation({ settings, onActivationSuccess }: UseLicen
         onActivationSuccess?.()
       }
     } catch (e: unknown) {
-      // 提取具体的错误信息：API 返回的 error 对象或通用错误消息
+      // Extract the specific error info: the API's error object or a generic error message
       const err = e as { data?: { error?: { detail?: string } }; message?: string }
       const errorDetail = err?.data?.error?.detail || err?.message || 'Unknown error'
       setActivateError(errorDetail)

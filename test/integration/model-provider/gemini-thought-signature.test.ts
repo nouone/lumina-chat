@@ -33,7 +33,7 @@ const TEST_MODEL = 'gemini-3.1-pro'
 const DEBUG_LOG = '/tmp/gemini-sig-test-debug.log'
 
 const USER_PROMPT =
-  '我要测试工具调用次数，不要向我提问，直接开始。请严格按下面要求做，不要合并步骤：对 1 到 5 这 5 个数字，每个数字单独调用一次 run_code 工具执行 print(数字)，每次只输出这一个数字。必须分成 5 次独立的工具调用，绝对不要用循环，也不要一次输出多个数字。现在立刻调用 run_code 执行 print(1) 开始。'
+  'I want to test the number of tool calls. Do not ask me questions; just start. Follow these requirements strictly and do not merge steps: for the numbers 1 through 5, call the run_code tool once for each number to execute print(number), outputting only that one number each time. There must be 5 separate tool calls; never use a loop and never output multiple numbers at once. Call run_code with print(1) now to start.'
 
 function debugLog(label: string, value: unknown) {
   appendFileSync(
@@ -157,7 +157,7 @@ describe.runIf(CHATBOX_LICENSE_KEY)('Gemini 3 thought_signature live round trip'
     const executed: string[] = []
     const tools = buildTools(executed)
     const parallelPrompt =
-      '请在你的下一个回复里【同时并行】调用 run_code 工具 5 次，分别执行 print(1)、print(2)、print(3)、print(4)、print(5)。必须在同一个回复中一次性发出全部 5 个工具调用，不要分步。'
+      'In your next reply, call the run_code tool 5 times [in parallel at the same time], executing print(1), print(2), print(3), print(4), and print(5) respectively. All 5 tool calls must be issued together in the same reply, not step by step.'
 
     const firstRun = await runStreamAndCollectParts(
       model,

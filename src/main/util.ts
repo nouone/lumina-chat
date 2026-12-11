@@ -13,7 +13,7 @@ export function sliceTextWithEllipsis(text: string, maxLength: number) {
   if (text.length <= maxLength) {
     return text
   }
-  // 这里添加了一些根据文本的随机性，避免内容被截断
+  // Add some randomness based on the text here to avoid content being truncated
   const headLength = Math.floor(maxLength * 0.4) + Math.floor(text.length * 0.1)
   const tailLength = Math.floor(maxLength * 0.5)
   const head = text.slice(0, headLength)
@@ -22,7 +22,7 @@ export function sliceTextWithEllipsis(text: string, maxLength: number) {
   return head + tail
 }
 
-// 初始化后，dev 模式可以收集到 renderer 层日志，但 electron 打包后无法正常工作
+// After init, dev mode can collect renderer-layer logs, but it stops working after electron packaging
 // log.initialize()
 
 export function getLogger(logId: string) {

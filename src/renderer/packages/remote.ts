@@ -21,7 +21,6 @@ import {
   type NativeLicenseRequestOptions,
   validateNativeLicense,
 } from '../../shared/services/native-license'
-import { reportNativeContent } from '../../shared/services/native-report'
 import {
   type ChatboxAILicenseDetail,
   type ChatboxAIPlanType,
@@ -63,7 +62,7 @@ async function getAfetch() {
   return _afetch
 }
 
-// ========== Authenticated Afetch (带 token 自动刷新) ==========
+// ========== Authenticated Afetch (with automatic token refresh) ==========
 
 let _authenticatedAfetch: ReturnType<typeof createAuthenticatedAfetch> | null = null
 let authenticatedAfetchPromise: Promise<ReturnType<typeof createAuthenticatedAfetch>> | null = null
@@ -105,7 +104,7 @@ async function getAuthenticatedAfetch() {
   return _authenticatedAfetch
 }
 
-// ========== API ORIGIN 根据可用性维护 ==========
+// ========== API ORIGIN maintained by availability ==========
 
 // const RELEASE_ORIGIN = 'https://releases.chatboxai.app'
 export function getAPIOrigin(): string {
@@ -136,7 +135,7 @@ const getChatboxHeaders = async () => {
   }
 }
 
-// ========== 各个接口方法 ==========
+// ========== API methods ==========
 
 export async function checkNeedUpdate(version: string, os: string, config: Config, settings: Settings) {
   return false
@@ -380,7 +379,7 @@ async function fetchLicenseDetail(
     data: ChatboxAILicenseDetail | null
     error?: LicenseDetailError
   }
-  // 用于捕获错误响应体
+  // Used to capture the error response body
   let capturedError: LicenseDetailError | undefined
   try {
     const res = await ofetch<Response>(`${getAPIOrigin()}/api/license/detail/${endpoint}`, {
@@ -390,7 +389,7 @@ async function fetchLicenseDetail(
         ...(await getChatboxHeaders()),
       },
       onResponseError({ response }) {
-        // 在错误响应时捕获 error 对象
+        // Capture the error object on error responses
         const body = response._data as { error?: LicenseDetailError } | undefined
         if (body?.error) {
           capturedError = body.error
@@ -399,11 +398,11 @@ async function fetchLicenseDetail(
     })
     return { data: res.data || null, error: res.error }
   } catch (e: unknown) {
-    // 如果捕获到了错误响应体，返回它
+    // If an error response body was captured, return it
     if (capturedError) {
       return { data: null, error: capturedError }
     }
-    // 重新抛出原始错误
+    // Re-throw the original error
     throw e
   }
 }
@@ -760,16 +759,6 @@ export async function getChatboxAIModelList(params: { licenseKey?: string; langu
   return data.data
 }
 
-export async function reportContent(params: { id: string; type: string; details: string }) {
-  const afetch = await getAfetch()
-  await reportNativeContent({
-    ...params,
-    apiOrigin: getAPIOrigin(),
-    fetchFn: (input, init) => afetch(input, init),
-    headers: await getChatboxHeaders(),
-  })
-}
-
 const ProviderInfoResponseSchema = z.object({
   success: z.boolean(),
   data: z.record(z.string(), ProviderModelInfoSchema.nullable()),
@@ -811,7 +800,7 @@ export async function requestLoginTicketId() {
     const os = getOS()
     deviceType = os
   } else {
-    // web 或其他
+    // web or other
     deviceType = platform.type
   }
   const appVersion = await platform.getVersion()

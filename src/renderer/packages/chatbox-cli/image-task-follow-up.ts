@@ -26,6 +26,9 @@ export function queueImageTaskCompletion(
   startedAt = record.createdAt
 ): void {
   if (record.status !== 'done' && record.status !== 'error') return
+  // A finished image already shows on its tool call; waking the model only to say "done" repeats it.
+  // Failures still go to the model so it can explain them or try again.
+  if (record.status === 'done' && record.generatedImages.length > 0) return
   const target = getFollowUpTarget(record, fallbackTarget)
   if (!target) return
 

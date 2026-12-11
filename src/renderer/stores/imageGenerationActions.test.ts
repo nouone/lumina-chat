@@ -6,6 +6,7 @@ const mocks = vi.hoisted(() => ({
   service: {
     subscribe: vi.fn(),
     subscribeRecords: vi.fn(),
+    subscribeProgress: vi.fn(),
     getSnapshot: vi.fn(),
     start: vi.fn(),
     cancel: vi.fn(),
@@ -93,6 +94,7 @@ describe('renderer image-generation facade', () => {
     expect(getImageGenerationQueries()).toBe(mocks.bridge)
     expect(mocks.options?.storage).toBe(mocks.storage)
     expect(mocks.options?.blobStorage).toBe(mocks.blobs)
+    expect(mocks.options?.imageProgress).toBeDefined()
   })
 
   it('forwards source, the durable-record callback and completion without changing the CLI contract', async () => {

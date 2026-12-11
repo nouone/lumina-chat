@@ -1,3 +1,4 @@
+import { MAX_IMAGE_JOBS_PER_TURN } from '@shared/image-background-task-result'
 import { beforeEach, describe, expect, test, vi } from 'vitest'
 
 const { discoverSkillsMock, getSettingsMock, mcpToolsMock, sandboxProviderMock, skillsChangedListeners } = vi.hoisted(
@@ -835,7 +836,27 @@ describe('prepareAgentGenerationHarness', () => {
     expect(JSON.stringify(prepared.coreMessages)).not.toContain('SANDBOX_MODE')
   })
 
-  test('disables chatbox_cli while a resumed image task waits for its callback', async () => {
+  function acceptedImagePart(index: number) {
+    return {
+      type: 'tool-call' as const,
+      state: 'result' as const,
+      toolCallId: `tool-${index}`,
+      toolName: 'chatbox_cli',
+      args: { argv: ['image', 'generate', '--prompt', `red fox ${index}`] },
+      result: {
+        ok: true,
+        command: 'image generate',
+        accepted: true,
+        background: true,
+        recordId: `record-${index}`,
+        status: 'pending',
+        startedAt: 1_000,
+        wait: { mode: 'callback', managedBy: 'chatbox', modelShouldPoll: false, pollIntervalMs: 2_000 },
+      },
+    }
+  }
+
+  async function prepareWithResumedImageJobs(jobs: number) {
     discoverSkillsMock.mockResolvedValue([
       { name: 'chatbox-product-info', description: 'Operate Chatbox product features' },
     ])
@@ -846,34 +867,16 @@ describe('prepareAgentGenerationHarness', () => {
       {
         id: 'user-1',
         role: MessageRoleEnum.User,
-        contentParts: [{ type: 'text', text: 'Generate a red fox image.' }],
+        contentParts: [{ type: 'text', text: 'Generate some red fox images.' }],
       },
       {
         id: 'assistant-1',
         role: MessageRoleEnum.Assistant,
-        contentParts: [
-          {
-            type: 'tool-call',
-            state: 'result',
-            toolCallId: 'tool-1',
-            toolName: 'chatbox_cli',
-            args: { argv: ['image', 'generate', '--prompt', 'red fox'] },
-            result: {
-              ok: true,
-              command: 'image generate',
-              accepted: true,
-              background: true,
-              recordId: 'record-1',
-              status: 'pending',
-              startedAt: 1_000,
-              wait: { mode: 'callback', managedBy: 'chatbox', modelShouldPoll: false, pollIntervalMs: 2_000 },
-            },
-          },
-        ],
+        contentParts: Array.from({ length: jobs }, (_, index) => acceptedImagePart(index + 1)),
       },
     ]
 
-    const prepared = await prepareAgentGenerationHarness({
+    return prepareAgentGenerationHarness({
       session: createSession(),
       settings: { provider: ModelProviderEnum.ChatboxAI, modelId: 'test-model' } as SessionSettings,
       globalSettings: {} as Settings,
@@ -891,6 +894,18 @@ describe('prepareAgentGenerationHarness', () => {
       sandboxProviderFactory: () => sandboxProviderMock as unknown as SandboxProvider,
       isPro: () => true,
     })
+  }
+
+  test('keeps chatbox_cli so more images can queue while a resumed turn is under the image limit', async () => {
+    const prepared = await prepareWithResumedImageJobs(1)
+
+    expect(prepared.tools.chatbox_cli).toBeDefined()
+    const stepSettings = await prepared.chatOptions.prepareStep?.({ steps: [] } as never)
+    expect(stepSettings?.activeTools).toContain('chatbox_cli')
+  })
+
+  test('disables chatbox_cli once a turn has started the maximum number of image jobs', async () => {
+    const prepared = await prepareWithResumedImageJobs(MAX_IMAGE_JOBS_PER_TURN)
 
     expect(prepared.tools.chatbox_cli).toBeDefined()
     expect(prepared.chatOptions.prepareStep).toBeDefined()

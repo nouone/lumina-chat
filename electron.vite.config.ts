@@ -10,25 +10,6 @@ import packageJson from './release/app/package.json'
 
 createRequire(import.meta.url)('./scripts/build-mobile-work-worker.cjs').buildWorkModeWorker()
 /**
- * Vite plugin to inject <base href="/"> for web builds
- * This ensures relative paths resolve correctly for SPA routes like /session/xxx
- */
-export function injectBaseTag(): Plugin {
-  return {
-    name: 'inject-base-tag',
-    transformIndexHtml() {
-      return [
-        {
-          tag: 'base',
-          attrs: { href: '/' },
-          injectTo: 'head-prepend', // Inject at the beginning of <head>
-        },
-      ]
-    },
-  }
-}
-
-/**
  * Vite plugin to inject window.chatbox_release_date for web builds
  */
 export function injectReleaseDate(): Plugin {
@@ -43,18 +24,6 @@ export function injectReleaseDate(): Plugin {
           injectTo: 'head-prepend',
         },
       ]
-    },
-  }
-}
-
-/**
- * Vite plugin to replace Plausible data-domain for web builds
- */
-export function replacePlausibleDomain(): Plugin {
-  return {
-    name: 'replace-plausible-domain',
-    transformIndexHtml(html) {
-      return html.replace('data-domain="app.chatboxai.app"', 'data-domain="web.chatboxai.app"')
     },
   }
 }
@@ -153,9 +122,8 @@ if (inferredDist) {
 
 export default defineConfig(({ mode }) => {
   const isProduction = mode === 'production'
-  const isWeb = process.env.CHATBOX_BUILD_PLATFORM === 'web'
   const isMobile = process.env.CHATBOX_BUILD_TARGET === 'mobile_app'
-  const isDesktop = !isWeb && !isMobile
+  const isDesktop = !isMobile
   const requestedTarget = process.env.CHATBOX_ELECTRON_VITE_TARGET
   const rendererDevServer = getRendererDevServerConfig(process.env)
 
@@ -251,9 +219,7 @@ export default defineConfig(({ mode }) => {
         react({}),
         dvhToVh(),
         injectViewportContent(isDesktop),
-        isWeb ? injectBaseTag() : undefined,
         injectReleaseDate(),
-        isWeb ? replacePlausibleDomain() : undefined,
         visualizer({
           filename: 'release/app/dist/renderer/stats.html',
           open: false,

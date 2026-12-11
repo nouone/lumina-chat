@@ -43,7 +43,7 @@ import type { ImageGeneration, Message } from '@shared/types'
 // Storage data type
 type StorageData = { [key: string]: string }
 
-// 只导入需要的类型
+// Only import the needed types
 const StorageKey = {
   ConfigVersion: 'configVersion',
   ChatSessions: 'chat-sessions',

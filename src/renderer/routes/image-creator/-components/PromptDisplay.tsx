@@ -6,9 +6,11 @@ export interface PromptDisplayProps {
   prompt: string
   modelDisplayName: string
   referenceImageCount: number
+  /** Effective generation parameters, for reproducibility. */
+  parametersSummary?: string
 }
 
-export function PromptDisplay({ prompt, modelDisplayName, referenceImageCount }: PromptDisplayProps) {
+export function PromptDisplay({ prompt, modelDisplayName, referenceImageCount, parametersSummary }: PromptDisplayProps) {
   const { t } = useTranslation()
 
   return (
@@ -34,6 +36,11 @@ export function PromptDisplay({ prompt, modelDisplayName, referenceImageCount }:
           </>
         )}
       </Flex>
+      {parametersSummary && (
+        <Text size="xs" c="gray.5" style={{ lineHeight: 1.4, maxWidth: '90%' }}>
+          {parametersSummary}
+        </Text>
+      )}
     </Stack>
   )
 }

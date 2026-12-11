@@ -231,7 +231,7 @@ export function buildJudgeToolset(options: JudgeToolsetOptions): JudgeToolset {
     (root): root is string => typeof root === 'string' && root.trim().length > 0
   )
   const rootsLine = grantedRoots.length
-    ? `- Authorized workspace roots for this conversation: ${grantedRoots.join(', ')}. Use absolute paths under these roots for read_file and search_files (e.g. "H:\\Lumina Chat\\src"); every other path is denied. Never probe other drives or guess repository locations.`
+    ? `- Authorized workspace roots for this conversation: ${grantedRoots.join(', ')}. Use absolute paths under these roots for read_file and search_files (e.g. "H:\\Lumina Chat\\src"); relative paths resolve against the first authorized root. Every other path is denied. Never probe other drives or guess repository locations.`
     : '- No workspace roots are authorized for this conversation: every file read and search is denied, so answer unverified instead of guessing file locations.'
 
   const readOnlyContract = `
@@ -243,8 +243,14 @@ ${rootsLine}
 Gather evidence, verify claims against the actual files, and return findings only.
 `
 
+  const contract = ptc.description + readOnlyContract
   return {
-    tools: { [JUDGE_PTC_TOOL_NAME]: ptc.tool },
-    description: ptc.description + readOnlyContract,
+    // The Judge model only ever sees TOOL descriptions: fold the read-only
+    // contract into the run_program tool itself, so the capability denials and
+    // the authorized roots actually reach the model (observed regression: the
+    // contract was returned beside the tools and dropped by every consumer,
+    // leaving the Judge without the workspace anchor).
+    tools: { [JUDGE_PTC_TOOL_NAME]: { ...ptc.tool, description: contract } as ToolSet[string] },
+    description: contract,
   }
 }

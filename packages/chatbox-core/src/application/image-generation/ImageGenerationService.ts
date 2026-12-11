@@ -1,8 +1,19 @@
 import { v4 as uuid } from 'uuid'
 import type { ImageGeneration, ImageGenerationPage } from '../../types'
+import {
+  IMAGE_PROGRESS_POLL_INTERVAL_MS,
+  projectJobSnapshot,
+  resolveNativeJobDimensions,
+  withPromptImages,
+  type ImageGenerationJobClient,
+  type ImageGenerationProgressUpdate,
+  type ImageProviderCapabilities,
+} from './progress'
+import { IMAGE_PARAMETER } from '@shared/image-parameters'
 import type {
   GenerateImageParams,
   ImageGenerationHandle,
+  ImageGenerationProgressEvent,
   ImageGenerationRecordEvent,
   ImageGenerationServiceOptions,
   ImageGenerationSnapshot,
@@ -20,6 +31,8 @@ interface Attempt {
   recordId: string
   controller: AbortController
   taskId?: string
+  /** Native provider job id (engine-agnostic handle; not the chatbox task API's taskId). */
+  jobId?: string
   reason?: 'user' | 'background' | 'disposed' | 'deleted'
   callbacks: Promise<unknown>[]
 }
@@ -73,6 +86,7 @@ export class ImageGenerationService {
   private readonly listeners = new Set<() => void>()
   private readonly idleWaiters = new Set<() => void>()
   private readonly recordListeners = new Set<(event: ImageGenerationRecordEvent) => void>()
+  private readonly progressListeners = new Set<(event: ImageGenerationProgressEvent) => void>()
   private readonly protectedReferences = new Map<symbol, readonly string[]>()
   private readonly deleted = new Set<string>()
   private readonly unpersistedTasks = new Map<string, ImageGeneration>()
@@ -96,6 +110,27 @@ export class ImageGenerationService {
   subscribeRecords = (listener: (event: ImageGenerationRecordEvent) => void): (() => void) => {
     this.recordListeners.add(listener)
     return () => this.recordListeners.delete(listener)
+  }
+
+  /** Transient generation telemetry; not persisted, tied to the originating record. */
+  subscribeProgress = (listener: (event: ImageGenerationProgressEvent) => void): (() => void) => {
+    this.progressListeners.add(listener)
+    return () => this.progressListeners.delete(listener)
+  }
+
+  private emitProgress(record: ImageGeneration, update: ImageGenerationProgressUpdate): void {
+    const event: ImageGenerationProgressEvent = {
+      recordId: record.id,
+      ...(record.source?.type === 'chatbox_cli' ? { sessionId: record.source.sessionId } : {}),
+      update,
+    }
+    for (const listener of this.progressListeners) {
+      try {
+        listener(event)
+      } catch (error) {
+        this.options.onError?.(error)
+      }
+    }
   }
 
   protectReferences(keys: readonly string[]): () => void {
@@ -239,6 +274,8 @@ export class ImageGenerationService {
         referenceImages: [...params.referenceImages],
         parentIds: params.parentIds ? [...new Set(params.parentIds)] : undefined,
         aspectRatio: params.aspectRatio === 'auto' ? undefined : params.aspectRatio,
+        negativePrompt: params.negativePrompt?.trim() || undefined,
+        parameters: params.parameters ? { ...params.parameters } : undefined,
       }
       await this.initialize()
       record = {
@@ -305,6 +342,7 @@ export class ImageGenerationService {
   }
 
   private async generate(record: ImageGeneration, attempt: Attempt): Promise<ImageGeneration | null> {
+    let stopProgressPolling: (() => void) | undefined
     try {
       await this.update(record.id, { status: 'generating' }, attempt)
       const references = await this.references(record, attempt)
@@ -335,6 +373,36 @@ export class ImageGenerationService {
         this.assert(attempt)
         return await this.monitor(record, attempt)
       }
+      // Provider-agnostic progress monitoring: discovered capabilities decide
+      // between native job tracking and compatibility polling. The engine
+      // protocol stays inside the injected support; nothing here knows sdcpp.
+      const imageProgress = this.options.imageProgress
+      let capabilities: ImageProviderCapabilities | undefined
+      if (imageProgress) {
+        try {
+          capabilities = await imageProgress.detect(record.model, attempt.controller.signal)
+        } catch (error) {
+          this.options.onError?.(error)
+        }
+        if (capabilities?.nativeJobs && imageProgress.jobClient) {
+          const client = await imageProgress
+            .jobClient(record.model, attempt.controller.signal)
+            .catch((error: unknown) => {
+              this.options.onError?.(error)
+              return undefined
+            })
+          if (client?.capabilities.nativeJobs) {
+            this.options.onGenerate?.(record, 'direct')
+            return await this.generateWithJobs(record, attempt, client, references)
+          }
+        }
+      }
+      if (capabilities?.sdapiProgress) {
+        stopProgressPolling = imageProgress?.startSdapiProgressPolling?.(record.model, {
+          onProgress: (update) => this.emitProgress(record, update),
+          signal: attempt.controller.signal,
+        })
+      }
       const model = await this.options.createModel(record.model)
       this.assert(attempt)
       this.options.onGenerate?.(record, 'direct')
@@ -362,6 +430,7 @@ export class ImageGenerationService {
           acceptsCallbacks = false
         })
       await Promise.all(attempt.callbacks)
+      stopProgressPolling?.()
       this.assert(attempt)
       for (const data of results.slice(callbackCount)) await this.persistImage(record.id, data, attempt)
       const successful = results.length >= (record.imageGenerateNum || 1)
@@ -380,9 +449,125 @@ export class ImageGenerationService {
         attempt
       )
     } catch (error) {
+      stopProgressPolling?.()
       await Promise.allSettled(attempt.callbacks)
       return this.fail(record.id, attempt, error)
     }
+  }
+
+  /**
+   * Tracks one native generation job to a terminal status. Progress is emitted
+   * through the record; cancellation reaches the provider when advertised.
+   */
+  private async generateWithJobs(
+    record: ImageGeneration,
+    attempt: Attempt,
+    client: ImageGenerationJobClient,
+    references: string[]
+  ): Promise<ImageGeneration | null> {
+    const { prompt, promptImages } = withPromptImages(record.prompt, references)
+    // Explicit width/height parameters win over the aspect-ratio mapping.
+    const parameterWidth = record.parameters?.[IMAGE_PARAMETER.width]
+    const parameterHeight = record.parameters?.[IMAGE_PARAMETER.height]
+    const dimensions =
+      typeof parameterWidth === 'number' && typeof parameterHeight === 'number'
+        ? { width: parameterWidth, height: parameterHeight }
+        : resolveNativeJobDimensions(record.model.modelId, record.aspectRatio)
+    let jobId: string | undefined
+    try {
+      jobId = await client.submit(
+        {
+          prompt,
+          ...(promptImages ? { promptImages } : {}),
+          ...(record.negativePrompt ? { negativePrompt: record.negativePrompt } : {}),
+          ...(dimensions.width ? { width: dimensions.width } : {}),
+          ...(dimensions.height ? { height: dimensions.height } : {}),
+          count: record.imageGenerateNum || 1,
+          ...(record.parameters ? { parameters: record.parameters } : {}),
+        },
+        attempt.controller.signal
+      )
+      attempt.jobId = jobId
+      // A native job is not resumable through the chatbox task API, so the record
+      // keeps no taskId; an interrupted job is reconciled by bootstrap instead.
+      while (true) {
+        this.assert(attempt)
+        const snapshot = await client.poll(jobId, attempt.controller.signal)
+        this.assert(attempt)
+        this.emitProgress(record, projectJobSnapshot(snapshot, { previewEnabled: client.capabilities.preview }))
+        if (snapshot.status === 'completed') {
+          const images = snapshot.images ?? []
+          for (const data of images) await this.persistImage(record.id, data, attempt)
+          const successful = images.length >= (record.imageGenerateNum || 1)
+          return await this.update(
+            record.id,
+            {
+              status: successful ? 'done' : 'error',
+              error: successful
+                ? undefined
+                : images.length
+                  ? 'Some images failed to generate'
+                  : 'All images failed to generate',
+              errorCode: undefined,
+              errorItemUuid: undefined,
+            },
+            attempt
+          )
+        }
+        if (snapshot.status === 'failed') {
+          return await this.update(
+            record.id,
+            {
+              status: 'error',
+              error: snapshot.error?.message || 'Image generation failed',
+              errorCode: snapshot.error?.code,
+              errorItemUuid: undefined,
+            },
+            attempt
+          )
+        }
+        if (snapshot.status === 'cancelled') {
+          return await this.update(
+            record.id,
+            { status: 'error', error: CANCELLED, errorCode: undefined, errorItemUuid: undefined },
+            attempt
+          )
+        }
+        await this.waitForProgressPoll(attempt.controller.signal)
+      }
+    } catch (error) {
+      // Disconnect or user stop: request provider cancellation when advertised,
+      // then let fail() record the terminal state.
+      if (jobId && client.capabilities.cancel && attempt.controller.signal.aborted) {
+        await client.cancel(jobId).catch((cancelError: unknown) => this.options.onError?.(cancelError))
+      }
+      return this.fail(record.id, attempt, error)
+    }
+  }
+
+  /**
+   * Attaches an extra image (e.g. an upscaled copy) to an existing record,
+   * outside any generation attempt. The blob is removed again if linking fails.
+   */
+  addImage(recordId: string, data: string): Promise<ImageGeneration | null> {
+    return this.serialize(async () => {
+      if (this.deleted.has(recordId)) return null
+      const key = this.options.createImageKey?.(recordId) ?? `picture:image-gen:${recordId}:${uuid()}`
+      await this.options.blobStorage.set(key, data)
+      try {
+        const record = await this.options.storage.getById(recordId)
+        if (!record) throw new Error('Image generation record no longer exists.')
+        const updated = await this.options.storage.update(recordId, {
+          generatedImages: [...record.generatedImages, key],
+        })
+        if (!updated) throw new Error('Image generation record no longer exists.')
+        this.emit({ type: 'updated', record: updated })
+        return updated
+      } catch (error) {
+        await this.options.blobStorage.remove(key).catch((cleanupError: unknown) => this.options.onError?.(cleanupError))
+        throw error
+      }
+    })
   }
 
   private persistImage(recordId: string, data: string, attempt: Attempt): Promise<ImageGeneration | null> {
@@ -436,6 +621,14 @@ export class ImageGenerationService {
   }
 
   private waitForPoll(signal: AbortSignal): Promise<void> {
+    return this.waitDelay(signal, this.options.pollIntervalMs ?? IMAGE_GENERATION_POLL_INTERVAL_MS)
+  }
+
+  private waitForProgressPoll(signal: AbortSignal): Promise<void> {
+    return this.waitDelay(signal, this.options.progressPollIntervalMs ?? IMAGE_PROGRESS_POLL_INTERVAL_MS)
+  }
+
+  private waitDelay(signal: AbortSignal, delayMs: number): Promise<void> {
     return new Promise((resolve, reject) => {
       const abort = () => {
         clearTimeout(timer)
@@ -445,7 +638,7 @@ export class ImageGenerationService {
       const timer = setTimeout(() => {
         signal.removeEventListener('abort', abort)
         resolve()
-      }, this.options.pollIntervalMs ?? IMAGE_GENERATION_POLL_INTERVAL_MS)
+      }, delayMs)
       signal.addEventListener('abort', abort, { once: true })
       if (signal.aborted) abort()
     })
@@ -665,6 +858,7 @@ export class ImageGenerationService {
     }
     this.listeners.clear()
     this.recordListeners.clear()
+    this.progressListeners.clear()
     await this.waitForIdle()
     this.protectedReferences.clear()
     this.scheduleCleanup()

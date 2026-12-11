@@ -38,10 +38,12 @@ interface FilesystemContext {
   userWorkingDirectories?: string[]
   fullAccess?: boolean
   /**
-   * Judge review boundary: when present (empty array included), absolute host
-   * paths for EVERY file operation are confined lexically to these roots here
-   * and re-validated authoritatively in the main process (realpath + junction
-   * walk for searches). This is what the Judge inherits from the Executor's
+   * Judge review boundary: when present (empty array included), EVERY file
+   * operation is confined lexically to these roots here and re-validated
+   * authoritatively in the main process (realpath + junction walk for
+   * searches). Relative paths resolve against the first authorized root:
+   * the Judge carries no session sandbox, so relative paths have nothing else
+   * to anchor to. This is what the Judge inherits from the Executor's
    * authorized working directories. Absent leaves the regular behavior
    * untouched (Executor sessions).
    */
@@ -198,6 +200,47 @@ function requireAbsoluteRealPath(filePath: string) {
 }
 
 /**
+ * Judge boundary mode carries NO session sandbox: the read-only review
+ * toolset deliberately never starts one. A relative path therefore cannot
+ * route to a sandbox, and failing with "Relative paths require an active
+ * session sandbox" strands the Judge (observed live: it retried the call,
+ * then fell back to reading files relative to the application's own
+ * directory). Instead, resolve a relative path against the first authorized
+ * workspace root - the Executor session's granted directory - so Judge
+ * read/search calls address the authorized repository.
+ *
+ * Absolute paths pass through unchanged. When no root is authorized the path
+ * stays relative and the boundary check denies it fail-closed.
+ */
+function resolveBoundaryRelativePath(roots: readonly string[], filePath: string): string {
+  if (isAbsolutePath(filePath)) return filePath
+  const root = roots.find((candidate) => typeof candidate === 'string' && candidate.trim().length > 0)
+  if (!root) return filePath
+  const trimmedRoot = root.trim().replace(/[\\/]+$/, '')
+  const separator = trimmedRoot.includes('\\') ? '\\' : '/'
+  return `${trimmedRoot}${separator}${filePath.replace(/^[\\/]+/, '')}`
+}
+
+/**
+ * Confines one path to the Judge boundary: resolves relative paths against the
+ * first authorized root, normalizes, and applies the lexical root check that
+ * the main process re-validates authoritatively for searches.
+ */
+function confineBoundaryPath(
+  context: FilesystemContext,
+  filePath: string
+): { path: string } | { error: string } {
+  if (!context.boundary) return { path: filePath }
+  const resolved = normalizeToolPathForPlatform(resolveBoundaryRelativePath(context.boundary.roots, filePath))
+  const boundary = checkSearchPathBoundary({
+    filePath: resolved,
+    roots: context.boundary.roots,
+    isWindows: isWindowsRenderer(),
+  })
+  return boundary.ok ? { path: resolved } : { error: boundary.error }
+}
+
+/**
  * The Judge's `read_file` tool: a boundary-confined host read. Absolute host
  * paths are confined to the boundary roots lexically here; the main-process
  * fs:read handler re-validates authoritatively (realpath + junction walk).
@@ -216,14 +259,12 @@ function buildBoundedFilesystemReadTool(context: FilesystemContext): ToolSet[str
       if (context.boundary) {
         filePath = await remapPhantomHomePathForProvider(filePath, context.provider)
         filePath = normalizeToolPathForPlatform(filePath)
-        if (isAbsolutePath(filePath)) {
-          const boundary = checkSearchPathBoundary({
-            filePath,
-            roots: context.boundary.roots,
-            isWindows: isWindowsRenderer(),
-          })
-          if (!boundary.ok) return { error: boundary.error }
-        }
+        // The Judge has no session sandbox: relative paths resolve against the
+        // first authorized root instead of failing or leaking to the
+        // application's own directory in the main process.
+        const confined = confineBoundaryPath(context, filePath)
+        if ('error' in confined) return { error: confined.error }
+        filePath = confined.path
       }
       if (!platform.fsRead) return { error: 'Filesystem read is not available in Judge review' }
       // Call through the platform object: fsRead is a method that reads this.ipc,
@@ -513,15 +554,13 @@ export function buildFilesystemTools(context: FilesystemContext): {
         }
       listInput.path = await remapPhantomHomePathForProvider(listInput.path, context.provider)
       listInput.path = normalizeToolPathForPlatform(listInput.path)
-      // Judge boundary: the same lexical root confinement the search applies.
-      // Listing is read-only, but the workspace authorization must cover it too.
-      if (context.boundary && isAbsolutePath(listInput.path)) {
-        const boundary = checkSearchPathBoundary({
-          filePath: listInput.path,
-          roots: context.boundary.roots,
-          isWindows: isWindowsRenderer(),
-        })
-        if (!boundary.ok) return { error: boundary.error }
+      // Judge boundary: the same lexical root confinement the search applies,
+      // with relative paths resolved against the first authorized root. Listing
+      // is read-only, but the workspace authorization must cover it too.
+      if (context.boundary) {
+        const confined = confineBoundaryPath(context, listInput.path)
+        if ('error' in confined) return { error: confined.error }
+        listInput.path = confined.path
       }
       const useSandbox = await shouldUseSandbox(context, listInput.path)
       // Windows bound/temporary absolute paths are real host paths. Use the native file
@@ -586,17 +625,14 @@ export function buildFilesystemTools(context: FilesystemContext): {
         }
       searchInput.path = await remapPhantomHomePathForProvider(searchInput.path, context.provider)
       searchInput.path = normalizeToolPathForPlatform(searchInput.path)
-      // Judge boundary: absolute host paths must sit inside an authorized root.
-      // Lexical pre-check only; the main process re-validates with realpath.
-      // Relative paths keep their existing routing (sandbox confinement or the
-      // absolute-path requirement below).
-      if (context.boundary && isAbsolutePath(searchInput.path)) {
-        const boundary = checkSearchPathBoundary({
-          filePath: searchInput.path,
-          roots: context.boundary.roots,
-          isWindows: isWindowsRenderer(),
-        })
-        if (!boundary.ok) return { error: boundary.error }
+      // Judge boundary: every path must sit inside an authorized root. Relative
+      // paths resolve against the first authorized root (the Judge has no
+      // session sandbox to confine them). Lexical pre-check only; the main
+      // process re-validates with realpath.
+      if (context.boundary) {
+        const confined = confineBoundaryPath(context, searchInput.path)
+        if ('error' in confined) return { error: confined.error }
+        searchInput.path = confined.path
       }
       if (await shouldUseSandbox(context, searchInput.path)) {
         const setup = await ensureSandbox(context)

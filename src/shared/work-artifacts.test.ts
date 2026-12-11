@@ -3,8 +3,8 @@ import { isPreviewableWorkArtifact, workArtifactBadgeLabel, workArtifactKind } f
 
 describe('work artifact presentation', () => {
   it('classifies files by extension', () => {
-    expect(workArtifactKind('artifacts/run/2026-Q3-复盘-final.HTML')).toBe('web')
-    expect(workArtifactKind('数据明细.xlsx')).toBe('spreadsheet')
+    expect(workArtifactKind('artifacts/run/2026-Q3-review-final.HTML')).toBe('web')
+    expect(workArtifactKind('data-details.xlsx')).toBe('spreadsheet')
     expect(workArtifactKind('cover.png')).toBe('image')
     expect(workArtifactKind('notes.md')).toBe('document')
     expect(workArtifactKind('README')).toBe('other')

@@ -3,7 +3,15 @@ import { Loader, Text } from '@mantine/core'
 import { AutomationAdjacentAttr, TestId } from '@shared/automation/testids'
 import { BUILT_IN_BROWSER_MAX_TABS, type BuiltInBrowserTabs } from '@shared/built-in-browser'
 import type { SessionHeader } from '@shared/types'
-import { IconAdjustmentsHorizontal, IconHistory, IconPlus, type IconProps, IconWorld, IconX } from '@tabler/icons-react'
+import {
+  IconAdjustmentsHorizontal,
+  IconHistory,
+  IconPhoto,
+  IconPlus,
+  type IconProps,
+  IconWorld,
+  IconX,
+} from '@tabler/icons-react'
 import clsx from 'clsx'
 import {
   type ElementType,
@@ -13,6 +21,7 @@ import {
   useEffect,
   useLayoutEffect,
   useRef,
+  useSyncExternalStore,
 } from 'react'
 import { useTranslation } from 'react-i18next'
 import { rendererApplication } from '@/app/renderer-application'
@@ -28,6 +37,7 @@ import { useSessionMonitorUrl } from '@/stores/session/session-settings'
 import { useTerminalStore } from '@/stores/terminalStore'
 import * as toastActions from '@/stores/toastActions'
 import { DEFAULT_SESSION_PANEL, type SessionPanelTab, uiStore, useUIStore } from '@/stores/uiStore'
+import { SessionImagePanel } from './SessionImagePanel'
 import { SessionSettingsContent } from './SessionSettingsContent'
 import { applySessionEdit, type SessionEdit } from './session-edit'
 import ThreadHistoryList from './ThreadHistoryList'
@@ -292,8 +302,65 @@ function SessionPanelHost({
   return <OpenSessionPanel session={session} builtInBrowser={builtInBrowser} browserTabs={browserTabs} />
 }
 
+/**
+ * Whether a tab's address is the monitor page. Engines often redirect the
+ * configured address (trailing slash, index page, #route), so an exact string
+ * match would never find the tab: same origin and the same path, or a path
+ * below it, counts.
+ */
+function isMonitorAddress(pageUrl: string, monitorUrl: string): boolean {
+  if (!pageUrl || !monitorUrl) return false
+  if (pageUrl === monitorUrl) return true
+  try {
+    const page = new URL(pageUrl)
+    const monitor = new URL(monitorUrl)
+    if (page.origin !== monitor.origin) return false
+    const trim = (path: string) => path.replace(/\/(index\.html?)?$/i, '')
+    const pagePath = trim(page.pathname)
+    const monitorPath = trim(monitor.pathname)
+    const samePath = pagePath === monitorPath || (monitorPath !== '' && pagePath.startsWith(`${monitorPath}/`))
+    if (!samePath) return false
+    // Hash-routed UIs (e.g. http://host/#monitor) put the page in the hash.
+    if (!monitor.hash) return true
+    return page.hash === monitor.hash || page.hash.startsWith(`${monitor.hash}/`)
+  } catch {
+    return false
+  }
+}
+
+/*
+ * The monitor tab each chat created, and creations still in flight, keyed by
+ * session and monitor address. Module level so a StrictMode double effect or a
+ * remount (switching chats and back) reuses the same tab instead of opening
+ * another one, and so a tab still loading (empty url) is still recognised.
+ */
+const monitorTabIds = new Map<string, string>()
+const monitorTabCreations = new Map<string, Promise<string | undefined>>()
+const monitorTabListeners = new Set<() => void>()
+
+function setMonitorTabId(key: string, id: string): void {
+  if (monitorTabIds.get(key) === id) return
+  monitorTabIds.set(key, id)
+  for (const listener of monitorTabListeners) listener()
+}
+
+function subscribeMonitorTabs(listener: () => void): () => void {
+  monitorTabListeners.add(listener)
+  return () => monitorTabListeners.delete(listener)
+}
+
+/** Test-only: forget remembered and in-flight monitor tabs between cases. */
+export function resetMonitorTabsForTests(): void {
+  monitorTabIds.clear()
+  monitorTabCreations.clear()
+}
+
+function useMonitorTabId(key: string): string | undefined {
+  return useSyncExternalStore(subscribeMonitorTabs, () => monitorTabIds.get(key))
+}
+
 /** Panel tab keys: the pinned tools, then `web:<browser tab id>` for each page. */
-type PanelTabKey = 'settings' | 'threads' | `web:${string}`
+type PanelTabKey = 'settings' | 'threads' | 'image' | `web:${string}`
 
 function OpenSessionPanel({
   session,
@@ -321,9 +388,11 @@ function OpenSessionPanel({
 
   const terminalMode = useTerminalStore((s) => s.mode)
 
+  const imageRecordId = panel.imageRecordId
   const tabs: PanelTabKey[] = [
     'settings',
     ...(showThreads ? (['threads'] as const) : []),
+    ...(imageRecordId ? (['image'] as const) : []),
     ...pages.map((page) => `web:${page.id}` as const),
   ]
   const requested: PanelTabKey = panel.tab === 'web' ? `web:${panel.webTab ?? ''}` : panel.tab
@@ -334,43 +403,71 @@ function OpenSessionPanel({
   // instance of that single tab. Without a browser (small screens, engines
   // without one) there is nothing to carry over and it is skipped.
   const sessionMonitorUrl = useSessionMonitorUrl(session.id) ?? ''
-  const monitorPage = pages.find((page) => page.url === sessionMonitorUrl)
-  // An inherited chat (no explicit panel state) shows the monitor as its
-  // default view; before its tab exists (tab list still arriving, or the
-  // one-time creation in flight) the body stays blank instead of falling back
-  // to Conversation Settings. A chat with no monitor URL has nothing to carry
-  // over and keeps the Settings fallback.
+  const monitorKey = `${session.id}|${sessionMonitorUrl}`
+  const rememberedMonitorTab = useMonitorTabId(monitorKey)
+  const monitorPage = sessionMonitorUrl
+    ? (pages.find((page) => page.id === rememberedMonitorTab) ??
+      pages.find((page) => isMonitorAddress(page.url, sessionMonitorUrl)))
+    : undefined
+  // A chat that shows the monitor as its view gets the monitor tab created when
+  // it is missing (tab list still arriving, or the one-time creation in flight);
+  // until then the body stays blank instead of falling back to Conversation
+  // Settings. That covers an inherited chat (no explicit panel state), which
+  // defaults to the monitor, and a chat whose panel already sits on the web tab,
+  // whose browser tab may not exist after a restart. A chat with no monitor URL
+  // has nothing to carry over and keeps the Settings fallback.
   const inheritedMonitorView = inherited && Boolean(sessionMonitorUrl)
-  const monitorPending = inheritedMonitorView && !monitorPage
+  const monitorViewWanted = Boolean(sessionMonitorUrl) && (inheritedMonitorView || panel.tab === 'web')
+  const monitorPending = monitorViewWanted && !monitorPage
   const requestedValid = tabs.includes(requested) || loadingPages
   const activeTab: PanelTabKey = inheritedMonitorView
-    ? (monitorPage ? `web:${monitorPage.id}` : 'settings')
+    ? monitorPage
+      ? `web:${monitorPage.id}`
+      : 'settings'
     : requestedValid
       ? requested
-      : (monitorPage ? `web:${monitorPage.id}` : 'settings')
+      : monitorPage
+        ? `web:${monitorPage.id}`
+        : 'settings'
   const activePage = pages.find((page) => activeTab === `web:${page.id}`)
 
-  // An inherited chat with no monitor tab yet gets one — but only when its tab
-  // list has fully arrived, so the existing-tab search below never races an
-  // empty list into a duplicate. The search reuses the tab the sidebar monitor
-  // opened.
+  // A chat that wants the monitor view but has no monitor tab yet gets one — but
+  // only when its tab list has fully arrived, so the existing-tab search below
+  // never races an empty list into a duplicate. The search reuses the tab the
+  // sidebar monitor opened.
   const monitorReady = Boolean(builtInBrowser) && Boolean(browserTabs)
   const monitorUrlExists = Boolean(monitorPage)
   useEffect(() => {
-    if (!inheritedMonitorView || !builtInBrowser || !sessionMonitorUrl || !monitorReady || monitorUrlExists) return
-    let cancelled = false
-    void (async () => {
-      const existing = (await builtInBrowser.getTabs().catch(() => null))?.tabs.find(
-        (tab) => tab.url === sessionMonitorUrl
-      )
-      const id = existing?.id ?? (await builtInBrowser.openTab().catch(reportPanelError))
-      if (!id || cancelled) return
-      if (!existing) await builtInBrowser.tab(id).navigate(sessionMonitorUrl).catch(reportPanelError)
+    if (!monitorViewWanted || !builtInBrowser || !sessionMonitorUrl || !monitorReady || monitorUrlExists) return
+    // One creation per chat and address, shared by every effect run. Once a tab
+    // is opened it is always navigated: abandoning it on cleanup is what left
+    // blank "New tab"s behind.
+    if (monitorTabCreations.has(monitorKey)) return
+    const creation = (async () => {
+      const tabs = (await builtInBrowser.getTabs().catch(() => null))?.tabs ?? []
+      const remembered = monitorTabIds.get(monitorKey)
+      const existing =
+        tabs.find((tab) => tab.id === remembered) ?? tabs.find((tab) => isMonitorAddress(tab.url, sessionMonitorUrl))
+      if (existing) {
+        // A remembered tab that never got its page (navigation failed or was
+        // never sent) is navigated again instead of opening yet another tab.
+        if (!existing.url && !existing.loading) {
+          await builtInBrowser.tab(existing.id).navigate(sessionMonitorUrl).catch(reportPanelError)
+        }
+        return existing.id
+      }
+      const id = await builtInBrowser.openTab().catch(reportPanelError)
+      if (!id) return undefined
+      setMonitorTabId(monitorKey, id)
+      await builtInBrowser.tab(id).navigate(sessionMonitorUrl).catch(reportPanelError)
+      return id
     })()
-    return () => {
-      cancelled = true
-    }
-  }, [inheritedMonitorView, builtInBrowser, sessionMonitorUrl, monitorReady, monitorUrlExists])
+    monitorTabCreations.set(monitorKey, creation)
+    void creation.then((id) => {
+      if (id) setMonitorTabId(monitorKey, id)
+      monitorTabCreations.delete(monitorKey)
+    })
+  }, [monitorViewWanted, builtInBrowser, sessionMonitorUrl, monitorReady, monitorUrlExists, monitorKey])
 
   useLayoutEffect(() => {
     const strip = tabStripRef.current
@@ -401,7 +498,7 @@ function OpenSessionPanel({
   }, [])
 
   const show = (key: PanelTabKey) => {
-    if (key === 'settings' || key === 'threads') showSessionPanelTab(session.id, key)
+    if (key === 'settings' || key === 'threads' || key === 'image') showSessionPanelTab(session.id, key)
     else showSessionPanelTab(session.id, 'web', key.slice('web:'.length))
   }
 
@@ -469,6 +566,15 @@ function OpenSessionPanel({
                 testId={TestId.sessionPanel.tabThreads}
               />
             )}
+            {imageRecordId && (
+              <PanelTab
+                pinned
+                icon={IconPhoto}
+                label={t('Image')}
+                active={!monitorPending && activeTab === 'image'}
+                onSelect={() => showSessionPanelTab(session.id, 'image')}
+              />
+            )}
             {pages.length > 0 && <span className="mx-0.5 h-4 w-px shrink-0 bg-chatbox-border-primary" aria-hidden />}
             <div
               ref={tabStripRef}
@@ -530,6 +636,8 @@ function OpenSessionPanel({
             <div className="min-h-0 flex-1 overflow-y-auto px-3 py-3" role="tabpanel">
               {activeTab === 'threads' ? (
                 <ThreadHistoryList session={session} />
+              ) : activeTab === 'image' && imageRecordId ? (
+                <SessionImagePanel sessionId={session.id} recordId={imageRecordId} />
               ) : (
                 <SettingsDensityProvider density="compact">
                   <SessionSettingsContent session={session} mode={mode} onEdit={onEdit} />

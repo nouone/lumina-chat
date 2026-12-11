@@ -4,7 +4,7 @@
   line-height: 1.7;
   letter-spacing: 0.1px;
 
-  /* 避免用户复制时，复制到文字的样式 */
+  /* Avoid copying the text's styles when users copy */
   -webkit-user-select: text;
   user-select: text;
 

@@ -1,6 +1,6 @@
 ﻿import '@xterm/xterm/css/xterm.css'
-import { Button } from '@mantine/core'
-import { IconChevronDown, IconChevronUp, IconMaximize, IconMinimize, IconPlus, IconX } from '@tabler/icons-react'
+import { Button, Group, Modal, Stack, TextInput } from '@mantine/core'
+import { IconChevronDown, IconChevronUp, IconMaximize, IconMinimize, IconPlus, IconPower, IconX } from '@tabler/icons-react'
 import { useTranslation } from 'react-i18next'
 import { useCallback, useEffect, useRef, useState, type CSSProperties, type RefObject } from 'react'
 import { getOrCreateTerminalRuntime, disposeTerminalRuntime, ensureTerminalDataSubscription, detachTerminalContainer, syncTerminalContainer, instances_lookup } from './terminalRuntime'
@@ -76,6 +76,8 @@ function SessionChip({
   onActivate,
   onRename,
   onKill,
+  onConfigure,
+  onToggleAutoStart,
   onDoubleClick,
 }: {
   session: TerminalSessionMeta
@@ -83,6 +85,8 @@ function SessionChip({
   onActivate: () => void
   onRename: (name: string) => void
   onKill: () => void
+  onConfigure: () => void
+  onToggleAutoStart: () => void
   onDoubleClick?: () => void
 }) {
   const [editing, setEditing] = useState(false)
@@ -122,8 +126,17 @@ function SessionChip({
       role="button"
       tabIndex={0}
       aria-pressed={active}
-      title={session.name}
+      title={
+        session.command
+          ? `${session.name}: ${session.command} (right-click to edit)`
+          : `${session.name} (right-click for launch settings)`
+      }
+      data-testid={`session-chip-${session.id}`}
       onClick={onActivate}
+      onContextMenu={(event) => {
+        event.preventDefault()
+        onConfigure()
+      }}
       onDoubleClick={() => {
         setDraft(session.name)
         setEditing(true)
@@ -141,7 +154,34 @@ function SessionChip({
           : 'border-transparent text-chatbox-tint-secondary hover:bg-chatbox-background-gray-secondary'
       }`}
     >
-      <span className="max-w-[120px] truncate">{session.name}</span>
+      {session.command && (
+        <button
+          type="button"
+          className={`flex size-5 shrink-0 items-center justify-center rounded-md border-0 bg-transparent p-0 outline-none focus-visible:ring-2 focus-visible:ring-chatbox-border-brand ${
+            session.autoStart
+              ? 'text-chatbox-tint-brand hover:text-chatbox-tint-primary'
+              : 'text-chatbox-tint-tertiary hover:text-chatbox-tint-secondary'
+          }`}
+          title={
+            session.autoStart
+              ? 'Launch on startup: on (click to turn off)' //
+              : 'Launch on startup: off (click to turn on)'
+          }
+          aria-label={session.autoStart ? 'Turn off launch on startup' : 'Turn on launch on startup'}
+          aria-pressed={Boolean(session.autoStart)}
+          data-testid={`session-power-${session.id}`}
+          onClick={(event) => {
+            event.stopPropagation()
+            onToggleAutoStart()
+          }}
+          onDoubleClick={(event) => event.stopPropagation()}
+        >
+          <ScalableIcon icon={IconPower} size={12} strokeWidth={ICON_STROKE_WIDTH} />
+        </button>
+      )}
+      <span className={`max-w-[120px] truncate ${session.autoStart ? 'text-chatbox-tint-brand' : ''}`}>
+        {session.name}
+      </span>
       <button
         type="button"
         className={`flex size-5 shrink-0 items-center justify-center rounded-md border-0 bg-transparent p-0 text-chatbox-tint-secondary outline-none hover:bg-chatbox-background-gray-secondary hover:text-chatbox-tint-primary focus-visible:ring-2 focus-visible:ring-chatbox-border-brand ${active ? '' : 'opacity-0 group-hover:opacity-100 focus-visible:opacity-100'}`}
@@ -156,6 +196,47 @@ function SessionChip({
         <ScalableIcon icon={IconX} size={12} strokeWidth={ICON_STROKE_WIDTH} />
       </button>
     </div>
+  )
+}
+
+/**
+ * Right-click editor for a session: the command line typed into the shell whenever its process
+ * starts. Launch-on-startup is toggled from the power button on the tab itself. The command
+ * applies on the next process start; a live shell is not restarted by saving.
+ */
+function SessionConfigModal({
+  session,
+  onSave,
+  onClose,
+}: {
+  session: TerminalSessionMeta
+  onSave: (command: string) => void
+  onClose: () => void
+}) {
+  const { t } = useTranslation()
+  const [command, setCommand] = useState(session.command ?? '')
+
+  return (
+    <Modal opened onClose={onClose} title={t(`Configure ${session.name}`)} centered size="md">
+      <Stack gap="sm">
+        <TextInput
+          label={t('Launch command')}
+          description={t('Typed into this shell whenever its terminal starts.')}
+          placeholder={t('e.g. H:\\strata\\lamina\\run-ai-mtp.bat')}
+          value={command}
+          onChange={(event) => setCommand(event.currentTarget.value)}
+          data-testid="session-config-command"
+        />
+        <Group justify="flex-end" mt="xs">
+          <Button variant="subtle" size="xs" onClick={onClose}>
+            {t('Cancel')}
+          </Button>
+          <Button size="xs" onClick={() => onSave(command)}>
+            {t('Save')}
+          </Button>
+        </Group>
+      </Stack>
+    </Modal>
   )
 }
 
@@ -209,13 +290,17 @@ export function TerminalView({ activeId }: { activeId: string }) {
   const [live, setLive] = useState<boolean | null>(null)
   const [nonce, setNonce] = useState(0)
   const terminal = platform.terminal
+  const meta = useTerminalStore((s) => s.sessions.find((session) => session.id === activeId))
+  const commandEnabled = Boolean(meta?.command) && Boolean(meta?.autoStart)
 
   const launch = useCallback(async () => {
     if (!terminal || !activeId) return
     const current = useTerminalStore.getState().sessions.find((s) => s.id === activeId)
-    const info = await terminal.create(activeId, current?.name ?? 'Shell', current?.cwd)
+    const info = await terminal.create(activeId, current?.name ?? 'Shell', current?.cwd, current?.command)
     if (!info) {
-      setLive(false)
+      // The process may already be running (e.g. launch-on-startup raced this activation).
+      const list = await terminal.list()
+      setLive(list.some((t) => t.id === activeId))
       return
     }
     // Recreate the view with a fresh xterm so the new shell's banner renders cleanly.
@@ -278,6 +363,27 @@ export function TerminalView({ activeId }: { activeId: string }) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [activeId, nonce])
 
+  // Power-gated launch: while this tab is open and its power toggle is on, keep the process
+  // running. Turning the toggle on starts an idle tab immediately; turning it off only stops
+  // future auto-launches, a running process is left alone.
+  useEffect(() => {
+    if (!terminal || !commandEnabled) return
+    let cancelled = false
+    void (async () => {
+      const list = await terminal.list().catch(() => [])
+      if (cancelled) return
+      if (list.some((t) => t.id === activeId)) {
+        setLive(true)
+        return
+      }
+      void launch()
+    })()
+    return () => {
+      cancelled = true
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [commandEnabled, activeId])
+
   if (!terminal) {
     return (
       <div className="flex h-full min-h-0 flex-col items-center justify-center gap-2 p-4 text-center">
@@ -317,7 +423,9 @@ export function TerminalSection({ mode }: { mode: TerminalMode }) {
   const activeId = useTerminalStore((s) => s.activeId)
   const setActive = useTerminalStore((s) => s.setActive)
   const setMode = useTerminalStore((s) => s.setMode)
+  const updateSession = useTerminalStore((s) => s.updateSession)
   const { createSession, killSession, rename, activate } = useTerminalActions()
+  const [configTarget, setConfigTarget] = useState<TerminalSessionMeta | null>(null)
 
   useEffect(() => {
     ensureTerminalDataSubscription()
@@ -336,6 +444,8 @@ export function TerminalSection({ mode }: { mode: TerminalMode }) {
               onActivate={() => activate(session.id)}
               onRename={(name) => void rename(session.id, name)}
               onKill={() => void killSession(session.id)}
+              onConfigure={() => setConfigTarget(session)}
+              onToggleAutoStart={() => updateSession(session.id, { autoStart: !session.autoStart })}
             />
           ))}
         </div>
@@ -409,6 +519,17 @@ export function TerminalSection({ mode }: { mode: TerminalMode }) {
             </div>
           )}
         </div>
+      )}
+
+      {configTarget && (
+        <SessionConfigModal
+          session={configTarget}
+          onClose={() => setConfigTarget(null)}
+          onSave={(command) => {
+            updateSession(configTarget.id, { command: command.trim() || undefined })
+            setConfigTarget(null)
+          }}
+        />
       )}
     </div>
   )

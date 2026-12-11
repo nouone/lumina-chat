@@ -165,6 +165,7 @@ export const TestId = {
     actionBarRetryBelow: 'message-action-bar-retry-below',
     actionBarEdit: 'message-action-bar-edit',
     actionBarCopy: 'message-action-bar-copy',
+    actionBarDelete: 'message-action-bar-delete',
     actionMenuRetry: 'message-action-menu-retry',
     actionMenuRetryBelow: 'message-action-menu-retry-below',
     actionMenuEdit: 'message-action-menu-edit',

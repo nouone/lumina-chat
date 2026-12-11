@@ -26,7 +26,7 @@ export const PopoverConfirm: FC<PopoverConfirmProps> = ({
     if (onConfirm) onConfirm()
   }
 
-  // cloneElement 保证传递事件，不破坏原子元素的所有 CSS
+  // cloneElement preserves events and doesn't break the original element's CSS
   let target = children
   if (isValidElement(children)) {
     const childElement = children as ReactElement<{ onClick?: (e: React.MouseEvent) => void }>
@@ -37,8 +37,8 @@ export const PopoverConfirm: FC<PopoverConfirmProps> = ({
       },
     })
   } else {
-    // 不是 react element，警告
-    console.warn('Popconfirm 的 children 需要是一个 React 元素')
+    // Not a react element; warn
+    console.warn('Popconfirm children must be a React element')
   }
 
   return (

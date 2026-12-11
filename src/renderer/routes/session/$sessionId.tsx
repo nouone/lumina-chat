@@ -146,7 +146,7 @@ function RouteComponent() {
     navigate({ to: '/', replace: true })
   }, [navigate])
 
-  // currentSession变化时（包括session settings变化），存下当前的settings作为新Session的默认值
+  // When currentSession changes (including session settings changes), save the current settings as defaults for the new session
   useEffect(() => {
     if (currentSession) {
       if (currentSession.type === 'chat' && currentSession.settings) {

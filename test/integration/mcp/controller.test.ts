@@ -49,10 +49,10 @@ describe('host-independent MCP', () => {
       })
       expect(prepared.unavailable).toEqual([])
       const result = await prepared.tools.mcp__remote__echo.execute?.(
-        { text: '共享 MCP' },
+        { text: 'Shared MCP' },
         { toolCallId: 'call', messages: [] }
       )
-      expect(result).toMatchObject({ content: [{ type: 'text', text: '共享 MCP' }], isError: false })
+      expect(result).toMatchObject({ content: [{ type: 'text', text: 'Shared MCP' }], isError: false })
       expect(createMCPController({ mobile: true, fetch }).servers.size).toBe(0)
     })
   }

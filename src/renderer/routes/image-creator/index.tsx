@@ -1,22 +1,31 @@
-import NiceModal from '@ebay/nice-modal-react'
 import {
   ActionIcon,
   Box,
   Button,
   Flex,
   Loader,
-  Menu,
+  Popover,
   ScrollArea,
   Stack,
   Text,
   Textarea,
   UnstyledButton,
 } from '@mantine/core'
+import type { ReactNode } from 'react'
 import type { ImageGeneration, ImageGenerationModel } from '@shared/types'
 import { ModelProviderEnum } from '@shared/types'
 import {
+  resolveImageModelFlavor,
+  IMAGE_PARAMETER,
+  RANDOM_SEED,
+  recommendedSettingsForFlavor,
+  summarizeImageParameters,
+  validateImageParameterValues,
+  type ImageParameterValues,
+} from '@shared/image-parameters'
+import {
   IconArrowUp,
-  IconAspectRatio,
+  IconAdjustmentsHorizontal,
   IconChevronRight,
   IconHistory,
   IconPhoto,
@@ -28,6 +37,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { JK_PAGE_NAMES } from '@/analytics/jk-events'
 import errorNoticeClasses from '@/components/common/ErrorNotice.module.css'
+import { ImageGenerationProgressIndicator } from '@/components/chat/ImageGenerationProgressIndicator'
 import { ImageModelSelect } from '@/components/ImageModelSelect'
 import { SEND_BUTTON_BLOCKED_CLASS } from '@/components/InputBox/inputSurface'
 import Page from '@/components/layout/Page'
@@ -40,6 +50,7 @@ import { resumeImageGenerationWithFollowUp } from '@/packages/chatbox-cli/image-
 import imageFailurePlaceholder from '@/static/images/errors/img-fail-placeholder.png'
 import { useAuthInfoStore } from '@/stores/authInfoStore'
 import { cancelGeneration, createAndGenerate, retryGeneration } from '@/stores/imageGenerationActions'
+import { useImageUpscale } from './-hooks/useImageUpscale'
 import {
   deleteRecord,
   IMAGE_GEN_LIST_QUERY_KEY,
@@ -49,6 +60,9 @@ import {
   useImageGenerationHistory,
   useImageGenerationRecord,
 } from '@/stores/imageGenerationStore'
+import { useImageGenerationProgress } from '@/stores/imageGenerationProgress'
+import { getModelImageSettings, imageSettingsStore } from '@/stores/imageSettingsStore'
+import { loadUserPresets, saveUserPreset, type UserPreset } from '@/stores/imagePresetsStore'
 import { lastUsedModelStore, useLastUsedModelStore } from '@/stores/lastUsedModelStore'
 import { queryClient } from '@/stores/queryClient'
 import { settingsStore, useSettingsStore } from '@/stores/settingsStore'
@@ -59,20 +73,18 @@ import { EmptyState } from './-components/EmptyState'
 import { GeneratedImagesGallery } from './-components/GeneratedImagesGallery'
 import { HistoryPanel } from './-components/HistoryPanel'
 import { ImageGenerationErrorTips } from './-components/ImageGenerationErrorTips'
-import { MobileHistoryDrawer, MobileModelDrawer, MobileRatioDrawer } from './-components/MobileDrawers'
+import { ImageSettingsPanel } from './-components/ImageSettingsPanel'
+import { MobileHistoryDrawer, MobileModelDrawer, MobileSettingsDrawer } from './-components/MobileDrawers'
 import {
   getHistoryImageModelDisplayName as resolveHistoryImageModelDisplayName,
   getImageModelDisplayName as resolveImageModelDisplayName,
 } from './-components/model-display-name'
-import {
-  getImageModelRatioOptions,
-  resolveImageModelSelection,
-  resolveImageRatioSelection,
-} from './-components/model-selection'
+import { resolveImageModelSelection } from './-components/model-selection'
 import { PromptDisplay } from './-components/PromptDisplay'
 import { ReferenceImagesPreview } from './-components/ReferenceImagesPreview'
-import { LoadingShimmer } from './-components/Shimmer'
 import { useReferenceImageDraft } from './-hooks/useReferenceImageDraft'
+import { usePersistedParameterValues } from './-hooks/usePersistedParameterValues'
+import { useImageParameterCapabilities } from './-hooks/useImageParameterCapabilities'
 
 const log = getLogger('image-creator')
 
@@ -81,19 +93,22 @@ export const Route = createFileRoute('/image-creator/')({
 })
 
 /* ============================================
-   Input Toolbar (Model/Ratio/Reference buttons)
+   Input Toolbar (Model/Settings/Reference buttons)
    ============================================ */
 
 interface InputToolbarProps {
   isSmallScreen: boolean
   modelGroups: ImageModelGroup[]
   modelDisplayName: string
-  selectedRatio: string
-  ratioOptions: string[]
+  hasSettings: boolean
+  settingsPanel: ReactNode
+  /** Compact "size · steps · sampler" summary shown while the panel is closed. */
+  summaryChip?: string
+  settingsMenuOpen: boolean
+  onSettingsOpenChange: (open: boolean) => void
   onModelDrawerOpen: () => void
-  onRatioDrawerOpen: () => void
-  onRatioSelect: (ratio: string) => void
   onModelSelect: (provider: string, model: string) => void
+  onSettingsOpen: () => void
   onAddReference: () => void
   onNewCreation: () => void
 }
@@ -102,12 +117,14 @@ function InputToolbar({
   isSmallScreen,
   modelGroups,
   modelDisplayName,
-  selectedRatio,
-  ratioOptions,
+  hasSettings,
+  settingsPanel,
+  summaryChip,
+  settingsMenuOpen,
+  onSettingsOpenChange,
   onModelDrawerOpen,
-  onRatioDrawerOpen,
-  onRatioSelect,
   onModelSelect,
+  onSettingsOpen,
   onAddReference,
   onNewCreation,
 }: InputToolbarProps) {
@@ -141,40 +158,66 @@ function InputToolbar({
           </ImageModelSelect>
         )}
 
-        {/* Ratio Select */}
-        {isSmallScreen ? (
-          <UnstyledButton
-            onClick={onRatioDrawerOpen}
-            className="flex items-center gap-1 px-2 py-1 rounded-lg hover:bg-[var(--chatbox-background-tertiary)] transition-colors"
-          >
-            <IconAspectRatio size={16} className="text-[var(--chatbox-tint-secondary)]" />
-            <Text size="sm" className="text-[var(--chatbox-tint-secondary)]">
-              {selectedRatio}
-            </Text>
-            <IconChevronRight size={14} className="text-[var(--chatbox-tint-tertiary)] rotate-90" />
-          </UnstyledButton>
-        ) : (
-          <Menu position="top" withinPortal shadow="md" radius="lg">
-            <Menu.Target>
-              <UnstyledButton className="flex items-center gap-1 px-2 py-1 rounded-lg hover:bg-[var(--chatbox-background-tertiary)] transition-colors">
-                <IconAspectRatio size={16} className="text-[var(--chatbox-tint-secondary)]" />
-                <Text size="sm" className="text-[var(--chatbox-tint-secondary)]">
-                  {selectedRatio}
+        {/* Generation Settings */}
+        {hasSettings &&
+          (isSmallScreen ? (
+            <UnstyledButton
+              onClick={onSettingsOpen}
+              aria-label={t('Image Settings')}
+              className="flex items-center px-2 py-1 rounded-lg hover:bg-[var(--chatbox-background-tertiary)] transition-colors"
+            >
+              <IconAdjustmentsHorizontal size={16} className="text-[var(--chatbox-tint-secondary)]" />
+            </UnstyledButton>
+          ) : (
+            <Flex align="center" gap={4}>
+              {/* Popover, not Menu: Menu treats clicks in the panel's portaled select
+                  dropdowns as outside clicks and hijacks arrow keys/typing for item
+                  navigation, so selects could not be changed. A fade transition keeps
+                  the dropdown transform-free, so the fixed-position select menus inside
+                  the panel are not clipped by its scroll area. */}
+              <Popover
+                position="top"
+                offset={10}
+                zIndex={400}
+                shadow="md"
+                opened={settingsMenuOpen}
+                onChange={onSettingsOpenChange}
+                transitionProps={{ transition: 'fade', duration: 120 }}
+                closeOnEscape={false}
+                trapFocus={false}
+              >
+                <Popover.Target>
+                  <UnstyledButton
+                    aria-label={t('Image Settings')}
+                    aria-expanded={settingsMenuOpen}
+                    onClick={() => onSettingsOpenChange(!settingsMenuOpen)}
+                    className="flex items-center px-2 py-1 rounded-lg hover:bg-[var(--chatbox-background-tertiary)] transition-colors"
+                  >
+                    <IconAdjustmentsHorizontal size={16} className="text-[var(--chatbox-tint-secondary)]" />
+                  </UnstyledButton>
+                </Popover.Target>
+                {/* The panel paints its own themed surface; the dropdown only frames it. */}
+                <Popover.Dropdown
+                  p={0}
+                  style={{
+                    background: 'var(--chatbox-background-secondary)',
+                    border: '1px solid var(--chatbox-border-primary)',
+                    borderRadius: 14,
+                    overflow: 'hidden',
+                    boxShadow: '0 16px 40px rgb(0 0 0 / 0.35), 0 2px 6px rgb(0 0 0 / 0.2)',
+                  }}
+                >
+                  {settingsPanel}
+                </Popover.Dropdown>
+              </Popover>
+              {/* Closed-panel summary: settings visible without opening the panel. */}
+              {!settingsMenuOpen && summaryChip && (
+                <Text size="xs" c="chatbox-tertiary" data-testid="image-settings-chip">
+                  {summaryChip}
                 </Text>
-                <IconChevronRight size={14} className="text-[var(--chatbox-tint-tertiary)] rotate-90" />
-              </UnstyledButton>
-            </Menu.Target>
-            <Menu.Dropdown className="!rounded-lg" style={{ minWidth: 100 }}>
-              {ratioOptions.map((ratio) => (
-                <Menu.Item key={ratio} onClick={() => onRatioSelect(ratio)} className="!rounded-lg">
-                  <Text size="sm" fw={500} ta="center">
-                    {ratio}
-                  </Text>
-                </Menu.Item>
-              ))}
-            </Menu.Dropdown>
-          </Menu>
-        )}
+              )}
+            </Flex>
+          ))}
 
         {/* Reference Image Button */}
         <UnstyledButton
@@ -257,25 +300,100 @@ function ImageCreatorPage() {
   )
   const selectedProvider = selection?.provider ?? ''
   const selectedModel = selection?.model ?? ''
-  const [selectedRatio, setSelectedRatio] = useState<string>('auto')
   const [showModelDrawer, setShowModelDrawer] = useState(false)
-  const [showRatioDrawer, setShowRatioDrawer] = useState(false)
 
-  const selectedModelCapabilities = useMemo(
-    () =>
-      imageModelGroups
-        .find((group) => group.providerId === selectedProvider)
-        ?.models.find((model) => model.modelId === selectedModel)?.capabilities,
-    [imageModelGroups, selectedProvider, selectedModel]
+  // Capability-driven settings: detection refines the panel per provider/model,
+  // and every choice persists independently for that pair.
+  const selectedGroup = imageModelGroups.find((group) => group.providerId === selectedProvider)
+  const resolvedParameters = useImageParameterCapabilities(
+    selectedProvider,
+    selectedModel,
+    selectedGroup?.isCustom ?? false
   )
-  const ratioOptions = useMemo(
-    () => getImageModelRatioOptions(selectedModel, selectedModelCapabilities),
-    [selectedModel, selectedModelCapabilities]
+  const { paramState, setParamState } = usePersistedParameterValues(
+    selectedProvider,
+    selectedModel,
+    resolvedParameters?.defaults
   )
+  const parameterValues = paramState.values
+
+  const handleResetSettings = useCallback(() => {
+    setParamState((prev) => ({ ...prev, values: { ...(resolvedParameters?.defaults ?? {}) } }))
+    if (selectedProvider && selectedModel) {
+      imageSettingsStore.getState().resetModelSettings(selectedProvider, selectedModel)
+    }
+  }, [resolvedParameters, selectedProvider, selectedModel, setParamState])
+
+  // Model flavor drives base resolution, presets and the recommendation offer.
+  // The engine's reported model file wins over the configured model ID, which is
+  // often a generic label (e.g. "Stable Diffusion 1.5" serving a Krea Turbo merge).
+  const loadedModel = resolvedParameters?.loadedModel
+  const flavor = useMemo(() => resolveImageModelFlavor(selectedModel, loadedModel), [selectedModel, loadedModel])
+
+  // User-saved presets (localStorage-backed, best-effort).
+  const [userPresets, setUserPresets] = useState<UserPreset[]>(() => loadUserPresets())
+  const handleApplyPreset = useCallback(
+    (values: ImageParameterValues) => {
+      setParamState((prev) => ({ ...prev, values: { ...prev.values, ...values } }))
+    },
+    [setParamState]
+  )
+  const handleSavePreset = useCallback(
+    (name: string) => {
+      setUserPresets(saveUserPreset(name, parameterValues))
+    },
+    [parameterValues]
+  )
+
+  // After a model switch, offer the recommended settings instead of silently
+  // overwriting the user's persisted values.
+  const [recommendation, setRecommendation] = useState<{ label: string; hint?: string } | null>(null)
+  useEffect(() => {
+    if (!selectedProvider || !selectedModel) {
+      setRecommendation(null)
+      return
+    }
+    const persisted = getModelImageSettings(selectedProvider, selectedModel)
+    if (!persisted?.values || !Object.keys(persisted.values).length) {
+      setRecommendation(null)
+      return
+    }
+    const rec = recommendedSettingsForFlavor(flavor)
+    const differs = Object.entries(rec.values).some(([key, value]) => persisted.values[key] !== value)
+    setRecommendation(
+      differs ? { label: `Apply recommended settings for ${selectedModel}?`, hint: rec.hint } : null
+    )
+  }, [selectedProvider, selectedModel, flavor])
+  const handleApplyRecommendation = useCallback(() => {
+    const rec = recommendedSettingsForFlavor(flavor)
+    setParamState((prev) => ({ ...prev, values: { ...prev.values, ...rec.values } }))
+    setRecommendation(null)
+  }, [flavor, setParamState])
+  const handleDismissRecommendation = useCallback(() => setRecommendation(null), [])
+
+  // Closed-panel summary chip: size, steps and sampler at a glance.
+  const summaryChip = useMemo(() => {
+    const parts: string[] = []
+    const width = parameterValues[IMAGE_PARAMETER.width]
+    const height = parameterValues[IMAGE_PARAMETER.height]
+    if (typeof width === 'number' && typeof height === 'number') parts.push(`${width}\u00d7${height}`)
+    const steps = parameterValues[IMAGE_PARAMETER.sampleSteps]
+    if (typeof steps === 'number') parts.push(`${steps} steps`)
+    const sampler = parameterValues[IMAGE_PARAMETER.sampler]
+    if (typeof sampler === 'string' && sampler) parts.push(sampler)
+    return parts.length ? parts.join(' \u00b7 ') : undefined
+  }, [parameterValues])
+
+  const [showSettings, setShowSettings] = useState(false)
+  const [settingsMenuOpen, setSettingsMenuOpen] = useState(false)
 
   const currentGeneratingId = useCurrentGeneratingId()
   const currentRecordId = useCurrentRecordId()
   const { data: currentRecord } = useImageGenerationRecord(currentRecordId)
+  const progressUpdate = useImageGenerationProgress(currentRecord?.id)
+
+  // Standalone ESRGAN upscale of finished images (hidden when the server has no upscale model).
+  const { onUpscale: handleUpscaleImage, upscalingKey } = useImageUpscale(currentRecord)
 
   const {
     data: historyData,
@@ -289,26 +407,41 @@ function ImageCreatorPage() {
     return historyData?.pages.flatMap((page) => page.items) ?? []
   }, [historyData])
 
+  // Most recent reusable seed (any completed generation with a fixed seed).
+  const lastSeed = useMemo(() => {
+    for (const record of historyCache) {
+      const seed = record.parameters?.[IMAGE_PARAMETER.seed]
+      if (typeof seed === 'number' && seed > RANDOM_SEED) return seed
+    }
+    return undefined
+  }, [historyCache])
+
   const isCurrentlyGenerating = currentGeneratingId !== null
 
   const fileInputRef = useRef<HTMLInputElement>(null)
   const textareaRef = useRef<HTMLTextAreaElement>(null)
 
-  useEffect(() => {
-    setSelectedRatio((prev) => resolveImageRatioSelection(prev, ratioOptions))
-  }, [ratioOptions])
-
   const handleModelSelect = useCallback(
     (provider: string, model: string) => {
       lastUsedModelStore.getState().setPictureModel(provider, model)
-
-      const capabilities = imageModelGroups
-        .find((group) => group.providerId === provider)
-        ?.models.find((option) => option.modelId === model)?.capabilities
-      const newRatioOptions = getImageModelRatioOptions(model, capabilities)
-      setSelectedRatio((prev) => resolveImageRatioSelection(prev, newRatioOptions))
     },
-    [imageModelGroups]
+    []
+  )
+
+  const handleParameterChange = useCallback(
+    (key: string, value: string | number | undefined) => {
+      setParamState((prev) => {
+        const next = { ...prev.values }
+        if (value === undefined || value === '') delete next[key]
+        else next[key] = value
+        // The settings panel owns the ratio/dimension interplay: choosing a
+        // ratio fills W/H, hand-typed dimensions mark the ratio custom, and
+        // the swap control commits swapped values. Explicit dimensions win on
+        // the service side.
+        return { ...prev, values: next }
+      })
+    },
+    [setParamState]
   )
 
   const handleSubmit = useCallback(async () => {
@@ -323,16 +456,27 @@ function ImageCreatorPage() {
       return
     }
 
+    // Only validated, supported parameters reach the provider; batch count
+    // drives the record's image count, the aspect ratio (when the panel
+    // exposes one) becomes the record's aspect ratio, and the rest map
+    // through the service.
+    const validated = validateImageParameterValues(resolvedParameters?.definitions ?? [], parameterValues)
+    const negativePromptValue = validated[IMAGE_PARAMETER.negativePrompt]
+    const batchCount = validated[IMAGE_PARAMETER.batchCount]
+    const aspectRatioValue = validated[IMAGE_PARAMETER.aspectRatio]
+
     try {
       const submission = beginSubmission()
       try {
         await createAndGenerate(
           {
             prompt: prompt.trim(),
+            negativePrompt: typeof negativePromptValue === 'string' ? negativePromptValue : undefined,
             referenceImages: submission.referenceImages,
             model: { provider: selectedProvider, modelId: selectedModel },
-            imageGenerateNum: 1,
-            aspectRatio: selectedRatio,
+            imageGenerateNum: typeof batchCount === 'number' ? batchCount : 1,
+            aspectRatio: typeof aspectRatioValue === 'string' ? aspectRatioValue : 'auto',
+            parameters: Object.keys(validated).length ? validated : undefined,
             parentIds: submission.parentIds.length > 0 ? submission.parentIds : undefined,
           },
           { onRecordCreated: submission.commit }
@@ -345,7 +489,7 @@ function ImageCreatorPage() {
     } catch (error) {
       log.error('Failed to generate image:', error)
     }
-  }, [prompt, beginSubmission, selectedProvider, selectedModel, selectedRatio, isCurrentlyGenerating, t])
+  }, [prompt, beginSubmission, selectedProvider, selectedModel, isCurrentlyGenerating, t, resolvedParameters, parameterValues])
 
   const handleQuickPromptSubmit = useCallback(
     async (quickPrompt: string) => {
@@ -378,20 +522,6 @@ function ImageCreatorPage() {
     [selectedProvider, selectedModel, isCurrentlyGenerating, t]
   )
 
-  const handleReportGeneratedImage = useCallback(async (record: ImageGeneration) => {
-    const contentId = [
-      `Image generation prompt: ${record.prompt}`,
-      `Record ID: ${record.id}`,
-      record.taskId ? `Task ID: ${record.taskId}` : undefined,
-      record.generatedImages.length > 0 ? `Images: ${record.generatedImages.join(', ')}` : undefined,
-      `Model: ${record.model.provider}/${record.model.modelId}`,
-    ]
-      .filter((item): item is string => Boolean(item))
-      .join('\n')
-
-    await NiceModal.show('report-content', { contentId })
-  }, [])
-
   const handleHistoryClick = useCallback(
     async (record: ImageGeneration) => {
       imageGenerationStore.getState().setCurrentRecordId(record.id)
@@ -423,6 +553,33 @@ function ImageCreatorPage() {
       log.error('Failed to delete record:', error)
     }
   }, [])
+
+  const settingsPanel = (
+    <ImageSettingsPanel
+      definitions={resolvedParameters?.definitions ?? []}
+      values={parameterValues}
+      onChange={handleParameterChange}
+      onReset={handleResetSettings}
+      referenceImageCount={referenceImages.length}
+      reuseSeed={lastSeed}
+      onReuseSeed={
+        lastSeed !== undefined ? () => handleParameterChange(IMAGE_PARAMETER.seed, lastSeed) : undefined
+      }
+      onClose={() => {
+        setSettingsMenuOpen(false)
+        setShowSettings(false)
+      }}
+      flavor={flavor}
+      recommendation={recommendation}
+      onApplyRecommendation={handleApplyRecommendation}
+      onDismissRecommendation={handleDismissRecommendation}
+      userPresets={userPresets}
+      onApplyPreset={handleApplyPreset}
+      onSavePreset={handleSavePreset}
+      compact={isSmallScreen}
+    />
+  )
+  const hasSettings = (resolvedParameters?.definitions.length ?? 0) > 0
 
   const getImageModelDisplayName = useCallback(
     (model: ImageGenerationModel) => resolveImageModelDisplayName(model, { imageModelGroups, providers }),
@@ -478,7 +635,9 @@ function ImageCreatorPage() {
               {currentRecord && (
                 <Stack gap="lg" className="animate-in fade-in duration-300">
                   {currentRecord.status === 'generating' && currentRecord.generatedImages.length === 0 && (
-                    <LoadingShimmer />
+                    <Flex justify="center" w="100%">
+                      <ImageGenerationProgressIndicator update={progressUpdate} />
+                    </Flex>
                   )}
 
                   {currentRecord.status === 'error' && currentRecord.generatedImages.length === 0 && (
@@ -493,7 +652,8 @@ function ImageCreatorPage() {
                         images={currentRecord.generatedImages}
                         thumbnails={currentRecord.generatedImageThumbnails}
                         onUseAsReference={(urlOrKey) => handleUseAsReference(urlOrKey, currentRecord.id)}
-                        onReport={() => void handleReportGeneratedImage(currentRecord)}
+                        onUpscale={handleUpscaleImage}
+                        upscalingKey={upscalingKey}
                       />
                     </Flex>
                   )}
@@ -502,6 +662,7 @@ function ImageCreatorPage() {
                     prompt={currentRecord.prompt}
                     modelDisplayName={getImageModelDisplayName(currentRecord.model)}
                     referenceImageCount={currentRecord.referenceImages.length}
+                    parametersSummary={summarizeImageParameters(currentRecord.parameters)}
                   />
 
                   {currentRecord.status !== 'done' && currentRecord.taskId && !isCurrentlyGenerating && (
@@ -611,12 +772,14 @@ function ImageCreatorPage() {
                     isSmallScreen={isSmallScreen}
                     modelGroups={imageModelGroups}
                     modelDisplayName={modelDisplayName}
-                    selectedRatio={selectedRatio}
-                    ratioOptions={ratioOptions}
+                    hasSettings={hasSettings}
+                    settingsPanel={settingsPanel}
+                    summaryChip={summaryChip}
+                    settingsMenuOpen={settingsMenuOpen}
+                    onSettingsOpenChange={setSettingsMenuOpen}
                     onModelDrawerOpen={() => setShowModelDrawer(true)}
-                    onRatioDrawerOpen={() => setShowRatioDrawer(true)}
-                    onRatioSelect={setSelectedRatio}
                     onModelSelect={handleModelSelect}
+                    onSettingsOpen={() => setShowSettings(true)}
                     onAddReference={() => fileInputRef.current?.click()}
                     onNewCreation={handleNewCreation}
                   />
@@ -676,13 +839,7 @@ function ImageCreatorPage() {
               onSelect={handleModelSelect}
             />
 
-            <MobileRatioDrawer
-              open={showRatioDrawer}
-              onOpenChange={setShowRatioDrawer}
-              options={ratioOptions}
-              selectedRatio={selectedRatio}
-              onSelect={setSelectedRatio}
-            />
+            <MobileSettingsDrawer open={showSettings} onOpenChange={setShowSettings} panel={settingsPanel} />
           </>
         )}
       </Flex>

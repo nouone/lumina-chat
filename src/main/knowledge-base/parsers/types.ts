@@ -10,7 +10,7 @@ export interface ParserFileMeta {
 }
 
 /**
- * 策略模式统一解析器接口
+ * Strategy-pattern unified parser interface
  */
 export interface DocumentParser {
   readonly type: DocumentParserType

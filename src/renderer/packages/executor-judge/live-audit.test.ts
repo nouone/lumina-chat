@@ -28,7 +28,7 @@
 import fs from 'node:fs'
 import { describe, it, expect, vi } from 'vitest'
 import type { ModelInterface, ModelStreamPart } from '@shared/models/types'
-import type { ModelDependencies } from '@shared/types/adapters'
+import type { ApiRequestOptions, ModelDependencies } from '@shared/types/adapters'
 import type { ModelMessage, ToolSet } from 'ai'
 import { jsonSchema } from 'ai'
 import CustomOpenAI from '@shared/providers/definitions/models/custom-openai'
@@ -85,7 +85,8 @@ const sdkFinishes: SdkFinishUsage[] = []
 function makeDeps(role: 'executor' | 'judge'): ModelDependencies {
   return {
     request: {
-      apiRequest: vi.fn(async (params: { url: string; method?: string; body?: string; signal?: AbortSignal }) => {
+      fetchWithOptions: vi.fn((url: string, init?: RequestInit) => fetch(url, init)),
+      apiRequest: vi.fn(async (params: ApiRequestOptions) => {
         const entry: LoggedRequest = {
           role,
           seq: loggedRequests.length + 1,
@@ -94,7 +95,7 @@ function makeDeps(role: 'executor' | 'judge'): ModelDependencies {
           labelSent: false,
         }
         try {
-          const parsed = JSON.parse(params.body ?? '{}') as Record<string, unknown>
+          const parsed = JSON.parse(typeof params.body === 'string' ? params.body : '{}') as Record<string, unknown>
           entry.labelSent = typeof parsed.lamina_conversation_id === 'string' && parsed.lamina_conversation_id === LABEL
         } catch {
           /* body not inspectable; keep the entry */
@@ -103,9 +104,9 @@ function makeDeps(role: 'executor' | 'judge'): ModelDependencies {
         try {
           const res = await fetch(params.url, {
             method: params.method ?? 'GET',
-            headers: params.headers as Record<string, string> | undefined,
+            headers: params.headers,
             body: params.body,
-            ...(params.signal ? { signal: params.signal } : {}),
+            ...(params.signal ? { signal: params.signal as AbortSignal } : {}),
           })
           return res
         } finally {
@@ -145,7 +146,7 @@ function makeModel(role: 'executor' | 'judge'): ModelInterface {
       )) {
         if (part.type === 'finish-step') {
           const usage = (part as { usage?: Record<string, any> }).usage
-          const perf = (part as { performance?: Record<string, number | undefined> }).performance
+          const perf = (part as unknown as { performance?: Record<string, number | undefined> }).performance
           const timing = (part as { providerMetadata?: Record<string, any> }).providerMetadata
             ?.chatboxEngineTiming
           sdkSteps.push({

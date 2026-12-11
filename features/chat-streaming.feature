@@ -1,115 +1,115 @@
 @P0 @chat
-Feature: 聊天会话流式消息
+Feature: Streaming messages in a chat session
 
-  作为用户，我发送消息后，
-  应该看到 AI 助手的回复以流式方式逐步显示，
-  包括文本、推理过程、工具调用结果和内联图片。
+  As a user, after I send a message,
+  I should see the AI assistant's reply appear progressively in a streaming fashion,
+  including text, reasoning, tool call results, and inline images.
 
   Background:
-    Given 用户已打开应用 (http://localhost:1212)
-    And 用户已配置好至少一个可用的 AI 模型
+    Given the user has opened the app (http://localhost:1212)
+    And the user has configured at least one working AI model
 
   # ============================================
-  #  基础文本流式响应
+  #  Basic text streaming response
   # ============================================
 
   @CHAT-STREAM-001
-  Scenario: 发送文本消息并接收流式回复
-    Given 用户在会话列表中创建了一个新的聊天会话
-    When 用户在输入框 (placeholder: "Type your question here...") 中输入 "你好，请做一下自我介绍"
-    And 用户点击发送按钮或按下 Enter 键
-    Then 应该在消息列表中看到用户消息气泡，显示 "你好，请做一下自我介绍"
-    And 助手消息区域应该出现加载指示器 (Loader 转圈动画)
-    And 助手消息的文本内容应该逐步增长，而不是一次性出现
-    And 流式响应完成后，加载指示器应该消失
-    And 助手消息应该包含完整的 Markdown 渲染文本
+  Scenario: Send a text message and receive a streaming reply
+    Given the user created a new chat session in the session list
+    When the user types "Hello, please introduce yourself" in the input box (placeholder: "Type your question here...")
+    And the user clicks the send button or presses Enter
+    Then the user message bubble should appear in the message list, showing "Hello, please introduce yourself"
+    And a loading indicator (Loader spinner animation) should appear in the assistant message area
+    And the assistant message text should grow progressively instead of appearing all at once
+    And after the streaming response completes, the loading indicator should disappear
+    And the assistant message should contain the fully rendered Markdown text
 
   @CHAT-STREAM-002
-  Scenario: 流式响应过程中可以停止生成
-    Given 用户已发送一条消息，助手正在流式生成回复
-    When 用户点击停止按钮 (在助手消息区域的加载指示器附近)
-    Then 流式生成应该立即停止
-    And 已接收到的部分文本应该保留显示
-    And 加载指示器应该消失
+  Scenario: Stop generation during a streaming response
+    Given the user has sent a message and the assistant is streaming a reply
+    When the user clicks the stop button (near the loading indicator in the assistant message area)
+    Then streaming generation should stop immediately
+    And the partially received text should remain visible
+    And the loading indicator should disappear
 
   # ============================================
-  #  推理过程 (Reasoning/Thinking)
+  #  Reasoning/Thinking
   # ============================================
 
   @CHAT-STREAM-003
-  Scenario: 显示模型的推理过程
-    Given 用户使用的模型支持推理输出 (如 Claude/DeepSeek 等带 thinking 的模型)
-    When 用户发送一条需要复杂推理的消息，如 "9.11和9.8哪个大？仔细想想"
-    Then 助手消息中应该先出现推理区域 (ReasoningContentUI 组件，可折叠区块)
-    And 推理区域应该显示推理文本内容
-    And 推理区域展示推理耗时 (duration)
-    And 推理完成后，下方应该接续显示最终的文本回答
+  Scenario: Show the model's reasoning process
+    Given the user's model supports reasoning output (e.g. Claude/DeepSeek models with thinking)
+    When the user sends a message requiring complex reasoning, e.g. "Which is larger, 9.11 or 9.8? Think carefully"
+    Then a reasoning area should appear in the assistant message (ReasoningContentUI component, a collapsible block)
+    And the reasoning area should display the reasoning text
+    And the reasoning area should show the reasoning duration
+    And after reasoning completes, the final text answer should appear below it
 
   @CHAT-STREAM-004
-  Scenario: 推理区域可以折叠和展开
-    Given 助手消息中包含推理区域
-    When 用户点击推理区域的折叠按钮
-    Then 推理文本应该被折叠隐藏
-    When 用户再次点击推理区域
-    Then 推理文本应该重新展开显示
+  Scenario: Collapse and expand the reasoning area
+    Given the assistant message contains a reasoning area
+    When the user clicks the collapse button of the reasoning area
+    Then the reasoning text should be collapsed and hidden
+    When the user clicks the reasoning area again
+    Then the reasoning text should expand again
 
   # ============================================
-  #  工具调用 (Tool Call)
+  #  Tool Call
   # ============================================
 
   @CHAT-STREAM-005
-  Scenario: 显示网页搜索工具调用过程
-    Given 用户已开启网页浏览功能 (Web Browsing)
-    And 用户使用的模型支持工具调用
-    When 用户发送 "今天北京天气如何" 这类需要实时信息的消息
-    Then 助手消息中应该出现工具调用部件 (ToolCallPartUI)
-    And 工具调用部件应该先显示 "call" 状态 (正在调用)
-    And 调用完成后应该更新为 "result" 状态，并显示搜索结果
-    And 最终文本回答应该基于搜索结果生成
+  Scenario: Show a web search tool call process
+    Given the user has enabled Web Browsing
+    And the user's model supports tool calls
+    When the user sends a message needing real-time information, e.g. "What is the weather in Beijing today"
+    Then a tool call part should appear in the assistant message (ToolCallPartUI)
+    And the tool call part should first show the "call" state (calling)
+    And after the call completes it should update to the "result" state and show the search results
+    And the final text answer should be generated based on the search results
 
   @CHAT-STREAM-006
-  Scenario: 工具调用失败时显示错误状态
-    Given 用户已开启网页浏览功能
-    And 网络连接异常或工具调用失败
-    When 用户发送需要工具调用的消息
-    Then 工具调用部件应该显示 "error" 状态
-    And 应该包含错误信息描述
+  Scenario: Show an error state when a tool call fails
+    Given the user has enabled Web Browsing
+    And the network connection fails or the tool call fails
+    When the user sends a message requiring a tool call
+    Then the tool call part should show the "error" state
+    And it should contain an error message description
 
   # ============================================
-  #  内联图片 (模型返回图片)
+  #  Inline images (model-returned images)
   # ============================================
 
   @CHAT-STREAM-007
-  Scenario: 显示模型返回的内联图片
-    Given 用户使用的模型支持在流式响应中返回图片 (如 Gemini 图片生成)
-    When 用户发送 "画一只猫" 之类的图片请求
-    Then 助手消息中应该出现图片元素
-    And 图片应该正确加载显示 (不是 broken image 图标)
-    And 点击图片应该能够放大查看 (PhotoSwipe gallery)
+  Scenario: Show an inline image returned by the model
+    Given the user's model supports returning images in a streaming response (e.g. Gemini image generation)
+    When the user sends an image request like "Draw a cat"
+    Then an image element should appear in the assistant message
+    And the image should load and display correctly (not a broken image icon)
+    And clicking the image should open an enlarged view (PhotoSwipe gallery)
 
   # ============================================
-  #  消息操作
+  #  Message actions
   # ============================================
 
   @CHAT-STREAM-008
-  Scenario: 重新生成助手回复
-    Given 助手已完成一条回复
-    When 用户hover助手消息，点击 "Reply Again" 按钮
-    Then 应该创建新的分支 (fork)
-    And 助手应该重新生成回复
-    And 新回复应该以流式方式显示
+  Scenario: Regenerate the assistant reply
+    Given the assistant has completed a reply
+    When the user hovers the assistant message and clicks the "Reply Again" button
+    Then a new branch (fork) should be created
+    And the assistant should regenerate the reply
+    And the new reply should be displayed in a streaming fashion
 
   @CHAT-STREAM-009
-  Scenario: 复制助手回复内容
-    Given 助手已完成一条回复
-    When 用户hover助手消息，点击 "copy" 按钮
-    Then 应该显示 "copied to clipboard" 提示
-    And 剪贴板中应该包含助手回复的纯文本内容
+  Scenario: Copy the assistant reply content
+    Given the assistant has completed a reply
+    When the user hovers the assistant message and clicks the "copy" button
+    Then a "copied to clipboard" hint should be displayed
+    And the clipboard should contain the plain text of the assistant reply
 
   @CHAT-STREAM-010
-  Scenario: 删除消息
-    Given 会话中有至少一条用户消息和一条助手消息
-    When 用户点击消息的更多操作菜单 (三点图标)
-    And 选择 "delete" 选项并确认
-    Then 该消息应该从会话中移除
-    And 消息列表应该立即更新
+  Scenario: Delete a message
+    Given the session has at least one user message and one assistant message
+    When the user clicks the message's more-actions menu (three-dot icon)
+    And selects the "delete" option and confirms
+    Then the message should be removed from the session
+    And the message list should update immediately

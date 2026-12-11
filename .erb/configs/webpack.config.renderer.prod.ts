@@ -39,7 +39,7 @@ const configuration: webpack.Configuration = {
   output: {
     path: webpackPaths.distRendererPath,
     publicPath: process.env.CHATBOX_BUILD_PLATFORM === 'web' ? '/' : './',
-    filename: 'assets/js/[name].[contenthash].js', // JS文件放在assets/js目录下
+    filename: 'assets/js/[name].[contenthash].js', // JS files go in the assets/js directory
     library: {
       type: 'umd',
     },
@@ -80,7 +80,7 @@ const configuration: webpack.Configuration = {
         test: /\.(woff|woff2|eot|ttf|otf)$/i,
         type: 'asset/resource',
         generator: {
-          filename: 'assets/fonts/[name].[hash][ext]', // 字体资源放在assets/fonts目录下
+          filename: 'assets/fonts/[name].[hash][ext]', // Font assets go in the assets/fonts directory
         },
       },
       // Images
@@ -88,7 +88,7 @@ const configuration: webpack.Configuration = {
         test: /\.(png|jpg|jpeg|gif)$/i,
         type: 'asset/resource',
         generator: {
-          filename: 'assets/images/[name].[hash][ext]', // 图片资源放在assets/images目录下
+          filename: 'assets/images/[name].[hash][ext]', // Image assets go in the assets/images directory
         },
       },
       // SVG
@@ -141,7 +141,7 @@ const configuration: webpack.Configuration = {
     }),
 
     new MiniCssExtractPlugin({
-      filename: '[name].[contenthash].css', // CSS文件放在assets/css目录下 - 又不放了，因为这样会导致非web端的字体文件引用路径出错
+      filename: '[name].[contenthash].css', // CSS files go in the assets/css directory - actually not, because that breaks font file reference paths on non-web platforms
     }),
 
     new BundleAnalyzerPlugin({
@@ -168,21 +168,21 @@ const configuration: webpack.Configuration = {
     new webpack.DefinePlugin({
       'process.type': '"renderer"',
     }),
-    // 禁用混淆，加快构建速度
+    // Disable obfuscation to speed up the build
     // new JavaScriptObfuscator({
     //   optionsPreset: 'default',
-    //   // 太卡了
+    //   // Too laggy
     //   // controlFlowFlattening: true,
     //   // controlFlowFlatteningThreshold: 0.1,
 
-    //   // 默认的变量名混淆，可能被误报为恶意代码
+    //   // Default variable-name obfuscation may be falsely flagged as malicious code
     //   identifierNamesGenerator: 'mangled-shuffled',
-    //   // 这些静态字符串混淆后，很可能被误报为恶意代码
+    //   // Obfuscated static strings are likely to be falsely flagged as malicious code
     //   exclude: ['initial_data.ts', 'initial_data.js'],
 
     //   numbersToExpressions: true,
-    //   // 保护前端代码不被偷到其他地方部署
-    //   // 迁移过程中，暂时关闭保护
+    //   // Protect frontend code from being stolen and deployed elsewhere
+    //   // Temporarily disable protection during migration
     //   // domainLock: ['localhost', ".chatboxai.app", ".chatboxai.com", ".chatboxapp.xyz", "chatbox-pro.pages.dev"],
     //   // domainLockRedirectUrl: 'https://chatboxai.app',
     //   sourceMap: true,

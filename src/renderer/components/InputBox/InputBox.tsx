@@ -396,7 +396,7 @@ const InputBox = forwardRef<InputBoxRef, InputBoxProps>(
 
     const skillMenuOpen = skillCommandQuery !== null && matchingInputSkills.length > 0 && !isAwaitingPauseDecision
 
-    // Floating UI autoUpdate：跟随 anchor（含纯 position 变化的响应式过渡），替代手写 RO/rAF 状态机
+    // Floating UI autoUpdate: follows the anchor (including reactive transitions with pure position changes), replacing the hand-written RO/rAF state machine
     useLayoutEffect(() => {
       if (!skillMenuOpen) return
       const reference = skillMenuAnchorRef.current
@@ -902,7 +902,7 @@ const InputBox = forwardRef<InputBoxRef, InputBoxProps>(
     useImperativeHandle(
       ref,
       () => ({
-        // 暂时并没有用到，还是使用了之前atom的方案
+        // Not used for now; still using the previous atom-based approach
         setQuote: (data) => {
           messageInputFieldRef.current?.setValue((prev) => `${prev}\n\n${data}`)
           dom.focusMessageInput()
@@ -1151,9 +1151,9 @@ const InputBox = forwardRef<InputBoxRef, InputBoxProps>(
         const isSendShortcut = isPressedHash[shortcuts.inputBoxSendMessage]
         const isSendWithoutResponseShortcut = isPressedHash[shortcuts.inputBoxSendMessageWithoutResponse]
 
-        // 排队发送时 Cmd/Ctrl+Enter 直接插话：有草稿就把它作为插话入队，由正在
-        // 生成的回复在下一步消费；输入框为空则把队列里的第一条消息变为插话。
-        // 没有正在进行的回复时该组合键保持原有语义（发送/不生成回复）。
+        // When sending is queued, Cmd/Ctrl+Enter interjects directly: if there's a draft, enqueue it as an interjection, consumed by the
+        // reply being generated in the next step; if the input box is empty, turn the first queued message into an interjection.
+        // When no reply is in progress, the combination keeps its original meaning (send / don't generate a reply).
         const isSteerShortcut = isPressedHash['CommandOrControl+Enter']
         if (isSteerShortcut && steeringEnabled && generating && currentSessionId) {
           event.preventDefault()
@@ -1165,10 +1165,10 @@ const InputBox = forwardRef<InputBoxRef, InputBoxProps>(
           return
         }
 
-        // 发送消息
+        // Send message
         if (isSendShortcut) {
           if (platform.type === 'mobile' && isSmallScreen && shortcuts.inputBoxSendMessage === 'Enter') {
-            // 移动端点击回车不会发送消息
+            // On mobile, pressing Enter doesn't send the message
             return
           }
           event.preventDefault()
@@ -1176,21 +1176,21 @@ const InputBox = forwardRef<InputBoxRef, InputBoxProps>(
           return
         }
 
-        // 发送消息但不生成回复
+        // Send message but don't generate a reply
         if (isSendWithoutResponseShortcut) {
           event.preventDefault()
           handleSubmitRef.current(false)
           return
         }
 
-        // 向上向下键翻阅历史消息
+        // Up/down arrow keys browse message history
         const currentInput = latestInputRef.current
         const inputElement = messageInputFieldRef.current?.getElement()
         if (
           (event.key === 'ArrowUp' || event.key === 'ArrowDown') &&
           inputElement &&
-          inputElement === document.activeElement && // 聚焦在输入框
-          (currentInput.length === 0 || window.getSelection()?.toString() === currentInput) // 要么为空，要么输入框全选
+          inputElement === document.activeElement && // Focus the input box
+          (currentInput.length === 0 || window.getSelection()?.toString() === currentInput) // Either empty, or the input box fully selected
         ) {
           event.preventDefault()
           if (event.key === 'ArrowUp') {
@@ -1267,7 +1267,7 @@ const InputBox = forwardRef<InputBoxRef, InputBoxProps>(
       const fileKey = StorageKeyGenerator.fileUniqKey(file)
       activeFilePreprocessingKeysRef.current.add(fileKey)
 
-      // 异步预处理文件，失败时标记为 error，并吞掉异常避免 Promise.all reject
+      // Preprocess files asynchronously; mark as error on failure and swallow exceptions to avoid Promise.all rejecting
       return sessionHelpers
         .prepareFileAttachment(
           file,
@@ -1332,14 +1332,14 @@ const InputBox = forwardRef<InputBoxRef, InputBoxProps>(
     const insertFiles = async (files: File[], options: InsertFilesOptions = {}) => {
       const MAX_IMAGES = MAX_CHAT_IMAGE_ATTACHMENTS
       const MAX_ATTACHMENTS = 20
-      // 用本地累加器跟踪本次新增数量：同步循环内 state/ref 可能尚未刷新，靠它做无竞态的限额判断
+      // Track this batch's additions with a local accumulator: state/ref may not be updated yet inside the synchronous loop, so use it for race-free limit checks
       let imageCount = preConstructedMessageRef.current.pictureKeys?.length || 0
       let attachmentCount = preConstructedMessageRef.current.attachments?.length || 0
       let droppedImages = 0
       let droppedAttachments = 0
 
       for (const file of files) {
-        // 文件和图片插入方法复用，会导致 svg、gif 这类不支持的图片也被插入，但暂时没看到有什么问题
+        // File and image insertion share a method, so unsupported images like svg and gif can also be inserted, but no issues seen so far
         if (file.type.startsWith('image/')) {
           // Skip excess images before transcoding or storing their blobs.
           if (imageCount >= MAX_IMAGES) {
@@ -1399,7 +1399,7 @@ const InputBox = forwardRef<InputBoxRef, InputBoxProps>(
             continue
           }
 
-          // 已存在的文件视为重复（不占新增名额），新文件超过上限时直接跳过：保留最先添加的前 20 个
+          // Existing files count as duplicates (don't use a new slot); new files beyond the limit are skipped: keep the first 20 added
           const isDuplicate = (preConstructedMessageRef.current.attachments || []).some(
             (f) => StorageKeyGenerator.fileUniqKey(f) === StorageKeyGenerator.fileUniqKey(file)
           )
@@ -1415,9 +1415,9 @@ const InputBox = forwardRef<InputBoxRef, InputBoxProps>(
               (f) => StorageKeyGenerator.fileUniqKey(f) === StorageKeyGenerator.fileUniqKey(file)
             )
               ? prev.attachments
-              : [...(prev.attachments || []), file].slice(0, MAX_ATTACHMENTS) // 保留最先添加的前 20 个
+              : [...(prev.attachments || []), file].slice(0, MAX_ATTACHMENTS) // Keep the first 20 added
 
-            // 只预处理实际保留下来的文件（findIndex 返回 -1 表示已被裁剪，跳过，避免残留状态阻塞发送）
+            // Only preprocess files actually kept (findIndex returning -1 means it was trimmed; skip to avoid leftover state blocking send)
             const fileIndex = newAttachments.findIndex(
               (f) => f.name === file.name && f.lastModified === file.lastModified
             )
@@ -1475,7 +1475,7 @@ const InputBox = forwardRef<InputBoxRef, InputBoxProps>(
         ...prev,
         pictureKeys: (prev.pictureKeys || []).filter((k) => k !== picKey),
       }))
-      // 不删除图片数据，因为可能在其他地方引用，比如通过上下键盘的历史消息快捷输入、发送的消息中引用
+      // Don't delete image data; it may be referenced elsewhere, e.g. quick input from message history via up/down keys, or references in sent messages
       // await storage.delBlob(picKey)
     }
 
@@ -1486,10 +1486,10 @@ const InputBox = forwardRef<InputBoxRef, InputBoxProps>(
         }
 
         if (event.clipboardData?.items) {
-          // 对于 Doc/PPT/XLS 等文件中的内容，粘贴时一般会有 4 个 items，分别是 text 文本、html、某格式和图片
-          // 因为 getAsString 为异步操作，无法根据 items 中的内容来定制不同的粘贴行为，因此这里选择了最简单的做法：
-          // 保持默认的粘贴行为，这时候会粘贴从文档中复制的文本和图片。我认为应该保留图片，因为文档中的表格、图表等图片信息也很重要，很难通过文本格式来表述。
-          // 仅在只粘贴图片或文件时阻止默认行为，防止插入文件或图片的名字
+          // For content from Doc/PPT/XLS files, pasting usually yields 4 items: text, html, some format, and an image
+          // Since getAsString is async, paste behavior can't be customized per item content, so the simplest approach is chosen here:
+          // keep the default paste behavior, which pastes text and images copied from the document. I think images should be kept, since tables, charts and other image info in documents matter and are hard to express as text.
+          // Only prevent default behavior when pasting only an image or file, to avoid inserting the file or image name
           let hasText = false
           // Capture pre-paste text before async getAsString callback runs (browser will have inserted pasted text by then)
           const prePasteText = latestInputRef.current
@@ -1512,12 +1512,12 @@ const InputBox = forwardRef<InputBoxRef, InputBoxProps>(
                     type: 'text/plain',
                   })
                   insertFilesRef.current([file], { source: 'pasted-text' })
-                  messageInputFieldRef.current?.setValue(prePasteText) // 删除掉默认粘贴进去的长文本
+                  messageInputFieldRef.current?.setValue(prePasteText) // Remove the long text pasted by default
                 }
               })
             }
           }
-          // 如果没有任何文本，则说明只是复制了图片或文件。这里阻止默认行为，防止插入文件或图片的名字
+          // If there's no text, only an image or file was copied. Prevent default behavior here to avoid inserting the file or image name
           if (!hasText) {
             event.preventDefault()
           }
@@ -1526,7 +1526,7 @@ const InputBox = forwardRef<InputBoxRef, InputBoxProps>(
       [sessionType, pasteLongTextAsAFile]
     )
 
-    // 拖拽上传
+    // Drag-and-drop upload
     const { getRootProps, getInputProps } = useDropzone({
       onDrop: (acceptedFiles: File[], fileRejections) => {
         insertFiles(acceptedFiles)
@@ -1542,15 +1542,15 @@ const InputBox = forwardRef<InputBoxRef, InputBoxProps>(
       noKeyboard: true,
     })
 
-    // 引用消息
+    // Quoted message
     const quote = useUIStore((state) => state.quote)
     const setQuote = useUIStore((state) => state.setQuote)
     // const [quote, setQuote] = useUIStore(state => [state]) useAtom(atoms.quoteAtom)
     // biome-ignore lint/correctness/useExhaustiveDependencies: todo
     useEffect(() => {
       if (quote !== '') {
-        // TODO: 支持引用消息中的图片
-        // TODO: 支持引用消息中的文件
+        // TODO: support images in quoted messages
+        // TODO: support files in quoted messages
         setQuote('')
         messageInputFieldRef.current?.setValue((val) => {
           const newValue = !val
@@ -1630,7 +1630,7 @@ const InputBox = forwardRef<InputBoxRef, InputBoxProps>(
           <Box
             ref={skillMenuAnchorRef}
             className={cn(
-              // min-h + justify-between 必须同层，桌面空输入时工具栏贴底
+              // min-h + justify-between must be on the same layer; on desktop the toolbar sticks to the bottom when input is empty
               INPUT_SURFACE_CLASS_NAME,
               !isSmallScreen && INPUT_SURFACE_MIN_HEIGHT_CLASS_NAME,
               // Kept mounted while a pause takes over the slot so the draft,
@@ -1640,10 +1640,10 @@ const InputBox = forwardRef<InputBoxRef, InputBoxProps>(
             style={INPUT_SURFACE_STYLE}
           >
             {/*
-              skill 列表：Portal + Floating UI autoUpdate
-              - 不撑高 InputBox；逃出 overflow-hidden
-              - 持续跟随 anchor（含双向 resize / 纯 position 过渡）
-              - size middleware 按可用高度限 maxHeight
+              skill list: Portal + Floating UI autoUpdate
+              - doesn't stretch InputBox; escapes overflow-hidden
+              - keeps following the anchor (including two-way resize / pure position transitions)
+              - size middleware caps maxHeight by available height
             */}
             {skillMenuOpen &&
               createPortal(

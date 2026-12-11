@@ -2,71 +2,71 @@
 
 ## Introduction
 
-重构 AI Provider 系统，将分散在 4 个位置的注册逻辑统一到单一的 `defineProvider()` 定义中。保留现有的 `AbstractAISDKModel` 继承结构和每个 provider 独立 class 的方式，只解决**注册分散**的问题。
+Refactor the AI Provider system, consolidating registration logic scattered across 4 locations into a single `defineProvider()` definition. Keep the existing `AbstractAISDKModel` inheritance structure and per-provider class approach, solving only the **scattered registration** problem.
 
-### 当前问题
+### Current problem
 
 ```
-添加一个 provider 需要改 4 个地方：
+Adding a provider requires changing 4 places:
 
-1. src/shared/models/xxx.ts              - Model class (继承 AbstractAISDKModel)
-2. src/shared/models/index.ts            - 在 400 行 switch 中加 case
+1. src/shared/models/xxx.ts              - Model class (extends AbstractAISDKModel)
+2. src/shared/models/index.ts            - add a case in the 400-line switch
 3. src/renderer/.../xxx-setting-util.ts  - SettingUtil class
-4. src/shared/defaults.ts                - 在 SystemProviders[] 加配置
+4. src/shared/defaults.ts                - add configuration in SystemProviders[]
 
-问题：
-- 同一个 provider 的信息分散在 4 个文件
-- getModel() switch 语句 400 行，难以维护
-- Model class 和 SettingUtil class 有重复逻辑（如 listModels）
-- 添加/修改 provider 容易遗漏某个文件
+Problems:
+- The same provider's information is scattered across 4 files
+- The getModel() switch statement is 400 lines and hard to maintain
+- Model class and SettingUtil class have duplicated logic (e.g. listModels)
+- Adding or modifying a provider easily misses a file
 ```
 
-### 目标架构
+### Target architecture
 
 ```
-添加一个 provider 只需 1 个文件：
+Adding a provider requires only 1 file:
 
 src/shared/providers/
-├── registry.ts              # 注册中心 + getModel() 实现
-├── types.ts                 # ProviderDefinition 类型
-├── definitions/             # Provider 定义（每个 1 文件，包含所有信息）
-│   ├── openai.ts           # Model class + 配置 + 元数据
+├── registry.ts              # Registry + getModel() implementation
+├── types.ts                 # ProviderDefinition types
+├── definitions/             # Provider definitions (1 file each, containing all information)
+│   ├── openai.ts           # Model class + configuration + metadata
 │   ├── claude.ts
 │   ├── groq.ts
 │   └── ...
-└── index.ts                 # 导出
+└── index.ts                 # Exports
 
-改变：
-- 4 个文件 → 1 个 defineProvider() 定义
-- getModel() 400 行 switch → ~10 行 registry lookup
-- SettingUtil 合并到 provider 定义中
-- SystemProviders 从 registry 生成
+Changes:
+- 4 files → 1 defineProvider() definition
+- getModel() 400-line switch → ~10-line registry lookup
+- SettingUtil merged into the provider definition
+- SystemProviders generated from the registry
 
-保留：
-- AbstractAISDKModel 基类不变
-- 每个 provider 独立的 Model class
-- 继承 + 覆盖方法的扩展方式
+Kept:
+- AbstractAISDKModel base class unchanged
+- Independent Model class per provider
+- Inheritance + method-override extension approach
 ```
 
 ## Goals
 
-- 将 4 个注册点统一为 1 个 `defineProvider()` 调用
-- `getModel()` 从 400 行 switch 简化为 <20 行
-- 消除 SettingUtil 冗余，合并到 provider 定义
-- 保留 `AbstractAISDKModel` 继承结构，无需学习新模式
-- 维持 100% 向后兼容（用户设置、session 数据不变）
+- Unify the 4 registration points into 1 `defineProvider()` call
+- Simplify `getModel()` from a 400-line switch to <20 lines
+- Eliminate SettingUtil redundancy, merged into the provider definition
+- Keep the `AbstractAISDKModel` inheritance structure; no new pattern to learn
+- Maintain 100% backward compatibility (user settings and session data unchanged)
 
 ## Non-Goals
 
-- 不改变 `AbstractAISDKModel` 基类
-- 不改变 Model class 的继承方式
-- 不新增 provider（专注于架构重构）
-- 不改变 UI 组件
-- 不改变用户设置格式
+- Do not change the `AbstractAISDKModel` base class
+- Do not change the Model class inheritance approach
+- Do not add providers (focus on the architecture refactor)
+- Do not change UI components
+- Do not change the user settings format
 
 ## Technical Design
 
-### ProviderDefinition 类型
+### ProviderDefinition type
 
 ```typescript
 // src/shared/providers/types.ts
@@ -76,7 +76,7 @@ import type { ModelProvider, ModelProviderType, ProviderModelInfo, ProviderSetti
 import type { ModelDependencies } from '../types/adapters'
 
 export interface ProviderDefinition {
-  // === 基本信息 (原 SystemProviders) ===
+  // === Basic info (formerly SystemProviders) ===
   id: ModelProvider
   name: string
   type: ModelProviderType
@@ -90,14 +90,14 @@ export interface ProviderDefinition {
   
   defaultSettings?: ProviderSettings
   
-  // === 创建 Model 实例（合并 modelClass + buildModelOptions）===
-  // 直接调用 new XxxModel(...)，TypeScript 自动检查构造函数参数类型
+  // === Create the Model instance (merges modelClass + buildModelOptions) ===
+  // Call new XxxModel(...) directly; TypeScript checks constructor parameter types automatically
   createModel: (ctx: CreateModelContext) => ModelInterface
   
-  // === SettingUtil 功能 (原 model-setting-utils/xxx.ts) ===
+  // === SettingUtil functionality (formerly model-setting-utils/xxx.ts) ===
   getDisplayName?: (modelId: string, sessionType: SessionType, providerSettings?: ProviderSettings) => string
   
-  // listModels 已在 Model class 中，不需要重复
+  // listModels is already in the Model class; no duplication needed
 }
 
 export interface CreateModelContext {
@@ -110,14 +110,14 @@ export interface CreateModelContext {
 }
 ```
 
-### Provider 定义示例
+### Provider definition examples
 
-**Simple Provider (Groq)**：
+**Simple Provider (Groq)**:
 ```typescript
 // src/shared/providers/definitions/groq.ts
 
 import { ModelProviderEnum, ModelProviderType } from '../../types'
-import Groq from './models/groq'  // Model class 保持不变
+import Groq from './models/groq'  // Model class unchanged
 
 export default defineProvider({
   id: ModelProviderEnum.Groq,
@@ -135,7 +135,7 @@ export default defineProvider({
     ],
   },
   
-  // 直接创建 Model 实例，TypeScript 检查构造函数参数
+  // Create the Model instance directly; TypeScript checks constructor parameters
   createModel: (ctx) => new Groq({
     apiKey: ctx.providerSettings.apiKey || '',
     model: ctx.model,
@@ -149,7 +149,7 @@ export default defineProvider({
 })
 ```
 
-**Complex Provider (OpenAI)**：
+**Complex Provider (OpenAI)**:
 ```typescript
 // src/shared/providers/definitions/openai.ts
 
@@ -174,7 +174,7 @@ export default defineProvider({
     ],
   },
   
-  // 直接创建 Model 实例，TypeScript 检查构造函数参数
+  // Create the Model instance directly; TypeScript checks constructor parameters
   createModel: (ctx) => new OpenAI({
     apiKey: ctx.providerSettings.apiKey || '',
     apiHost: ctx.providerSettings.apiHost || 'https://api.openai.com',
@@ -198,7 +198,7 @@ export default defineProvider({
 })
 ```
 
-### Registry 实现
+### Registry implementation
 
 ```typescript
 // src/shared/providers/registry.ts
@@ -218,7 +218,7 @@ export function getAllProviders(): ProviderDefinition[] {
   return Array.from(providers.values())
 }
 
-// 替代原来的 SystemProviders
+// Replaces the former SystemProviders
 export function getSystemProviders(): ProviderBaseInfo[] {
   return getAllProviders().map(p => ({
     id: p.id,
@@ -230,7 +230,7 @@ export function getSystemProviders(): ProviderBaseInfo[] {
 }
 ```
 
-### 简化后的 getModel()
+### Simplified getModel()
 
 ```typescript
 // src/shared/providers/index.ts
@@ -246,14 +246,14 @@ export function getModel(
     throw new Error('Model provider must not be empty.')
   }
 
-  // 获取 provider 定义
+  // Get the provider definition
   const definition = getProviderDefinition(provider)
   if (!definition) {
-    // 处理 custom provider（见 US-013）
+    // Handle custom provider (see US-013)
     return createCustomProviderModel(settings, globalSettings, config, dependencies)
   }
 
-  // 构建 context 并创建 model
+  // Build the context and create the model
   const { providerSettings, model } = resolveProviderContext(settings, globalSettings, definition)
   
   return definition.createModel({
@@ -267,17 +267,17 @@ export function getModel(
 }
 ```
 
-### 文件结构
+### File structure
 
 ```
 src/shared/
 ├── providers/
-│   ├── index.ts                 # 导出 getModel, registry functions
+│   ├── index.ts                 # Export getModel, registry functions
 │   ├── registry.ts              # defineProvider, getProviderDefinition
-│   ├── types.ts                 # ProviderDefinition 类型
+│   ├── types.ts                 # ProviderDefinition types
 │   ├── utils.ts                 # resolveProviderContext, createCustomProviderModel
 │   └── definitions/
-│       ├── index.ts             # 自动导入所有定义
+│       ├── index.ts             # Auto-import all definitions
 │       ├── openai.ts
 │       ├── claude.ts
 │       ├── gemini.ts
@@ -295,253 +295,253 @@ src/shared/
 │       ├── lmstudio.ts
 │       ├── openrouter.ts
 │       ├── openai-responses.ts
-│       └── models/              # Model classes (从 src/shared/models/ 移动)
+│       └── models/              # Model classes (moved from src/shared/models/)
 │           ├── abstract-ai-sdk.ts
 │           ├── openai.ts
 │           ├── claude.ts
 │           └── ...
 │
-├── models/                      # 保留，逐步迁移到 providers/definitions/models/
-│   └── index.ts                 # 改为从 providers 重新导出（兼容）
+├── models/                      # Kept, gradually migrated to providers/definitions/models/
+│   └── index.ts                 # Re-export from providers (compatibility)
 │
-└── defaults.ts                  # SystemProviders 改为从 registry 获取
+└── defaults.ts                  # SystemProviders obtained from the registry
 ```
 
 ## User Stories
 
-### Phase 1: 基础设施 ✅ COMPLETED
+### Phase 1: Infrastructure ✅ COMPLETED
 
-#### US-001: 创建 ProviderDefinition 类型和 registry ✅
-**Description:** 创建 provider 定义的类型系统和注册中心。
-
-**Acceptance Criteria:**
-- [x] 创建 `src/shared/providers/types.ts`，定义 `ProviderDefinition` 接口
-- [x] 创建 `src/shared/providers/registry.ts`，实现 `defineProvider()`, `getProviderDefinition()`, `getAllProviders()`
-- [x] 创建 `src/shared/providers/index.ts`，导出公共 API
-- [x] 类型检查通过 (`npm run check`)
-- [x] 单元测试覆盖 registry 操作
-
-#### US-002: 实现新的 getModel() 函数 ✅
-**Description:** 基于 registry 实现简化的 `getModel()` 函数。
+#### US-001: Create the ProviderDefinition type and registry ✅
+**Description:** Create the type system and registry for provider definitions.
 
 **Acceptance Criteria:**
-- [x] 在 `src/shared/providers/index.ts` 实现新的 `getModel()`
-- [x] 支持从 registry 查找 provider definition
-- [x] 支持 custom provider fallback（暂时调用原有逻辑）
-- [x] 新旧 `getModel()` 可以共存（渐进迁移）
-- [x] 类型检查通过
+- [x] Create `src/shared/providers/types.ts` defining the `ProviderDefinition` interface
+- [x] Create `src/shared/providers/registry.ts` implementing `defineProvider()`, `getProviderDefinition()`, `getAllProviders()`
+- [x] Create `src/shared/providers/index.ts` exporting the public API
+- [x] Type check passes (`npm run check`)
+- [x] Unit tests cover registry operations
 
-### Phase 2: 迁移 Providers ✅ COMPLETED
-
-#### US-003: 迁移 Groq provider（验证方案） ✅
-**Description:** 将 Groq 作为第一个迁移的 provider，验证新架构。
+#### US-002: Implement the new getModel() function ✅
+**Description:** Implement a simplified `getModel()` function based on the registry.
 
 **Acceptance Criteria:**
-- [x] 创建 `src/shared/providers/definitions/groq.ts`
-- [x] 移动 `src/shared/models/groq.ts` 到 `src/shared/providers/definitions/models/groq.ts`
-- [x] 从 `src/shared/models/index.ts` 的 switch 中移除 Groq case
-- [x] 删除 `src/renderer/packages/model-setting-utils/groq-setting-util.ts`
-- [x] 从 `src/shared/defaults.ts` 的 SystemProviders 中移除 Groq
-- [x] 所有现有功能正常工作
-- [x] 集成测试通过 (`npm run test:integration`)
-- [x] 类型检查通过
+- [x] Implement the new `getModel()` in `src/shared/providers/index.ts`
+- [x] Support looking up provider definitions from the registry
+- [x] Support custom provider fallback (temporarily calling the original logic)
+- [x] Old and new `getModel()` can coexist (gradual migration)
+- [x] Type check passes
 
-#### US-004: 迁移简单 providers ✅
-**Description:** 迁移其他简单的 OpenAI-compatible providers。
+### Phase 2: Migrate providers ✅ COMPLETED
 
-**Acceptance Criteria:**
-- [x] 迁移: Perplexity, XAI, MistralAI, SiliconFlow, VolcEngine, ChatGLM, LMStudio, OpenRouter
-- [x] 每个 provider 创建对应的 definition 文件
-- [x] 移动 Model class 到 `providers/definitions/models/`
-- [x] 删除对应的 setting-util 文件
-- [x] 从 SystemProviders 和 getModel() switch 中移除
-- [x] 所有现有功能正常工作
-- [x] 集成测试通过
-- [x] 类型检查通过
-
-#### US-005: 迁移 OpenAI provider ✅
-**Description:** 迁移 OpenAI provider。
+#### US-003: Migrate the Groq provider (validate the approach) ✅
+**Description:** Migrate Groq as the first provider to validate the new architecture.
 
 **Acceptance Criteria:**
-- [x] 创建 `src/shared/providers/definitions/openai.ts`
-- [x] 移动 Model class
-- [x] 处理 embedding、image generation 能力
-- [x] 删除 `openai-setting-util.ts`
-- [x] 所有现有功能正常工作（包括 DALL-E）
-- [x] 集成测试通过
-- [x] 类型检查通过
+- [x] Create `src/shared/providers/definitions/groq.ts`
+- [x] Move `src/shared/models/groq.ts` to `src/shared/providers/definitions/models/groq.ts`
+- [x] Remove the Groq case from the switch in `src/shared/models/index.ts`
+- [x] Delete `src/renderer/packages/model-setting-utils/groq-setting-util.ts`
+- [x] Remove Groq from SystemProviders in `src/shared/defaults.ts`
+- [x] All existing functionality works
+- [x] Integration tests pass (`npm run test:integration`)
+- [x] Type check passes
 
-#### US-006: 迁移 Claude provider ✅
-**Description:** 迁移 Claude provider，保留 temperature/topP 约束逻辑。
-
-**Acceptance Criteria:**
-- [x] 创建 `src/shared/providers/definitions/claude.ts`
-- [x] 移动 Model class（保留 getCallSettings 中的 temperature XOR topP 逻辑）
-- [x] 删除 `claude-setting-util.ts`
-- [x] 所有现有功能正常工作
-- [x] 集成测试通过
-- [x] 类型检查通过
-
-#### US-007: 迁移 Gemini provider ✅
-**Description:** 迁移 Gemini provider，保留自定义 paint() 和 isSupportSystemMessage()。
+#### US-004: Migrate simple providers ✅
+**Description:** Migrate the other simple OpenAI-compatible providers.
 
 **Acceptance Criteria:**
-- [x] 创建 `src/shared/providers/definitions/gemini.ts`
-- [x] 移动 Model class（保留 paint()、isSupportSystemMessage()、safety settings）
-- [x] 删除 `gemini-setting-util.ts`
-- [x] 所有现有功能正常工作（包括图片生成）
-- [x] 集成测试通过
-- [x] 类型检查通过
+- [x] Migrated: Perplexity, XAI, MistralAI, SiliconFlow, VolcEngine, ChatGLM, LMStudio, OpenRouter
+- [x] Create a definition file for each provider
+- [x] Move Model classes to `providers/definitions/models/`
+- [x] Delete the corresponding setting-util files
+- [x] Remove from SystemProviders and the getModel() switch
+- [x] All existing functionality works
+- [x] Integration tests pass
+- [x] Type check passes
 
-#### US-008: 迁移 DeepSeek provider ✅
-**Description:** 迁移 DeepSeek provider，保留 isSupportToolUse() scope 限制。
-
-**Acceptance Criteria:**
-- [x] 创建 `src/shared/providers/definitions/deepseek.ts`
-- [x] 移动 Model class（保留 isSupportToolUse 的 v3/r1 scope 限制）
-- [x] 删除 `deepseek-setting-util.ts`
-- [x] 所有现有功能正常工作
-- [x] 集成测试通过
-- [x] 类型检查通过
-
-#### US-009: 迁移 Azure provider ✅
-**Description:** 迁移 Azure provider，处理特殊的 endpoint/deployment 配置。
+#### US-005: Migrate the OpenAI provider ✅
+**Description:** Migrate the OpenAI provider.
 
 **Acceptance Criteria:**
-- [x] 创建 `src/shared/providers/definitions/azure.ts`
-- [x] 移动 Model class
-- [x] `createModel` 正确处理 endpoint, deploymentName, apiVersion
-- [x] 删除 `azure-setting-util.ts`
-- [x] 所有现有功能正常工作
-- [x] 集成测试通过
-- [x] 类型检查通过
+- [x] Create `src/shared/providers/definitions/openai.ts`
+- [x] Move the Model class
+- [x] Handle embedding and image generation capabilities
+- [x] Delete `openai-setting-util.ts`
+- [x] All existing functionality works (including DALL-E)
+- [x] Integration tests pass
+- [x] Type check passes
 
-#### US-010: 迁移 ChatboxAI provider ✅
-**Description:** 迁移 ChatboxAI provider，处理 license 相关逻辑。
-
-**Acceptance Criteria:**
-- [x] 创建 `src/shared/providers/definitions/chatboxai.ts`
-- [x] 移动 Model class
-- [x] `createModel` 正确处理 licenseKey, licenseInstances, licenseDetail
-- [x] 删除 `chatboxai-setting-util.ts`
-- [x] 所有现有功能正常工作
-- [x] 集成测试通过
-- [x] 类型检查通过
-
-#### US-011: 迁移 Ollama provider ✅
-**Description:** 迁移 Ollama provider。
+#### US-006: Migrate the Claude provider ✅
+**Description:** Migrate the Claude provider, preserving the temperature/topP constraint logic.
 
 **Acceptance Criteria:**
-- [x] 创建 `src/shared/providers/definitions/ollama.ts`
-- [x] 移动 Model class
-- [x] 删除 `ollama-setting-util.ts`
-- [x] 所有现有功能正常工作
-- [x] 集成测试通过
-- [x] 类型检查通过
+- [x] Create `src/shared/providers/definitions/claude.ts`
+- [x] Move the Model class (preserving the temperature XOR topP logic in getCallSettings)
+- [x] Delete `claude-setting-util.ts`
+- [x] All existing functionality works
+- [x] Integration tests pass
+- [x] Type check passes
 
-#### US-012: 迁移 OpenAI Responses provider ✅
-**Description:** 迁移 OpenAI Responses API provider。
-
-**Acceptance Criteria:**
-- [x] 创建 `src/shared/providers/definitions/openai-responses.ts`
-- [x] 移动 Model class
-- [x] 删除 `openai-responses-setting-util.ts`
-- [x] 所有现有功能正常工作
-- [x] 集成测试通过
-- [x] 类型检查通过
-
-#### US-013: 迁移 Custom providers ✅
-**Description:** 迁移 CustomOpenAI, CustomClaude, CustomGemini, CustomOpenAIResponses。
+#### US-007: Migrate the Gemini provider ✅
+**Description:** Migrate the Gemini provider, preserving the custom paint() and isSupportSystemMessage().
 
 **Acceptance Criteria:**
-- [x] 实现 `createCustomProviderModel()` 函数处理 custom provider
-- [x] Custom provider 根据 type 字段选择对应的 Model class
-- [x] 移动 custom Model classes
-- [x] 删除 custom setting-util 文件
-- [x] 所有现有功能正常工作
-- [x] 集成测试通过
-- [x] 类型检查通过
+- [x] Create `src/shared/providers/definitions/gemini.ts`
+- [x] Move the Model class (preserving paint(), isSupportSystemMessage(), safety settings)
+- [x] Delete `gemini-setting-util.ts`
+- [x] All existing functionality works (including image generation)
+- [x] Integration tests pass
+- [x] Type check passes
 
-### Phase 3: 清理和兼容 ✅ COMPLETED
-
-#### US-014: 清理旧的 getModel() switch ✅
-**Description:** 移除 `src/shared/models/index.ts` 中的旧 switch 语句。
+#### US-008: Migrate the DeepSeek provider ✅
+**Description:** Migrate the DeepSeek provider, preserving the isSupportToolUse() scope restriction.
 
 **Acceptance Criteria:**
-- [x] 所有 provider 已迁移到新架构
-- [x] 删除 `src/shared/models/index.ts` 中的 switch 语句
-- [x] `getModel()` 从 `src/shared/providers` 重新导出
-- [x] 保持向后兼容（import 路径不变）
-- [x] 类型检查通过
+- [x] Create `src/shared/providers/definitions/deepseek.ts`
+- [x] Move the Model class (preserving the v3/r1 scope restriction in isSupportToolUse)
+- [x] Delete `deepseek-setting-util.ts`
+- [x] All existing functionality works
+- [x] Integration tests pass
+- [x] Type check passes
 
-#### US-015: 清理 SettingUtil 系统 ✅
-**Description:** 移除 model-setting-utils 目录，用 registry 替代。
-
-**Acceptance Criteria:**
-- [x] 实现 `getModelDisplayName()` 使用 registry 的 `getDisplayName`
-- [x] 实现 `getMergeOptionGroups()` 使用 Model class 的 `listModels()`
-- [x] `src/renderer/packages/model-setting-utils/index.ts` 改为从 registry 调用
-- [x] 删除所有 `*-setting-util.ts` 文件（在各 US 中逐步完成）
-- [x] 删除 `base-config.ts`（保留，因为仍被 RegistrySettingUtil 和 CustomProviderSettingUtil 使用）
-- [x] 所有 UI 功能正常工作
-- [x] 类型检查通过
-
-#### US-016: 清理 SystemProviders ✅
-**Description:** 将 SystemProviders 改为从 registry 生成。
+#### US-009: Migrate the Azure provider ✅
+**Description:** Migrate the Azure provider, handling the special endpoint/deployment configuration.
 
 **Acceptance Criteria:**
-- [x] `src/shared/defaults.ts` 中的 `SystemProviders` 改为调用 `getSystemProviders()`
-- [x] 保持向后兼容（导出名称不变，但调用方式改为 `SystemProviders()`）
-- [x] 所有使用 SystemProviders 的代码正常工作
-- [x] 类型检查通过
+- [x] Create `src/shared/providers/definitions/azure.ts`
+- [x] Move the Model class
+- [x] `createModel` correctly handles endpoint, deploymentName, apiVersion
+- [x] Delete `azure-setting-util.ts`
+- [x] All existing functionality works
+- [x] Integration tests pass
+- [x] Type check passes
 
-#### US-017: 更新文档 ✅
-**Description:** 更新 AGENTS.md 和添加开发者文档。
+#### US-010: Migrate the ChatboxAI provider ✅
+**Description:** Migrate the ChatboxAI provider, handling license-related logic.
 
 **Acceptance Criteria:**
-- [x] 更新 `AGENTS.md` 中的 Provider 架构描述
-- [x] 创建 `docs/adding-new-provider.md`，包含：
-  - 添加新 provider 的步骤
-  - ProviderDefinition 字段说明
-  - 示例代码
-- [x] 类型检查通过
+- [x] Create `src/shared/providers/definitions/chatboxai.ts`
+- [x] Move the Model class
+- [x] `createModel` correctly handles licenseKey, licenseInstances, licenseDetail
+- [x] Delete `chatboxai-setting-util.ts`
+- [x] All existing functionality works
+- [x] Integration tests pass
+- [x] Type check passes
+
+#### US-011: Migrate the Ollama provider ✅
+**Description:** Migrate the Ollama provider.
+
+**Acceptance Criteria:**
+- [x] Create `src/shared/providers/definitions/ollama.ts`
+- [x] Move the Model class
+- [x] Delete `ollama-setting-util.ts`
+- [x] All existing functionality works
+- [x] Integration tests pass
+- [x] Type check passes
+
+#### US-012: Migrate the OpenAI Responses provider ✅
+**Description:** Migrate the OpenAI Responses API provider.
+
+**Acceptance Criteria:**
+- [x] Create `src/shared/providers/definitions/openai-responses.ts`
+- [x] Move the Model class
+- [x] Delete `openai-responses-setting-util.ts`
+- [x] All existing functionality works
+- [x] Integration tests pass
+- [x] Type check passes
+
+#### US-013: Migrate Custom providers ✅
+**Description:** Migrate CustomOpenAI, CustomClaude, CustomGemini, CustomOpenAIResponses.
+
+**Acceptance Criteria:**
+- [x] Implement `createCustomProviderModel()` to handle custom providers
+- [x] Custom providers select the corresponding Model class by the type field
+- [x] Move the custom Model classes
+- [x] Delete the custom setting-util files
+- [x] All existing functionality works
+- [x] Integration tests pass
+- [x] Type check passes
+
+### Phase 3: Cleanup and compatibility ✅ COMPLETED
+
+#### US-014: Clean up the old getModel() switch ✅
+**Description:** Remove the old switch statement from `src/shared/models/index.ts`.
+
+**Acceptance Criteria:**
+- [x] All providers migrated to the new architecture
+- [x] Delete the switch statement in `src/shared/models/index.ts`
+- [x] `getModel()` re-exported from `src/shared/providers`
+- [x] Keep backward compatibility (import paths unchanged)
+- [x] Type check passes
+
+#### US-015: Clean up the SettingUtil system ✅
+**Description:** Remove the model-setting-utils directory, replaced by the registry.
+
+**Acceptance Criteria:**
+- [x] Implement `getModelDisplayName()` using the registry's `getDisplayName`
+- [x] Implement `getMergeOptionGroups()` using the Model class's `listModels()`
+- [x] `src/renderer/packages/model-setting-utils/index.ts` changed to call the registry
+- [x] Delete all `*-setting-util.ts` files (done progressively in each US)
+- [x] Delete `base-config.ts` (kept, since it is still used by RegistrySettingUtil and CustomProviderSettingUtil)
+- [x] All UI functionality works
+- [x] Type check passes
+
+#### US-016: Clean up SystemProviders ✅
+**Description:** Change SystemProviders to be generated from the registry.
+
+**Acceptance Criteria:**
+- [x] `SystemProviders` in `src/shared/defaults.ts` changed to call `getSystemProviders()`
+- [x] Keep backward compatibility (export name unchanged, but invoked as `SystemProviders()`)
+- [x] All code using SystemProviders works
+- [x] Type check passes
+
+#### US-017: Update documentation ✅
+**Description:** Update AGENTS.md and add developer documentation.
+
+**Acceptance Criteria:**
+- [x] Update the Provider architecture description in `AGENTS.md`
+- [x] Create `docs/adding-new-provider.md` containing:
+  - Steps to add a new provider
+  - ProviderDefinition field descriptions
+  - Example code
+- [x] Type check passes
 
 ## Functional Requirements
 
-- FR-1: 所有 17+ 内置 provider 在重构后功能完全一致
-- FR-2: Custom provider 支持所有现有配置选项（apiPath, useProxy 等）
-- FR-3: 用户设置（config.json）无需迁移
-- FR-4: 现有 session 数据完全兼容
-- FR-5: `getModel()` 的调用方式保持不变
-- FR-6: `SystemProviders` 的导出保持不变
-- FR-7: UI 组件无需修改
+- FR-1: All 17+ built-in providers behave identically after the refactor
+- FR-2: Custom providers support all existing configuration options (apiPath, useProxy, etc.)
+- FR-3: User settings (config.json) require no migration
+- FR-4: Existing session data is fully compatible
+- FR-5: The `getModel()` call signature remains unchanged
+- FR-6: The `SystemProviders` export remains unchanged
+- FR-7: UI components require no changes
 
 ## Success Metrics
 
-- `getModel()` 从 ~400 行减少到 <30 行
-- 添加新 provider: 从改 4 个文件 → 改 1 个文件
-- 删除所有 `*-setting-util.ts` 文件（~20 个）
-- 零用户影响（无需数据迁移）
-- 测试覆盖率保持不变
+- `getModel()` reduced from ~400 lines to <30 lines
+- Adding a new provider: from changing 4 files → changing 1 file
+- Delete all `*-setting-util.ts` files (~20)
+- Zero user impact (no data migration needed)
+- Test coverage unchanged
 
 ## Migration Strategy
 
-1. **Phase 1**: 创建新架构，新旧共存
-2. **Phase 2**: 逐个迁移 provider，每个 PR 一个 provider
-3. **Phase 3**: 所有 provider 迁移完成后，删除旧代码
+1. **Phase 1**: create the new architecture; old and new coexist
+2. **Phase 2**: migrate providers one by one, one provider per PR
+3. **Phase 3**: after all providers are migrated, delete the old code
 
-每个 provider 迁移后：
-- 运行 `npm run check`
-- 运行 `npm run test`
-- 运行 `npm run test:integration`（如有对应 API key）
+After each provider migration:
+- Run `npm run check`
+- Run `npm run test`
+- Run `npm run test:integration` (if the corresponding API key is available)
 
 ## Open Questions
 
-1. ~~Model class 是否应该移动到 `providers/definitions/models/`？~~
-   **决定**: 是，保持定义文件和 model class 在同一目录结构下。
+1. ~~Should the Model class be moved to `providers/definitions/models/`?~~
+   **Decision**: yes, keep the definition file and model class in the same directory structure.
 
-2. 是否需要保留 `src/shared/models/` 目录作为别名？
-   **建议**: 保留 `index.ts` 重新导出，确保外部 import 路径兼容。
+2. Should `src/shared/models/` be kept as an alias directory?
+   **Recommendation**: keep `index.ts` re-exports to ensure external import path compatibility.
 
 ---
 

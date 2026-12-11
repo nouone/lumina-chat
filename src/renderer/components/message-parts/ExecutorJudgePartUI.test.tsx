@@ -236,4 +236,26 @@ describe('ExecutorJudgePartUI verdict summary', () => {
     fireEvent.click(screen.getByTestId('judge-findings-toggle-ejtest01'))
     expect(screen.queryByText('• Broken invariant')).toBeNull()
   })
+
+  test('keeps minor/informational notes collapsed behind their own non-blocking toggle', () => {
+    renderCard(
+      <ExecutorJudgePartUI
+        part={part({
+          status: 'pass',
+          summary: 'All requirements verified.',
+          notes: ['Minor: stale comment in helper', 'Informational: README test count off by one'],
+        })}
+        sessionId="s1"
+      />
+    )
+    expect(screen.getByText('{{count}} minor/informational finding(s)')).toBeTruthy()
+    expect(screen.queryByText('• Minor: stale comment in helper')).toBeNull()
+
+    fireEvent.click(screen.getByTestId('judge-notes-toggle-ejtest01'))
+    expect(screen.getByText('• Minor: stale comment in helper')).toBeTruthy()
+    expect(screen.getByText('• Informational: README test count off by one')).toBeTruthy()
+    expect(screen.getByText('Hide notes')).toBeTruthy()
+    // Notes never add a findings toggle on a pass: they do not block approval.
+    expect(screen.queryByTestId('judge-findings-toggle-ejtest01')).toBeNull()
+  })
 })

@@ -3,12 +3,12 @@ import dayjs from 'dayjs'
 
 const LOG_FILE_NAME = 'chatbox-app.log'
 const LOG_DIRECTORY = Directory.Data
-const MAX_LOG_SIZE = 5 * 1024 * 1024 // 5MB，超过此大小会轮转
-const MAX_LOG_AGE_DAYS = 30 // 日志保留天数
+const MAX_LOG_SIZE = 5 * 1024 * 1024 // 5MB; rotates above this size
+const MAX_LOG_AGE_DAYS = 30 // Log retention days
 
 /**
- * Mobile 平台日志管理器
- * 使用 Capacitor Filesystem 将日志追加到文件
+ * Mobile platform log manager
+ * Appends logs to a file using Capacitor Filesystem
  */
 export class MobileLogger {
   private static instance: MobileLogger
@@ -26,14 +26,14 @@ export class MobileLogger {
   }
 
   /**
-   * 初始化日志系统
-   * 检查日志文件大小，必要时进行轮转
+   * Initialize the logging system
+   * Check log file size and rotate when necessary
    */
   public async init(): Promise<void> {
     if (this.isInitialized) return
 
     try {
-      // 检查日志文件是否存在以及大小
+      // Check whether the log file exists and its size
       await this.checkAndRotateLog()
       this.isInitialized = true
     } catch (error) {
@@ -42,7 +42,7 @@ export class MobileLogger {
   }
 
   /**
-   * 检查日志文件大小，必要时进行轮转
+   * Check log file size and rotate when necessary
    */
   private async checkAndRotateLog(): Promise<void> {
     try {
@@ -51,12 +51,12 @@ export class MobileLogger {
         directory: LOG_DIRECTORY,
       })
 
-      // 如果日志文件超过最大大小，进行轮转
+      // Rotate if the log file exceeds the max size
       if (stat.size > MAX_LOG_SIZE) {
         await this.rotateLog()
       }
 
-      // 检查日志文件创建时间，如果超过保留天数，清空
+      // Check the log file's creation time; clear it if older than the retention days
       if (stat.ctime) {
         const logAge = dayjs().diff(dayjs(stat.ctime), 'day')
         if (logAge > MAX_LOG_AGE_DAYS) {
@@ -64,27 +64,27 @@ export class MobileLogger {
         }
       }
     } catch (error) {
-      // 文件不存在是正常的，会在第一次写入时创建
+      // The file not existing is normal; it's created on the first write
     }
   }
 
   /**
-   * 轮转日志文件
-   * 将当前日志重命名为带时间戳的备份，并创建新日志文件
+   * Rotate the log file
+   * Rename the current log to a timestamped backup and create a new log file
    */
   private async rotateLog(): Promise<void> {
     try {
       const timestamp = dayjs().format('YYYY-MM-DD_HH-mm-ss')
       const backupName = `chatbox-app-${timestamp}.log`
 
-      // 重命名当前日志文件
+      // Rename the current log file
       await Filesystem.rename({
         from: LOG_FILE_NAME,
         to: backupName,
         directory: LOG_DIRECTORY,
       })
 
-      // 清理旧的备份文件
+      // Clean up old backup files
       await this.cleanupOldBackups()
     } catch (error) {
       console.error('Failed to rotate log:', error)
@@ -92,7 +92,7 @@ export class MobileLogger {
   }
 
   /**
-   * 清理旧的备份日志文件
+   * Clean up old backup log files
    */
   private async cleanupOldBackups(): Promise<void> {
     try {
@@ -105,7 +105,7 @@ export class MobileLogger {
         .filter((file) => file.name.startsWith('chatbox-app-') && file.name.endsWith('.log'))
         .sort((a, b) => (b.mtime || 0) - (a.mtime || 0))
 
-      // 只保留最新的 3 个备份
+      // Keep only the latest 3 backups
       const toDelete = logBackups.slice(3)
       for (const file of toDelete) {
         await Filesystem.deleteFile({
@@ -119,38 +119,38 @@ export class MobileLogger {
   }
 
   /**
-   * 记录日志
-   * @param level 日志级别
-   * @param message 日志消息
+   * Log a message
+   * @param level the log level
+   * @param message the log message
    */
   public log(level: string, message: string): void {
     const timestamp = dayjs().format('YYYY-MM-DD HH:mm:ss.SSS')
     const logEntry = `[${timestamp}] [${level.toUpperCase()}] ${message}\n`
 
-    // 同时输出到控制台
+    // Also output to the console
     console.log(`APP_LOG: [${level}] ${message}`)
 
-    // 添加到缓冲区
+    // Add to the buffer
     this.logBuffer.push(logEntry)
 
-    // 使用延迟批量写入以提高性能
+    // Use delayed batch writes for better performance
     this.scheduleFlush()
   }
 
   /**
-   * 调度批量写入
+   * Schedule batch writes
    */
   private scheduleFlush(): void {
     if (this.flushTimer) return
 
-    // 延迟 500ms 批量写入
+    // Delay 500ms before batch writing
     this.flushTimer = setTimeout(() => {
       this.flush()
     }, 500)
   }
 
   /**
-   * 将缓冲区内容写入文件
+   * Write buffer contents to the file
    */
   private async flush(): Promise<void> {
     this.flushTimer = null
@@ -168,7 +168,7 @@ export class MobileLogger {
         encoding: Encoding.UTF8,
       })
     } catch (error) {
-      // 如果追加失败（可能文件不存在），尝试创建新文件
+      // If appending fails (the file may not exist), try creating a new file
       try {
         await Filesystem.writeFile({
           path: LOG_FILE_NAME,
@@ -184,7 +184,7 @@ export class MobileLogger {
   }
 
   /**
-   * 立即刷新缓冲区
+   * Flush the buffer immediately
    */
   public async flushNow(): Promise<void> {
     if (this.flushTimer) {
@@ -195,11 +195,11 @@ export class MobileLogger {
   }
 
   /**
-   * 导出日志内容
-   * @returns 日志文件内容
+   * Export log content
+   * @returns the log file content
    */
   public async exportLogs(): Promise<string> {
-    // 确保所有缓冲内容已写入
+    // Ensure all buffered content has been written
     await this.flushNow()
 
     try {
@@ -216,7 +216,7 @@ export class MobileLogger {
   }
 
   /**
-   * 清空日志
+   * Clear logs
    */
   public async clearLogs(): Promise<void> {
     this.logBuffer = []
@@ -231,12 +231,12 @@ export class MobileLogger {
         directory: LOG_DIRECTORY,
       })
     } catch (error) {
-      // 文件不存在时忽略错误
+      // Ignore errors when the file doesn't exist
     }
   }
 
   /**
-   * 获取日志文件路径（用于调试）
+   * Get the log file path (for debugging)
    */
   public async getLogFilePath(): Promise<string> {
     try {

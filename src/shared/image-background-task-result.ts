@@ -39,6 +39,41 @@ export function getAcceptedImageBackgroundTaskResult(value: unknown): AcceptedIm
   return value as AcceptedImageBackgroundTaskResult
 }
 
+/**
+ * Image jobs one turn may start. Each accepted job queues behind the previous one; past this many
+ * the image tool is withdrawn for the rest of the turn so a confused model cannot loop.
+ */
+export const MAX_IMAGE_JOBS_PER_TURN = 4
+
+/** Accepted (queued or running) image jobs in this turn's steps. */
+export function countAcceptedCallbackBackgroundTasks(
+  steps: ReadonlyArray<{
+    toolResults: ReadonlyArray<{ toolName: string; output: unknown }>
+  }>
+): number {
+  let count = 0
+  for (const step of steps) {
+    for (const toolResult of step.toolResults) {
+      if (toolResult.toolName === 'chatbox_cli' && getAcceptedImageBackgroundTaskResult(toolResult.output) !== null) {
+        count += 1
+      }
+    }
+  }
+  return count
+}
+
+/** Accepted image jobs already recorded on a message's tool calls. */
+export function countAcceptedCallbackBackgroundTaskResults(
+  contentParts: ReadonlyArray<{ type: string; toolName?: string; result?: unknown }>
+): number {
+  return contentParts.filter(
+    (part) =>
+      part.type === 'tool-call' &&
+      part.toolName === 'chatbox_cli' &&
+      getAcceptedImageBackgroundTaskResult(part.result) !== null
+  ).length
+}
+
 export function hasAcceptedCallbackBackgroundTask(
   steps: ReadonlyArray<{
     toolResults: ReadonlyArray<{ toolName: string; output: unknown }>

@@ -160,7 +160,7 @@ async function doCleanupOrphanedBlobs(options?: CleanupOptions): Promise<number>
   }
   const needDeletedSet = new Set<string>(storageKeys)
 
-  // 正在预处理/草稿中的附件，以及刚写入但持久引用可能尚未落盘的 blob 不需要删除
+  // Attachments being preprocessed/drafted, and blobs just written whose persistent references may not yet be on disk, don't need deleting
   for (const key of options?.extraProtectedKeys ?? []) {
     needDeletedSet.delete(key)
   }
@@ -172,17 +172,17 @@ async function doCleanupOrphanedBlobs(options?: CleanupOptions): Promise<number>
   }
   if (needDeletedSet.size === 0) return 0
 
-  // 会话中还存在的图片、文件不需要删除。
-  // 必须用 getAllIncludingHidden 枚举：归档会话标记为 hidden，分页 API 会跳过它们，
-  // 否则归档会话的附件会被误判为孤儿而被永久删除。
-  // meta 记录很小，一次性加载不是成本大头；真正的成本是逐个加载完整会话正文，
-  // 因此逐会话让出事件循环并受总时限约束。
+  // Images and files still present in sessions don't need deleting.
+  // Must enumerate with getAllIncludingHidden: archived sessions are marked hidden and the pagination API skips them,
+  // otherwise archived sessions' attachments would be misjudged as orphans and permanently deleted.
+  // meta records are tiny; loading them all at once isn't the main cost. The real cost is loading full session bodies one by one,
+  // so yield the event loop per session and bound the whole pass with a total time limit.
   const metaStorage = await getMetaStorage()
   const allSessionsMeta = await metaStorage.getAllIncludingHidden()
   const listedSessionIds = new Set(allSessionsMeta.map((session) => session.id))
   for (const sessionMeta of allSessionsMeta) {
-    // 孤儿判定必须建立在全量扫描之上：扫描超时只能安全放弃（不删任何东西），
-    // 留待下一次运行重新扫描。
+    // Orphan determination must rest on a full scan: a scan timeout can only safely give up (delete nothing)
+    // and leave it for the next run to rescan.
     if (Date.now() > deadline) {
       console.warn(
         `storage_clear: reference scan exceeded its time budget (${allSessionsMeta.length} sessions), aborting without deleting`
@@ -190,8 +190,8 @@ async function doCleanupOrphanedBlobs(options?: CleanupOptions): Promise<number>
       return 0
     }
     await yieldIfNeeded()
-    // 清理不触发迁移：会话没有行提交（尚未迁移，或行数据已缺失）时整次清理放弃删除；
-    // 未迁移的会话由后台迁移或打开会话完成升级。
+    // Cleanup doesn't trigger migration: when a session has no committed row (not yet migrated, or row data missing), the whole cleanup pass abandons deletion;
+    // unmigrated sessions get upgraded by background migration or by opening the session.
     if (await sessionRepository.requiresSessionMigration({ id: sessionMeta.id })) {
       console.warn(
         `storage_clear: session ${sessionMeta.id} has no row commit (unmigrated or missing), aborting without deleting`
@@ -206,15 +206,15 @@ async function doCleanupOrphanedBlobs(options?: CleanupOptions): Promise<number>
     if (needDeletedSet.size === 0) return 0
   }
 
-  // 用户/助手头像、背景图，以及自定义 Copilot 的图标与背景不需要删除。
-  // Copilot 图片的唯一持久引用在 StorageKey.MyCopilots，必须显式加载保护。
+  // User/assistant avatars, background images, and custom Copilot icons and backgrounds don't need deleting.
+  // A Copilot image's only persistent reference is in StorageKey.MyCopilots; it must be explicitly loaded to be protected.
   const settings = settingsStore.getState().getSettings()
   const copilots = await storage.getItem<CopilotDetail[]>(StorageKey.MyCopilots, [])
   for (const reference of collectGlobalResourceReferences(settings, copilots)) {
     needDeletedSet.delete(reference.storageKey)
   }
 
-  // Image Creator 的图片存储在独立的 ImageGenerationStorage 中，需要额外排除仍被记录引用的 blobs
+  // Image Creator images live in a separate ImageGenerationStorage; blobs still referenced by records need extra exclusion
   try {
     const imageGenStorage = platform.getImageGenerationStorage()
     await imageGenStorage.initialize()
@@ -265,9 +265,9 @@ async function doCleanupOrphanedBlobs(options?: CleanupOptions): Promise<number>
     }
   }
 
-  // 扫描可能耗时较长，而 file:<name>-<size>-<mtime> 是确定性 key：扫描期间用户重新
-  // 附加同一文件会让旧孤儿 key 重新变为在用。删除前重新快照一次内存保护集
-  //（草稿 + 最近写入，都是纯内存读，开销可忽略），收窄这个窗口。
+  // Scanning can take a while, and file:<name>-<size>-<mtime> is a deterministic key: during the scan the user re-
+  // attaching the same file would turn an old orphan key back into in-use. Re-snapshot the in-memory protection set once before deleting
+  // (draft + recent writes, both pure in-memory reads, negligible cost) to narrow this window.
   for (const key of collectDraftAttachmentKeys()) {
     needDeletedSet.delete(key)
   }
@@ -275,8 +275,8 @@ async function doCleanupOrphanedBlobs(options?: CleanupOptions): Promise<number>
     needDeletedSet.delete(key)
   }
 
-  // 删除阶段天然可增量：孤儿身份已经确立，分批删除 + 超时提前停止都是安全的，
-  // 已删的都是真孤儿，剩下的留待下次运行。
+  // The delete phase is naturally incremental: orphan status is already established, so batched deletion + early stop on timeout are safe,
+  // everything deleted is a real orphan, and the rest is left for the next run.
   let deletedCount = 0
   let processed = 0
   for (const key of needDeletedSet) {

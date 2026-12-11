@@ -8,7 +8,7 @@ import type {
  * and outlives panel state. All methods are fire-and-forget over strict channels.
  */
 export interface Terminal {
-  create(id: string, name: string, cwd?: string): Promise<TerminalSessionInfo | null>
+  create(id: string, name: string, cwd?: string, command?: string): Promise<TerminalSessionInfo | null>
   write(id: string, data: string): Promise<boolean>
   resize(id: string, cols: number, rows: number): Promise<boolean>
   rename(id: string, name: string): Promise<boolean>
@@ -25,10 +25,11 @@ export class DesktopTerminal implements Terminal {
     this.ipc = ipc
   }
 
-  async create(id: string, name: string, cwd?: string): Promise<TerminalSessionInfo | null> {
+  async create(id: string, name: string, cwd?: string, command?: string): Promise<TerminalSessionInfo | null> {
     try {
-      const payload: { id: string; name: string; cwd?: string } = { id, name }
+      const payload: { id: string; name: string; cwd?: string; command?: string } = { id, name }
       if (cwd) payload.cwd = cwd
+      if (command) payload.command = command
       const result = await this.ipc.terminal.create(payload)
       return result?.info ?? null
     } catch {

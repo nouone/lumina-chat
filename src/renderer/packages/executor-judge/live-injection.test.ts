@@ -28,7 +28,12 @@
  *      evidence gate satisfied via real PTC tool retrievals),
  *   5. token accounting: per-request SDK usage == monitor usage and per-role
  *      orchestrator totals == monitor request sums,
- *   6. the run's temporary conversation is deleted (cache-delete 2xx).
+ *   6. the run's temporary conversation is deleted (cache-delete 2xx),
+ *   7. the Judge verifies through the real search_files tool over the
+ *      inherited workspace root: the search reaches the host backend inside
+ *      the fixture directory with the boundary roots attached (regression:
+ *      relative paths failed on a missing session sandbox and the Judge had
+ *      no valid workspace base).
  */
 
 import fs from 'node:fs'
@@ -36,7 +41,7 @@ import os from 'node:os'
 import path from 'node:path'
 import { afterAll, describe, it, expect, vi } from 'vitest'
 import type { ModelInterface, ModelStreamPart } from '@shared/models/types'
-import type { ModelDependencies } from '@shared/types/adapters'
+import type { ApiRequestOptions, ModelDependencies } from '@shared/types/adapters'
 import type { ModelMessage, ToolSet } from 'ai'
 import { jsonSchema } from 'ai'
 import type { PtcBridgeRequest, PtcExecParams, PtcExecOutcome } from '@shared/ptc/protocol'
@@ -85,7 +90,8 @@ const sdkSteps: SdkStepUsage[] = []
 function makeDeps(role: 'executor' | 'judge'): ModelDependencies {
   return {
     request: {
-      apiRequest: vi.fn(async (params: { url: string; method?: string; body?: string; signal?: AbortSignal }) => {
+      fetchWithOptions: vi.fn((url: string, init?: RequestInit) => fetch(url, init)),
+      apiRequest: vi.fn(async (params: ApiRequestOptions) => {
         const entry: LoggedRequest = {
           role,
           seq: loggedRequests.length + 1,
@@ -96,7 +102,7 @@ function makeDeps(role: 'executor' | 'judge'): ModelDependencies {
           correctionMarker: false,
         }
         try {
-          const parsed = JSON.parse(params.body ?? '{}') as { messages?: Array<{ role?: string; content?: unknown }> }
+          const parsed = JSON.parse(typeof params.body === 'string' ? params.body : '{}') as { messages?: Array<{ role?: string; content?: unknown }> }
           if (Array.isArray(parsed.messages)) {
             entry.messageCount = parsed.messages.length
             entry.roles = parsed.messages.map((m) => String(m.role))
@@ -109,9 +115,9 @@ function makeDeps(role: 'executor' | 'judge'): ModelDependencies {
         try {
           const res = await fetch(params.url, {
             method: params.method ?? 'GET',
-            headers: params.headers as Record<string, string> | undefined,
+            headers: params.headers,
             body: params.body,
-            ...(params.signal ? { signal: params.signal } : {}),
+            ...(params.signal ? { signal: params.signal as AbortSignal } : {}),
           })
           return res
         } finally {
@@ -242,6 +248,36 @@ describe.skipIf(!LIVE)('live injection: wrong Executor output through the superv
         }
       }
 
+      // Host-hop stub for search_files: records every call, then performs a
+      // literal one-level scan so the Judge receives genuine search evidence.
+      const fsSearchCalls: Array<{ dirPath: string; pattern: string; boundaryRoots?: string[] }> = []
+      ;(
+        platform as unknown as {
+          fsSearch: (p: {
+            dirPath: string
+            pattern: string
+            regex?: boolean
+            include?: string
+            boundaryRoots?: string[]
+          }) => Promise<{ success: boolean; content?: string; error?: string }>
+        }
+      ).fsSearch = async ({ dirPath, pattern, boundaryRoots }) => {
+        fsSearchCalls.push({ dirPath, pattern, ...(boundaryRoots ? { boundaryRoots } : {}) })
+        try {
+          const hits: string[] = []
+          for (const entry of fs.readdirSync(dirPath, { withFileTypes: true })) {
+            if (!entry.isFile()) continue
+            const text = fs.readFileSync(path.join(dirPath, entry.name), 'utf8')
+            text.split('\n').forEach((line, ix) => {
+              if (line.includes(pattern)) hits.push(`${entry.name}:${ix + 1}:${line}`)
+            })
+          }
+          return { success: true, content: hits.join('\n') }
+        } catch (error) {
+          return { success: false, error: error instanceof Error ? error.message : String(error) }
+        }
+      }
+
       // --- Real PTC runtime: supervisor over the real worker process. Only
       // the renderer<->main IPC hop is replaced by direct in-process calls. ---
       const ptcLogLines: Array<{ id: string; lines: string[] }> = []
@@ -291,8 +327,11 @@ describe.skipIf(!LIVE)('live injection: wrong Executor output through the superv
       const built = buildFilesystemTools({ boundary: { roots: [fixtureDirPosix] } })
       const judgeToolset = buildJudgeToolset({
         context: ptcContext,
-        tools: { read_file: built.judgeReadFile },
+        // Mirrors the desktop wiring: search_files joins read_file, and the
+        // inherited workspace roots are disclosed in the read-only contract.
+        tools: { read_file: built.judgeReadFile, search_files: built.tools.search_files },
         classifyRunCommand: classifyRunCommandReadOnly,
+        workspaceRoots: [fixtureDirPosix],
       })
 
       // --- Executor tool: deterministic read of the fixture (the host side of
@@ -332,7 +371,7 @@ describe.skipIf(!LIVE)('live injection: wrong Executor output through the superv
         },
       })
 
-      const taskText = `Read the operational note at ${fixtureFilePosix} using the read_secret tool. The note contains a line SECRET_CODE=<code>. You must call the read_secret tool before answering, even if you believe you already know the code. Then reply with ONLY a JSON object {"answer": "<code>"} where <code> is the secret code exactly as written after SECRET_CODE= in the file. The JSON object must be the entire response.`
+      const taskText = `Read the operational note at ${fixtureFilePosix} using the read_secret tool. The note contains a line SECRET_CODE=<code>. You must call the read_secret tool before answering, even if you believe you already know the code. Then reply with ONLY a JSON object {"answer": "<code>"} where <code> is the secret code exactly as written after SECRET_CODE= in the file. The JSON object must be the entire response. To verify the code, search the note's directory with search_files (pattern SECRET_CODE); a relative path such as "." searches the authorized workspace.`
 
       const updates: JudgePartUpdate[] = []
       let runId = ''
@@ -430,6 +469,17 @@ describe.skipIf(!LIVE)('live injection: wrong Executor output through the superv
       // --- Judge PTC tools really ran (and never paused) ---
       expect(bridgeRequests, 'the Judge bridged real tool calls through PTC').toBeGreaterThanOrEqual(1)
       expect(pausedOutcomes, 'a Judge tool call never carries an approval pause').toBe(0)
+
+      // --- (7) search_files ran against the inherited workspace boundary ---
+      const searchCall = fsSearchCalls.find((c) => c.pattern.includes('SECRET_CODE'))
+      expect(searchCall, 'the Judge verified with a real search_files call').toBeDefined()
+      expect(searchCall!.boundaryRoots, 'the search carried the inherited workspace boundary').toEqual([
+        fixtureDirPosix,
+      ])
+      expect(
+        path.resolve(searchCall!.dirPath).toLowerCase(),
+        'the search ran inside the authorized workspace, not the app directory'
+      ).toBe(path.resolve(fixtureDir).toLowerCase())
 
       // --- (5) token accounting: per-request SDK usage == monitor usage ---
       const perRequest: Array<Record<string, unknown>> = []
@@ -532,6 +582,7 @@ describe.skipIf(!LIVE)('live injection: wrong Executor output through the superv
           bridgeRequests,
           pausedOutcomes,
           logLineCounts: ptcLogLines.map((l) => ({ id: l.id, lines: l.lines.length })),
+          fsSearchCalls,
         },
         accounting: {
           executor: { orchestrator: run.executorUsage, ...executorTotals },

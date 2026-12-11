@@ -55,6 +55,12 @@ allowBuilds:
   esbuild: false
   msw: false
   protobufjs: false
+  # node-pty is rebuilt for Electron by release/app's postinstall (electron-rebuild);
+  # its root-level node-gyp script would only build it for plain Node.
+  node-pty: false
+  # The Windows package already ships onnxruntime_binding.node, onnxruntime.dll and
+  # DirectML.dll (GPU via DirectML); the install script only fetches Linux CUDA add-ons.
+  onnxruntime-node: false
 
 overrides:
   "@tanstack/router-generator": 1.120.15

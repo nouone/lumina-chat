@@ -36,7 +36,7 @@ export function bucketPlausibleCount(count: number): PlausibleCountBucket {
   return '6_plus'
 }
 
-// 正式版只保留 major.minor；预发布版保留完整版本号（如 1.24.0-beta.1），方便区分具体的 beta。
+// Release builds keep only major.minor; pre-releases keep the full version (e.g. 1.24.0-beta.1) to distinguish specific betas.
 export function normalizePlausibleVersion(version: string): string {
   const prerelease = version.match(/^(\d+\.\d+\.\d+)-(alpha|beta|rc)\.?(\d+)?/i)
   if (prerelease) {
@@ -49,7 +49,7 @@ export function normalizePlausibleVersion(version: string): string {
   return match[4] ? `${base}-pre` : base
 }
 
-// iOS 的 MARKETING_VERSION 不能带预发布后缀，用构建时注入的完整版本补回来。
+// iOS MARKETING_VERSION can't carry a pre-release suffix; the full version injected at build time fills it back in.
 export function resolvePlausibleVersion(platformVersion: string, buildVersion: string | undefined): string {
   if (buildVersion && buildVersion.split('-')[0] === platformVersion) {
     return buildVersion

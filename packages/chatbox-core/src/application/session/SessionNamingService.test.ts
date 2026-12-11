@@ -19,8 +19,8 @@ function createSession(overrides: Partial<Session> = {}): Session {
     type: 'chat',
     messages: [
       { id: 'system', role: 'system', contentParts: [{ type: 'text', text: 'System' }] },
-      { id: 'user', role: 'user', contentParts: [{ type: 'text', text: '请帮我制定旅行计划' }] },
-      { id: 'assistant', role: 'assistant', contentParts: [{ type: 'text', text: '当然可以' }] },
+      { id: 'user', role: 'user', contentParts: [{ type: 'text', text: 'Help me plan a trip' }] },
+      { id: 'assistant', role: 'assistant', contentParts: [{ type: 'text', text: 'Sure' }] },
     ],
     ...overrides,
   }
@@ -37,7 +37,7 @@ function createHarness(
   } as Settings
   const chat = vi.fn(() =>
     Promise.resolve({
-      contentParts: [{ type: 'text' as const, text: '"北京旅行计划"' }],
+      contentParts: [{ type: 'text' as const, text: '"Beijing Travel Plan"' }],
     })
   )
   const model = {
@@ -136,8 +136,8 @@ describe('SessionNamingService', () => {
 
     await expect(harness.service.generateNameAndThreadName('session-1', 'zh-Hans')).resolves.toBe(true)
 
-    expect(harness.session?.name).toBe('北京旅行计划')
-    expect(harness.session?.threadName).toBe('北京旅行计划')
+    expect(harness.session?.name).toBe('Beijing Travel Plan')
+    expect(harness.session?.threadName).toBe('Beijing Travel Plan')
     expect(harness.chat).toHaveBeenCalledWith(expect.any(Array), { sessionId: 'session-1' })
     const prompt = harness.toModelMessages.mock.calls[0][0][0].contentParts[0]
     expect(prompt).toMatchObject({ type: 'text' })
@@ -153,7 +153,7 @@ describe('SessionNamingService', () => {
     expect(harness.scheduled).toHaveLength(1)
     expect(harness.scheduled[0].cancelled).toBe(false)
     harness.scheduled[0].callback()
-    await vi.waitFor(() => expect(harness.session?.name).toBe('北京旅行计划'))
+    await vi.waitFor(() => expect(harness.session?.name).toBe('Beijing Travel Plan'))
     expect(harness.chat).toHaveBeenCalledOnce()
   })
 
@@ -199,7 +199,7 @@ describe('SessionNamingService', () => {
     resolveFirstRead?.(null)
     await Promise.resolve()
     harness.scheduled[1].callback()
-    await vi.waitFor(() => expect(harness.session?.name).toBe('北京旅行计划'))
+    await vi.waitFor(() => expect(harness.session?.name).toBe('Beijing Travel Plan'))
   })
 
   test('spends no model request while the reply streams, and names once it settles', async () => {
@@ -227,12 +227,12 @@ describe('SessionNamingService', () => {
     harness.service.scheduleNameAndThreadName('session-1')
     expect(harness.scheduled).toHaveLength(2)
     harness.scheduled[1].callback()
-    await vi.waitFor(() => expect(harness.session?.name).toBe('北京旅行计划'))
+    await vi.waitFor(() => expect(harness.session?.name).toBe('Beijing Travel Plan'))
     expect(harness.chat).toHaveBeenCalledOnce()
   })
 
   test('fetches the engine title while the first reply streams and commits it mid-stream', async () => {
-    const lookupStoredName = vi.fn(async () => ({ status: 'resolved' as const, title: '北京旅行计划' }))
+    const lookupStoredName = vi.fn(async () => ({ status: 'resolved' as const, title: 'Beijing Travel Plan' }))
     const harness = createHarness({ lookupStoredName })
     const streaming = createSession({
       messages: [
@@ -247,7 +247,7 @@ describe('SessionNamingService', () => {
     await harness.service.syncAutoTitle('session-1')
     expect(harness.scheduled).toHaveLength(1)
     harness.scheduled[0].callback()
-    await vi.waitFor(() => expect(harness.session?.name).toBe('北京旅行计划'))
+    await vi.waitFor(() => expect(harness.session?.name).toBe('Beijing Travel Plan'))
 
     expect(lookupStoredName).toHaveBeenCalledWith('session-1')
     expect(harness.chat).not.toHaveBeenCalled()
@@ -277,7 +277,7 @@ describe('SessionNamingService', () => {
     harness.service.scheduleNameAndThreadName('session-1')
     harness.scheduled[0].callback()
 
-    await vi.waitFor(() => expect(harness.session?.name).toBe('北京旅行计划'))
+    await vi.waitFor(() => expect(harness.session?.name).toBe('Beijing Travel Plan'))
     expect(harness.chat).toHaveBeenCalledOnce()
   })
 
@@ -320,20 +320,20 @@ describe('SessionNamingService', () => {
   test('strips multiline think blocks before persisting a generated name', async () => {
     const harness = createHarness()
     harness.chat.mockResolvedValueOnce({
-      contentParts: [{ type: 'text' as const, text: '<think>\nreason\nmore\n</think>\n周末计划' }],
+      contentParts: [{ type: 'text' as const, text: '<think>\nreason\nmore\n</think>\nWeekend Plan' }],
     })
 
     await expect(harness.service.generateNameAndThreadName('session-1')).resolves.toBe(true)
-    expect(harness.session?.name).toBe('周末计划')
+    expect(harness.session?.name).toBe('Weekend Plan')
   })
 
   test('syncAutoTitle backfills a historical threadName without calling the model', async () => {
     const harness = createHarness()
-    harness.setSession(createSession({ name: '北京旅行计划', threadName: undefined }))
+    harness.setSession(createSession({ name: 'Beijing Travel Plan', threadName: undefined }))
 
     await harness.service.syncAutoTitle('session-1')
     await harness.service.syncAutoTitle('session-1')
-    await vi.waitFor(() => expect(harness.session?.threadName).toBe('北京旅行计划'))
+    await vi.waitFor(() => expect(harness.session?.threadName).toBe('Beijing Travel Plan'))
     expect(harness.executeStructureCommand).toHaveBeenCalledOnce()
     expect(harness.chat).not.toHaveBeenCalled()
     expect(harness.scheduled).toHaveLength(0)
@@ -343,7 +343,7 @@ describe('SessionNamingService', () => {
     const harness = createHarness()
     harness.setSession(
       createSession({
-        name: '北京旅行计划',
+        name: 'Beijing Travel Plan',
         threadName: undefined,
         messages: [{ id: 'system', role: 'system', contentParts: [{ type: 'text', text: 'System' }] }],
       })
@@ -357,10 +357,10 @@ describe('SessionNamingService', () => {
   test('syncAutoTitle still migrates threadName when auto titles are disabled', async () => {
     const harness = createHarness()
     harness.settings.autoGenerateTitle = false
-    harness.setSession(createSession({ name: '北京旅行计划', threadName: undefined }))
+    harness.setSession(createSession({ name: 'Beijing Travel Plan', threadName: undefined }))
 
     await harness.service.syncAutoTitle('session-1')
-    await vi.waitFor(() => expect(harness.session?.threadName).toBe('北京旅行计划'))
+    await vi.waitFor(() => expect(harness.session?.threadName).toBe('Beijing Travel Plan'))
     expect(harness.scheduled).toHaveLength(0)
     expect(harness.chat).not.toHaveBeenCalled()
   })
@@ -545,7 +545,7 @@ describe('SessionNamingService', () => {
     expect(harness.session?.threadName).toBe('')
 
     harness.scheduled[1].callback()
-    await vi.waitFor(() => expect(harness.session?.threadName).toBe('北京旅行计划'))
+    await vi.waitFor(() => expect(harness.session?.threadName).toBe('Beijing Travel Plan'))
   })
 
   test('clears identity-scoped pending keys when a Session is deleted', async () => {
@@ -614,12 +614,12 @@ describe('SessionNamingService', () => {
 
     harness.chat.mockImplementation(() => {
       harness.setSession({ ...original, threads: [] })
-      return Promise.resolve({ contentParts: [{ type: 'text' as const, text: '北京旅行计划' }] })
+      return Promise.resolve({ contentParts: [{ type: 'text' as const, text: 'Beijing Travel Plan' }] })
     })
 
     harness.service.scheduleThreadName('session-1')
     harness.scheduled[0].callback()
-    await vi.waitFor(() => expect(harness.session?.threadName).toBe('北京旅行计划'))
+    await vi.waitFor(() => expect(harness.session?.threadName).toBe('Beijing Travel Plan'))
   })
 })
 
@@ -629,14 +629,14 @@ describe('SessionNamingService', () => {
 // read still falls through to the model.
 describe('SessionNamingService stored-title lookup', () => {
   test('commits a stored engine title and skips the model request entirely', async () => {
-    const lookupStoredName = vi.fn(async () => ({ status: 'resolved' as const, title: '"北京旅行计划"' }))
+    const lookupStoredName = vi.fn(async () => ({ status: 'resolved' as const, title: '"Beijing Travel Plan"' }))
     const harness = createHarness({ lookupStoredName })
 
     await expect(harness.service.generateNameAndThreadName('session-1')).resolves.toBe(true)
 
     expect(lookupStoredName).toHaveBeenCalledWith('session-1')
-    expect(harness.session?.name).toBe('北京旅行计划')
-    expect(harness.session?.threadName).toBe('北京旅行计划')
+    expect(harness.session?.name).toBe('Beijing Travel Plan')
+    expect(harness.session?.threadName).toBe('Beijing Travel Plan')
     expect(harness.chat).not.toHaveBeenCalled()
     expect(harness.createModel).not.toHaveBeenCalled()
   })
@@ -656,12 +656,12 @@ describe('SessionNamingService stored-title lookup', () => {
 
   test('scheduled naming commits the stored title with no model call', async () => {
     const harness = createHarness({
-      lookupStoredName: async () => ({ status: 'resolved' as const, title: '北京旅行计划' }),
+      lookupStoredName: async () => ({ status: 'resolved' as const, title: 'Beijing Travel Plan' }),
     })
 
     harness.service.scheduleNameAndThreadName('session-1')
     harness.scheduled[0].callback()
-    await vi.waitFor(() => expect(harness.session?.name).toBe('北京旅行计划'))
+    await vi.waitFor(() => expect(harness.session?.name).toBe('Beijing Travel Plan'))
 
     expect(harness.chat).not.toHaveBeenCalled()
   })
@@ -700,7 +700,7 @@ describe('SessionNamingService stored-title lookup', () => {
 
     expect(lookupStoredName).toHaveBeenCalledOnce()
     expect(harness.chat).toHaveBeenCalledOnce()
-    expect(harness.session?.name).toBe('北京旅行计划')
+    expect(harness.session?.name).toBe('Beijing Travel Plan')
   })
 
   test('re-asks a pending stored title a bounded number of times, then generates', async () => {
@@ -718,7 +718,7 @@ describe('SessionNamingService stored-title lookup', () => {
     }
 
     await vi.waitFor(() => expect(harness.chat).toHaveBeenCalledOnce())
-    await vi.waitFor(() => expect(harness.session?.name).toBe('北京旅行计划'))
+    await vi.waitFor(() => expect(harness.session?.name).toBe('Beijing Travel Plan'))
     // One initial read plus six bounded retries.
     expect(lookupStoredName).toHaveBeenCalledTimes(7)
   })
@@ -727,7 +727,7 @@ describe('SessionNamingService stored-title lookup', () => {
     const answers: StoredTitleLookupOutcome[] = [
       { status: 'pending' },
       { status: 'pending' },
-      { status: 'resolved', title: '北京旅行计划' },
+      { status: 'resolved', title: 'Beijing Travel Plan' },
     ]
     let call = 0
     const lookupStoredName = vi.fn(async () => answers[Math.min(call++, answers.length - 1)])
@@ -740,7 +740,7 @@ describe('SessionNamingService stored-title lookup', () => {
     await vi.waitFor(() => expect(harness.scheduled.length).toBeGreaterThanOrEqual(3))
     harness.scheduled[2].callback()
 
-    await vi.waitFor(() => expect(harness.session?.name).toBe('北京旅行计划'))
+    await vi.waitFor(() => expect(harness.session?.name).toBe('Beijing Travel Plan'))
     expect(harness.chat).not.toHaveBeenCalled()
     expect(lookupStoredName).toHaveBeenCalledTimes(3)
   })
@@ -790,7 +790,7 @@ describe('SessionNamingService stored-title lookup', () => {
     await expect(harness.service.generateNameAndThreadName('session-1')).resolves.toBe(true)
 
     expect(harness.chat).toHaveBeenCalledOnce()
-    expect(harness.session?.name).toBe('北京旅行计划')
+    expect(harness.session?.name).toBe('Beijing Travel Plan')
     expect(harness.reportUnexpectedError).toHaveBeenCalledWith(expect.any(Error))
   })
 

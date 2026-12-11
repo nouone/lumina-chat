@@ -25,12 +25,12 @@ export const LoginView = forwardRef<HTMLDivElement, LoginViewProps>(
     const { t } = useTranslation()
     const [loginModalOpened, setLoginModalOpened] = useState(false)
 
-    // 登录成功时，先清理 manual license，再保存 tokens
+    // On login success, clear manual license first, then save tokens
     const handleLoginSuccess = useCallback(
       async (tokens: AuthTokens) => {
         const settings = settingsStore.getState()
         if (settings.licenseKey && settings.licenseActivationMethod === 'manual') {
-          await premiumActions.deactivate(false) // false = 不清除 login tokens
+          await premiumActions.deactivate(false) // false = don't clear login tokens
         }
         await saveAuthTokens(tokens)
       },

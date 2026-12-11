@@ -585,7 +585,7 @@ export class MCPServer extends Emittery<{ status: MCPServerStatus }> {
   }
 }
 
-// 根据用户配置管理MCP服务器的实际运行
+// Manage actual MCP server runtime based on user configuration
 export function createMCPController(dependencies: MCPPlatformDependencies) {
   return {
     servers: new Map<string, { instance: MCPServer; config: MCPServerConfig }>(),
@@ -613,7 +613,7 @@ export function createMCPController(dependencies: MCPPlatformDependencies) {
       const server = new MCPServer(serverConfig, dependencies)
       this.servers.set(serverConfig.id, { instance: server, config: serverConfig })
 
-      // 如果有订阅者，重新连接他们
+      // Reconnect subscribers if any
       const subscribers = this._statusSubscribers.get(serverConfig.id)
       if (subscribers) {
         subscribers.forEach((subscriber) => {
@@ -695,9 +695,9 @@ export function createMCPController(dependencies: MCPPlatformDependencies) {
                   throw new Error('MCP connection is unavailable; execution result may be unknown')
                 return await rawExecute?.(args, options)
               } catch (err) {
-                // 返回而非抛出，否则会导致流程中断。
-                // 必须返回可 JSON 序列化的结构：直接返回原始 Error/MCPClientError 会把脏数据写进对话历史，
-                // 下次组装 ModelMessage[] 时 AI SDK 本地校验会抛 AI_InvalidPromptError，导致请求发不出去。
+                // Return instead of throwing, otherwise the flow is interrupted.
+                // Must return a JSON-serializable structure: returning the raw Error/MCPClientError writes dirty data into the conversation history,
+                // and the AI SDK's local validation throws AI_InvalidPromptError when assembling ModelMessage[] next time, so the request can't be sent.
                 return {
                   isError: true,
                   content: [{ type: 'text', text: formatMCPError(err, config.transport) }],

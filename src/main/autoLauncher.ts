@@ -1,7 +1,7 @@
 import AutoLaunch from 'auto-launch'
 import { getSettings } from './store-node'
 
-// 开机自启动
+// Launch at startup
 let _autoLaunch: AutoLaunch | null = null
 
 export function get() {

@@ -1,8 +1,8 @@
 import { z } from 'zod'
 
-// 客户端本地图片生成记录的整体状态，用于历史记录持久化和 UI 展示。
-// 这不是后端异步任务 item.status；后端 pending/processing/completed/failed 会在
-// imageGenerationActions.ts 中折叠成这里的 generating/done/error。
+// Overall state of client-side local image-generation records, for history persistence and UI display.
+// This is not the backend async task's item.status; backend pending/processing/completed/failed are
+// folded into generating/done/error here in imageGenerationActions.ts.
 export const ImageGenerationStatusSchema = z.enum(['pending', 'generating', 'done', 'error'])
 export type ImageGenerationStatus = z.infer<typeof ImageGenerationStatusSchema>
 
@@ -32,6 +32,10 @@ export type ImageGenerationSource = z.infer<typeof ImageGenerationSourceSchema>
 export const ImageGenerationSchema = z.object({
   id: z.string(),
   prompt: z.string(),
+  /** Negative prompt, when the selected model supports one. */
+  negativePrompt: z.string().optional(),
+  /** Effective generation parameters actually sent, for reproducibility. */
+  parameters: z.record(z.string(), z.union([z.string(), z.number()])).optional(),
   referenceImages: z.array(z.string()), // storage keys
   generatedImages: z.array(z.string()), // storage keys
   generatedImageThumbnails: z.array(z.string()).optional(), // thumbnail URLs aligned with generatedImages
@@ -42,9 +46,9 @@ export const ImageGenerationSchema = z.object({
   status: ImageGenerationStatusSchema,
   parentIds: z.array(z.string()).optional(), // for tracking iteration DAG (multiple parents possible)
   error: z.string().optional(),
-  // 数字 code 来自 ChatboxAI API 错误；字符串 code 来自异步生图 item.error_code。
+  // Numeric codes come from ChatboxAI API errors; string codes come from async image-generation item.error_code.
   errorCode: z.union([z.number(), z.string()]).optional(),
-  // 异步生图失败时后端返回的 item.uuid，用于排查具体失败图片。
+  // item.uuid returned by the backend when async image generation fails, for troubleshooting specific failed images.
   errorItemUuid: z.string().optional(),
   taskId: z.string().optional(), // Backend task ID for polling
   aspectRatio: z.string().optional(), // Store aspect ratio for record

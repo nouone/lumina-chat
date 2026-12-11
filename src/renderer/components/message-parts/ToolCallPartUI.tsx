@@ -44,8 +44,10 @@ import clsx from 'clsx'
 import { type FC, useCallback, useEffect, useId, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import { useTranslation } from 'react-i18next'
 import { ImageGenerationResultGallery } from '@/components/chat/ImageGenerationResultGallery'
+import { ImageGenerationProgressIndicator } from '@/components/chat/ImageGenerationProgressIndicator'
 import { ImageInStorage } from '@/components/Image'
 import { useBlob } from '@/hooks/useBlob'
+import { useIsSmallScreen } from '@/hooks/useScreenChange'
 import { formatElapsedTime, MIN_STEP_DURATION_MS, useThinkingTimer } from '@/hooks/useThinkingTimer'
 import { getLogger } from '@/lib/utils'
 import { getAcceptedImageBackgroundTaskResult } from '@/packages/chatbox-cli/background-task-result'
@@ -60,13 +62,14 @@ import {
   unregisterPausedStepElement,
   useApprovalCardHighlighted,
 } from '@/stores/approvalAttentionStore'
+import { useImageGenerationProgress } from '@/stores/imageGenerationProgress'
 import {
   useCurrentGeneratingId,
   useImageGenerationRecord,
   useImageGenerationRecords,
 } from '@/stores/imageGenerationStore'
 import * as toastActions from '@/stores/toastActions'
-import { useUIStore } from '@/stores/uiStore'
+import { uiStore, useUIStore } from '@/stores/uiStore'
 import { inlineSandboxHtmlAssets } from './html-artifact-assets'
 import { getLocalFileName, localFilePathToUrl } from './local-file-url'
 import { MobileWorkArtifactsUI } from './MobileWorkArtifactsUI'
@@ -1110,7 +1113,26 @@ export const MessageArtifactsUI: FC<
     [imageParts]
   )
   const imageRecords = useImageGenerationRecords(imageRecordIds)
-  const generatedImages = useMemo(() => imageRecords.flatMap((record) => record?.generatedImages ?? []), [imageRecords])
+  // Each image with the record it came from, so a click can show that record in the side panel.
+  const generatedImageEntries = useMemo(
+    () =>
+      imageRecords.flatMap((record) =>
+        record
+          ? record.generatedImages.filter((image) => image.trim()).map((image) => ({ image, recordId: record.id }))
+          : []
+      ),
+    [imageRecords]
+  )
+  const generatedImages = useMemo(() => generatedImageEntries.map((entry) => entry.image), [generatedImageEntries])
+  const isSmallScreen = useIsSmallScreen()
+  // On wide windows a click opens the conversation panel's Image tab; small screens keep the viewer.
+  const showInPanel =
+    sessionId && !isSmallScreen
+      ? (index: number) => {
+          const recordId = generatedImageEntries[index]?.recordId
+          if (recordId) uiStore.getState().showSessionImage(sessionId, recordId)
+        }
+      : undefined
 
   // A run that is still generating has no artifact to show yet — stay invisible
   // instead of leaving an empty section behind.
@@ -1131,7 +1153,7 @@ export const MessageArtifactsUI: FC<
         </Text>
       </Group>
       <Stack gap={6}>
-        <ImageGenerationResultGallery images={generatedImages} />
+        <ImageGenerationResultGallery images={generatedImages} onImageClick={showInPanel} />
         {artifacts.map((part) => (
           <CreateDownloadUI key={part.toolCallId} part={part} sessionId={sessionId} messageId={messageId} />
         ))}
@@ -1558,6 +1580,9 @@ const TimelineToolCallStepContent: FC<TimelineToolCallStepProps & { commandResul
     imageRecord?.errorCode === 'image_task_persistence_failed'
   const isBackgroundActive =
     Boolean(acceptedImageTask) && isBackgroundWaiting && currentGeneratingId === acceptedImageTask?.recordId
+  const backgroundProgress = useImageGenerationProgress(
+    isBackgroundActive ? acceptedImageTask?.recordId : null
+  )
   const isBackgroundInterrupted = Boolean(acceptedImageTask) && isBackgroundWaiting && !isBackgroundActive
   const canResumeBackground = isBackgroundInterrupted && Boolean(imageRecord?.taskId)
   const isImageRecordLoading = Boolean(acceptedImageTask) && !isImageRecordFetched
@@ -1769,6 +1794,20 @@ const TimelineToolCallStepContent: FC<TimelineToolCallStepProps & { commandResul
           )}
         </Group>
       </UnstyledButton>
+      {isBackgroundActive && (
+        // Inline telemetry under the originating image request; the completed
+        // record replaces it with the generated gallery.
+        <Box
+          style={{
+            marginTop: 4,
+            marginLeft: isStepChild ? 0 : TIMELINE_DETAIL_INDENT,
+            paddingLeft: isStepChild ? 0 : TIMELINE_GROUP_INDENT,
+            maxWidth: '100%',
+          }}
+        >
+          <ImageGenerationProgressIndicator update={backgroundProgress} />
+        </Box>
+      )}
       {canResumeBackground && (
         <Tooltip label={resumeDisabledReason} disabled={!resumeDisabledReason} withArrow>
           {/* A disabled Mantine Button drops pointer events, so the tooltip needs a wrapper to hover. */}

@@ -363,7 +363,7 @@ export interface GenerationServiceDependencies<TContext> {
   logger: LoggerPort
   /**
    * Maps the user's selected app language code to its native name (e.g.
-   * 简体中文) for model-generated user-facing strings such as the Work Mode
+   * Simplified Chinese) for model-generated user-facing strings such as the Work Mode
    * classifier reason. Optional; prompts fall back to English.
    */
   getLanguageName?: (language: Settings['language']) => string

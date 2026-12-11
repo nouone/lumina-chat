@@ -154,7 +154,13 @@ describe('PtcSupervisor (real worker processes)', () => {
             callId: request.callId,
             ok: false,
             error: 'approval required',
-            paused: { name: 'UserExecApprovalPausedError', callIndex: 0, tool: 'run_command', inputJson: '{}' },
+            paused: {
+              callId: request.callId,
+              name: 'UserExecApprovalPausedError',
+              callIndex: 0,
+              tool: 'run_command',
+              inputJson: '{}',
+            },
           })
         }
       })

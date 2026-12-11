@@ -1,84 +1,84 @@
 @P0 @image
-Feature: 图片生成会话
+Feature: Image generation session
 
-  作为用户，我在绘图会话 (picture session) 中输入提示词，
-  应该看到图片从加载状态到最终展示的完整流程，
-  且生成的图片能正确保存和浏览。
+  As a user, when I enter a prompt in a picture session,
+  I should see the full flow of the image from loading state to final display,
+  and the generated image should be saved and browsed correctly.
 
   Background:
-    Given 用户已打开应用 (http://localhost:1212)
-    And 用户已配置好支持图片生成的模型 (如 DALL-E / Gemini)
+    Given the user has opened the app (http://localhost:1212)
+    And the user has configured a model that supports image generation (e.g. DALL-E / Gemini)
 
   # ============================================
-  #  绘图会话的图片生成
+  #  Image generation in a picture session
   # ============================================
 
   @IMG-GEN-001
-  Scenario: 在绘图会话中生成图片
-    Given 用户在会话列表中创建了一个新的 "绘图" 类型会话
-    When 用户在输入框输入 "一只戴墨镜的柴犬在冲浪"
-    And 用户点击发送按钮
-    Then 用户消息气泡应该显示提示词文本
-    And 助手消息区域应该出现加载指示器
-    And 图片生成完成后，加载指示器消失
-    And 助手消息中应该显示生成的图片 (PictureGallery 组件)
-    And 图片应该正确渲染，不是 broken image
+  Scenario: Generate an image in a picture session
+    Given the user created a new "picture" type session in the session list
+    When the user types "A Shiba Inu wearing sunglasses surfing" in the input box
+    And the user clicks the send button
+    Then the user message bubble should display the prompt text
+    And a loading indicator should appear in the assistant message area
+    And after image generation completes, the loading indicator disappears
+    And the generated image should be displayed in the assistant message (PictureGallery component)
+    And the image should render correctly, not a broken image
 
   @IMG-GEN-002
-  Scenario: 生成多张图片
-    Given 用户在会话设置中设置了图片生成数量为 2 或以上
-    When 用户发送图片生成请求
-    Then 助手消息中应该显示对应数量的图片
-    And 每张图片都应该正确加载显示
+  Scenario: Generate multiple images
+    Given the user set the image generation count to 2 or more in the session settings
+    When the user sends an image generation request
+    Then the assistant message should display the corresponding number of images
+    And each image should load and display correctly
 
   @IMG-GEN-003
-  Scenario: 点击图片放大查看
-    Given 助手消息中已有生成的图片
-    When 用户点击其中一张图片
-    Then 应该弹出图片浏览器 (PhotoSwipe gallery)
-    And 图片应该以全屏或放大模式显示
-    And 用户可以关闭浏览器回到会话
+  Scenario: Click an image to view it enlarged
+    Given the assistant message already contains a generated image
+    When the user clicks one of the images
+    Then an image viewer should pop up (PhotoSwipe gallery)
+    And the image should be displayed in full-screen or enlarged mode
+    And the user can close the viewer and return to the session
 
   @IMG-GEN-004
-  Scenario: 图片生成失败时显示错误信息
-    Given 用户使用的模型配额已满或 API Key 无效
-    When 用户发送图片生成请求
-    Then 助手消息中应该显示错误提示 (MessageErrTips 组件)
-    And 不应该显示 broken image 或空白区域
+  Scenario: Show an error message when image generation fails
+    Given the user's model quota is exhausted or the API Key is invalid
+    When the user sends an image generation request
+    Then an error hint should be displayed in the assistant message (MessageErrTips component)
+    And no broken image or blank area should be shown
 
   @IMG-GEN-005
-  Scenario: 在绘图会话中继续生成更多图片
-    Given 助手已完成一次图片生成
-    When 用户继续输入新的提示词并发送
-    Then 应该新增一组消息 (用户 + 助手)
-    And 新的助手消息应该生成新图片
-    And 之前生成的图片应该保持显示
+  Scenario: Continue generating more images in a picture session
+    Given the assistant has completed one image generation
+    When the user continues with a new prompt and sends it
+    Then a new set of messages (user + assistant) should be added
+    And the new assistant message should generate a new image
+    And the previously generated images should remain displayed
 
   # ============================================
-  #  Image Creator (独立图片创作器)
+  #  Image Creator (standalone image creator)
   # ============================================
 
   @IMG-CREATOR-001
-  Scenario: 使用 Image Creator 生成图片
-    Given 用户导航到 Image Creator 页面 (/image-creator)
-    When 用户在提示词输入区域输入描述
-    And 用户点击发送/生成按钮
-    Then 应该显示加载状态 (LoadingShimmer)
-    And 生成完成后应该在 GeneratedImagesGallery 区域显示图片
-    And 图片应该正确加载，不是 broken image
+  Scenario: Generate an image with Image Creator
+    Given the user navigates to the Image Creator page (/image-creator)
+    When the user types a description in the prompt input area
+    And the user clicks the send/generate button
+    Then a loading state should be displayed (LoadingShimmer)
+    And after generation completes, the images should be displayed in the GeneratedImagesGallery area
+    And the images should load correctly, not broken images
 
   @IMG-CREATOR-002
-  Scenario: Image Creator 生成历史
-    Given 用户已在 Image Creator 中生成过图片
-    When 用户查看历史面板 (HistoryPanel)
-    Then 应该看到之前的生成记录 (HistoryItem)
-    And 每条记录应该显示缩略图
-    And 点击记录应该能查看对应的生成结果
+  Scenario: Image Creator generation history
+    Given the user has generated images in Image Creator
+    When the user views the history panel (HistoryPanel)
+    Then the previous generation records should be visible (HistoryItem)
+    And each record should display a thumbnail
+    And clicking a record should show the corresponding generation result
 
   @IMG-CREATOR-003
-  Scenario: Image Creator 切换模型和比例
-    Given 用户在 Image Creator 页面
-    When 用户点击模型选择器切换到其他图片模型
-    And 用户选择不同的图片比例 (如 16:9)
-    Then 设置应该被保存
-    And 下次生成应该使用新的模型和比例
+  Scenario: Image Creator switching model and aspect ratio
+    Given the user is on the Image Creator page
+    When the user clicks the model selector to switch to another image model
+    And the user selects a different image ratio (e.g. 16:9)
+    Then the settings should be saved
+    And the next generation should use the new model and ratio

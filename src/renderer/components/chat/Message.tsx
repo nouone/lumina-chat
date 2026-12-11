@@ -32,7 +32,6 @@ import {
   IconDotsVertical,
   IconInfoCircle,
   IconLoader2,
-  IconMessageReport,
   IconPencil,
   IconPhotoPlus,
   IconPlayerStopFilled,
@@ -123,8 +122,8 @@ interface Props {
   sessionType: SessionType
   msg: Message
   className?: string
-  collapseThreshold?: number // 文本长度阀值, 超过这个长度则会被折叠
-  buttonGroup?: MessageButtonGroup // 按钮组显示策略, auto: 只在 hover 时显示; always: 总是显示; none: 不显示
+  collapseThreshold?: number // Text length threshold; longer text is collapsed
+  buttonGroup?: MessageButtonGroup // Button group display policy: auto shows only on hover; always shows always; none hides
   sessionLocks?: SessionLockState
   /**
    * Resolved once by the list container and passed down (never subscribe
@@ -219,9 +218,9 @@ const _Message: FC<Props> = (props) => {
 
   const needCollapse =
     collapseThreshold &&
-    props.sessionType !== 'picture' && // 绘图会话不折叠
+    props.sessionType !== 'picture' && // Drawing conversations don't collapse
     contentLength > collapseThreshold &&
-    contentLength - collapseThreshold > 50 // 只有折叠有明显效果才折叠，为了更好的用户体验
+    contentLength - collapseThreshold > 50 // Only collapse when it has a visible effect, for better UX
   const [isCollapsed, setIsCollapsed] = useState(needCollapse)
 
   const ref = useRef<HTMLDivElement>(null)
@@ -408,7 +407,7 @@ const _Message: FC<Props> = (props) => {
     toastActions.add(t('copied to clipboard'), 2000)
   }, [msg, t])
 
-  // 复制特定 reasoning 内容
+  // Copy specific reasoning content
   const onCopyReasoningContent =
     (content: string): MouseEventHandler<HTMLButtonElement> =>
     (e) => {
@@ -418,10 +417,6 @@ const _Message: FC<Props> = (props) => {
         toastActions.add(t('copied to clipboard'))
       }
     }
-
-  const onReport = useCallback(async () => {
-    await NiceModal.show('report-content', { contentId: getMessageText(msg) || msg.id })
-  }, [msg])
 
   const onDelMsg = useCallback(async () => {
     const shouldConfirmCacheBreak =
@@ -434,7 +429,7 @@ const _Message: FC<Props> = (props) => {
     if (msg.generating) {
       if (!(await handleStop())) return
     }
-    await removeMessage(sessionId, msg.id)
+    await removeMessage(sessionId, msg.id, msg)
   }, [confirmCacheBreakingDelete, handleStop, msg, sessionId, shouldConfirmPromptCacheDelete])
 
   const onEditClick = useCallback(async () => {
@@ -846,15 +841,6 @@ const _Message: FC<Props> = (props) => {
         onClick: quoteMsg,
       },
       { divider: true },
-      ...(msg.role === 'assistant'
-        ? [
-            {
-              text: t('report'),
-              icon: IconMessageReport,
-              onClick: onReport,
-            },
-          ]
-        : []),
       ...(process.env.NODE_ENV === 'development'
         ? [
             {
@@ -864,27 +850,11 @@ const _Message: FC<Props> = (props) => {
             },
           ]
         : []),
-      ...(canDeleteMessage
-        ? [
-            {
-              doubleCheck: !confirmCacheBreakingDelete,
-              text: t('delete'),
-              icon: IconTrash,
-              color: 'chatbox-error',
-              testId: TestId.message.actionDelete,
-              confirmTestId: TestId.message.actionDeleteConfirm,
-              confirmPanelTestId: TestId.message.deleteConfirmation,
-              onClick: onDelMsg,
-            },
-          ]
-        : []),
     ],
     [
       t,
       msg.role,
-      onReport,
       quoteMsg,
-      onDelMsg,
       onViewMessageJson,
       isSmallScreen,
       handleRefresh,
@@ -898,8 +868,6 @@ const _Message: FC<Props> = (props) => {
       canReplyBelow,
       replyBelowGate.allowed,
       canEditMessage,
-      canDeleteMessage,
-      confirmCacheBreakingDelete,
     ]
   )
   const [actionMenuOpened, setActionMenuOpened] = useState(false)
@@ -1174,7 +1142,7 @@ const _Message: FC<Props> = (props) => {
           ))}
         </Box>
         {props.sessionType === 'picture' && contentParts.filter((p) => p.type === 'image').length > 0 && (
-          <PictureGallery pictures={contentParts.filter((p) => p.type === 'image')} onReport={onReport} />
+          <PictureGallery pictures={contentParts.filter((p) => p.type === 'image')} />
         )}
         {isBubbleLayout && errorTipsElement}
         <Modal
@@ -1347,6 +1315,14 @@ const _Message: FC<Props> = (props) => {
         )}
         {!msg.generating && props.sessionType === 'picture' && msg.role === 'assistant' && (
           <MessageActionIcon icon={IconPhotoPlus} tooltip={t('Generate More Images Below')} onClick={onGenerateMore} />
+        )}
+        {canDeleteMessage && (
+          <MessageActionIcon
+            testId={TestId.message.actionBarDelete}
+            icon={IconTrash}
+            tooltip={t('delete')}
+            onClick={onDelMsg}
+          />
         )}
         <ActionMenu
           items={actionMenuItems}

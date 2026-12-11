@@ -40,8 +40,9 @@ import type { ToolSet } from 'ai'
 import { t } from 'i18next'
 import { getLogger } from '@/lib/utils'
 import {
-  hasAcceptedCallbackBackgroundTask,
-  hasAcceptedCallbackBackgroundTaskResult,
+  countAcceptedCallbackBackgroundTaskResults,
+  countAcceptedCallbackBackgroundTasks,
+  MAX_IMAGE_JOBS_PER_TURN,
 } from '@/packages/chatbox-cli/background-task-result'
 import {
   buildModelSystemPrompt,
@@ -222,8 +223,8 @@ export async function prepareAgentGenerationHarness(
 
   const allMessages = messages.slice(0, targetMsgIx)
   const resumedMessage = preserveLastPromptMessageToolCalls ? messages[targetMsgIx - 1] : undefined
-  const resumedMessageWaitsForCallback =
-    Boolean(resumedMessage) && hasAcceptedCallbackBackgroundTaskResult(resumedMessage?.contentParts ?? [])
+  // Image jobs this turn already started before an approval pause resumed it.
+  const resumedImageJobs = resumedMessage ? countAcceptedCallbackBackgroundTaskResults(resumedMessage.contentParts) : 0
 
   if (agentModeSupported && agentModeValue === 'on' && !agentModeLocked) {
     sideEffects?.lockAgentMode?.('message_sent')
@@ -516,10 +517,11 @@ export async function prepareAgentGenerationHarness(
 
   const allToolNames = Object.keys(tools)
   if (allToolNames.includes('chatbox_cli')) {
+    // Several images may queue in one turn; past the limit the tool is withdrawn so the model cannot loop.
     chatOptions.prepareStep = ({ steps }) => {
       return {
         activeTools:
-          resumedMessageWaitsForCallback || hasAcceptedCallbackBackgroundTask(steps)
+          resumedImageJobs + countAcceptedCallbackBackgroundTasks(steps) >= MAX_IMAGE_JOBS_PER_TURN
             ? allToolNames.filter((toolName) => toolName !== 'chatbox_cli')
             : allToolNames,
       }

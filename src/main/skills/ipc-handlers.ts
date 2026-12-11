@@ -82,9 +82,9 @@ export function registerSkillsHandlers() {
   // Warm the login-shell PATH probe at startup so user_exec's non-blocking read
   // (getLoginShellPathIfReady) is settled well before the first approved command.
   void getLoginShellPath()
-  // 确保打包种子已落地，保证内置 skill 立即可用（含离线）
+  // Ensure the packaged seed is in place so built-in skills are immediately usable (including offline)
   ensureBuiltinSeeded()
-  // 后台静默从后端同步内置 skill，有更新则覆盖快照并通知 renderer 刷新
+  // Silently sync built-in skills from the backend in the background; overwrite the snapshot on updates and notify the renderer to refresh
   syncBuiltinSkills()
     .then((changed) => {
       if (changed) {
