@@ -321,6 +321,16 @@ function GeneratedImageGalleryItem({
               }}
             />
 
+            {/* Actual pixel size of the full image (not the thumbnail). */}
+            {originalData && (
+              <div
+                data-testid="gallery-image-size"
+                className="absolute top-2 left-2 pointer-events-none rounded-md px-2 py-0.5 text-xs font-medium text-white bg-black/55 backdrop-blur-sm tabular-nums"
+              >
+                {originalData.width} × {originalData.height}
+              </div>
+            )}
+
             {/* Hover Overlay (always visible on mobile) */}
             <div
               className={`
