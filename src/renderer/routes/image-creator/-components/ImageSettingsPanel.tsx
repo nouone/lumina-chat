@@ -36,6 +36,8 @@ import {
 } from '@tabler/icons-react'
 import type { CSSProperties } from 'react'
 import { useTranslation } from 'react-i18next'
+import { setEsrganPreferences, useEsrganPreferences } from '@/packages/esrgan-preferences'
+import { localEsrganStatus } from '@/stores/imageGenerationActions'
 import { createPortal } from 'react-dom'
 import type { ReactNode } from 'react'
 import { useCallback, useEffect, useRef, useState } from 'react'
@@ -362,6 +364,96 @@ function FieldLabel({ definition, modified, onResetField }: FieldLabelProps) {
         </Tooltip>
       )}
     </Flex>
+  )
+}
+
+/**
+ * Settings for the gallery's Upscale (ESRGAN) button when the in-app upscaler is
+ * installed: which model to use and how much natural texture to blend back in.
+ * Hidden when no local model exists (the button then uses the image server).
+ */
+function EsrganButtonSettings() {
+  const { t } = useTranslation()
+  const preferences = useEsrganPreferences()
+  const [models, setModels] = useState<string[] | undefined>(undefined)
+  useEffect(() => {
+    let cancelled = false
+    void localEsrganStatus().then((status) => {
+      if (!cancelled) setModels(status?.available ? status.models : [])
+    })
+    return () => {
+      cancelled = true
+    }
+  }, [])
+  if (!models?.length) return null
+  const model = preferences.model && models.includes(preferences.model) ? preferences.model : models[0]
+  return (
+    <Stack gap={14} pt={4} data-testid="image-settings-esrgan">
+      <Text size="xs" fw={600} style={{ color: SOFT_INK }}>
+        {t('Upscale button (in-app ESRGAN)')}
+      </Text>
+      <Stack gap={0}>
+        <Flex align="center" gap={5} mb={6}>
+          <Text size="xs" fw={500} style={{ color: SOFT_INK }}>
+            {t('Model')}
+          </Text>
+          <InfoTip
+            label={t(
+              'RealESRGAN smooths skin; photo models such as 4x-UltraSharp or NMKD Siax keep more texture. Add models with scripts/convert-esrgan-onnx.py.'
+            )}
+            testId="image-setting-tip-esrganModel"
+          />
+        </Flex>
+        <Select
+          size="sm"
+          radius="md"
+          styles={selectStyles}
+          comboboxProps={selectComboboxProps}
+          aria-label={t('Model')}
+          value={model}
+          data={models}
+          allowDeselect={false}
+          onChange={(next) => next && setEsrganPreferences({ model: next })}
+          data-testid="image-setting-esrganModel"
+        />
+      </Stack>
+      <Stack gap={0}>
+        <Flex align="center" gap={5} mb={6}>
+          <Text size="xs" fw={500} style={{ color: SOFT_INK }}>
+            {t('Texture')}
+          </Text>
+          <InfoTip
+            label={t(
+              'Blends a plain resize back in to restore natural skin and fabric texture. 0.2–0.35 suits portraits; 0 is the pure ESRGAN result.'
+            )}
+            testId="image-setting-tip-esrganTexture"
+          />
+        </Flex>
+        <Flex gap={12} align="center">
+          <Box style={{ flex: 1 }}>
+            <Slider
+              size="sm"
+              color="chatbox-brand"
+              label={null}
+              min={0}
+              max={0.6}
+              step={0.05}
+              value={preferences.texture}
+              onChange={(next) => setEsrganPreferences({ texture: next })}
+              aria-label={t('Texture')}
+              data-testid="image-setting-esrganTexture-slider"
+              styles={{
+                track: { '--slider-track-bg': BORDER } as CSSProperties,
+                thumb: { borderWidth: 2, background: INK, borderColor: 'var(--chatbox-background-brand-primary)' },
+              }}
+            />
+          </Box>
+          <Text size="sm" w={44} ta="right" style={{ color: INK, fontVariantNumeric: 'tabular-nums' }}>
+            {preferences.texture.toFixed(2)}
+          </Text>
+        </Flex>
+      </Stack>
+    </Stack>
   )
 }
 
@@ -978,6 +1070,7 @@ export function ImageSettingsPanel({
                 </Text>
               </Flex>
             )}
+            {(name === 'Upscale' || (name === 'Output' && !hasUpscaleSection)) && <EsrganButtonSettings />}
             {name === 'Size' && ratioValue === 'auto' && (
               <Text size="xs" style={{ color: MUTED }} data-testid="image-settings-resolved-size">
                 {t('Resolved: {{width}} × {{height}}', { width: resolvedWidth, height: resolvedHeight })}
@@ -992,6 +1085,7 @@ export function ImageSettingsPanel({
   // The single "Resolved: W × H" line replaces the per-input helper text.
   const resolvedWidth = committedWidth ?? 1024
   const resolvedHeight = committedHeight ?? 1024
+  const hasUpscaleSection = sections.some((section) => section.name === 'Upscale')
   const hiresScale = typeof values[IMAGE_PARAMETER.hiresScale] === 'number' ? (values[IMAGE_PARAMETER.hiresScale] as number) : 2
   const finalWidth = Math.round(resolvedWidth * hiresScale)
   const finalHeight = Math.round(resolvedHeight * hiresScale)

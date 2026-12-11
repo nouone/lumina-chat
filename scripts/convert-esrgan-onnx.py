@@ -9,8 +9,9 @@ Writes RealESRGAN_x4plus.onnx into Lumina's upscalers folder
 (%APPDATA%\\<Lumina app data>\\upscalers) unless --out is given. The model has
 dynamic height/width, so Lumina can feed it tiles of any size.
 
-Supports the standard RRDBNet x4 models (RealESRGAN_x4plus, 4x-UltraSharp and
-other "old arch" ESRGAN x4 checkpoints). Anime-6B and x2 variants use different
+Supports RRDBNet x4 models in both key layouts: the RealESRGAN one
+(RealESRGAN_x4plus) and the "old architecture" ESRGAN one used by most community
+photo models (4x-UltraSharp, NMKD Siax, ...). Anime-6B and x2 variants use different
 block counts / pixel-unshuffle and are detected from the checkpoint.
 """
 import argparse
@@ -105,8 +106,40 @@ def load_state(path):
             state = state[key]
             break
     if any(k.startswith("model.") for k in state):
-        sys.exit("This is an 'old architecture' ESRGAN checkpoint (model.0.weight ...); only RRDBNet keys are supported.")
+        state = convert_old_arch(state)
     return state
+
+
+def convert_old_arch(old):
+    """
+    Map an 'old architecture' ESRGAN checkpoint (model.0.weight, model.1.sub.N.RDB1...)
+    to RRDBNet key names. Used by many community x4 models (4x-UltraSharp, NMKD
+    Siax, ...). Layout: model.0 conv_first, model.1.sub.{i} RRDB blocks, model.1.sub.{n}
+    conv_body, then upsample convs, an HR conv and the last conv.
+    """
+    new = {}
+    sub = [k for k in old if k.startswith("model.1.sub.")]
+    block_ids = sorted({int(k.split(".")[3]) for k in sub})
+    num_block = max(i for i in block_ids if any(k.startswith(f"model.1.sub.{i}.RDB") for k in sub)) + 1
+    for key, value in old.items():
+        parts = key.split(".")
+        if key.startswith("model.0."):
+            new["conv_first." + parts[-1]] = value
+        elif key.startswith("model.1.sub.") and ".RDB" in key:
+            # model.1.sub.{i}.RDB{r}.conv{c}.0.{weight|bias}
+            i, rdb, conv = parts[3], parts[4].lower(), parts[5]
+            new[f"body.{i}.{rdb}.{conv}.{parts[-1]}"] = value
+        elif key.startswith(f"model.1.sub.{num_block}."):
+            new["conv_body." + parts[-1]] = value
+    # Remaining convs after the trunk, in order: upsample convs, HR conv, last conv.
+    tail = sorted({int(k.split(".")[1]) for k in old if k.startswith("model.") and k.split(".")[1].isdigit() and int(k.split(".")[1]) > 1})
+    names = ["conv_up1", "conv_up2", "conv_hr", "conv_last"]
+    if len(tail) != len(names):
+        sys.exit(f"Unsupported old-architecture layout ({len(tail)} tail convs); only x4 models are supported.")
+    for index, name in zip(tail, names):
+        new[name + ".weight"] = old[f"model.{index}.weight"]
+        new[name + ".bias"] = old[f"model.{index}.bias"]
+    return new
 
 
 def infer_config(state):

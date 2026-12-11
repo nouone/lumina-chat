@@ -8,7 +8,13 @@ import { getImageGenerationQueryBridge, type ImageGenerationQueryBridge } from '
 import { getModel } from '@shared/providers'
 import { validateImageGenerationRequest } from '@shared/providers/definitions/image-models'
 import type { ImageGeneration } from '@shared/types'
-import { ESRGAN_CHANNELS, type EsrganStatus, type EsrganUpscaleResult } from '@shared/esrgan'
+import {
+  ESRGAN_CHANNELS,
+  type EsrganStatus,
+  type EsrganUpscaleRequest,
+  type EsrganUpscaleResult,
+} from '@shared/esrgan'
+import { getEsrganPreferences } from '@/packages/esrgan-preferences'
 import { createModelDependencies } from '@/adapters'
 import { currentBlobStorage } from '@/adapters/CurrentBlobStorage'
 import { normalizePlausibleModel, normalizePlausibleProvider } from '@/analytics/plausible'
@@ -155,7 +161,10 @@ export async function upscaleRecordImage(
   // In-app ESRGAN first (pure super-resolution, seconds); the image server only as a fallback.
   const local = await localEsrganStatus()
   const result = local?.available
-    ? ((await window.electronAPI.invoke(ESRGAN_CHANNELS.upscale, toDataUrl(source))) as EsrganUpscaleResult)
+    ? ((await window.electronAPI.invoke(ESRGAN_CHANNELS.upscale, {
+        image: toDataUrl(source),
+        ...getEsrganPreferences(),
+      } satisfies EsrganUpscaleRequest)) as EsrganUpscaleResult)
     : await upscaleProviderImage(record.model.provider, source)
   await getImageGenerationService().addImage(record.id, result.image)
   return { width: result.width, height: result.height, scale: result.scale }

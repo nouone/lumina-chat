@@ -1,7 +1,12 @@
 import { app, ipcMain, nativeImage } from 'electron'
 import fs from 'node:fs'
 import path from 'node:path'
-import { ESRGAN_CHANNELS, type EsrganStatus, type EsrganUpscaleResult } from '../shared/esrgan'
+import {
+  ESRGAN_CHANNELS,
+  type EsrganStatus,
+  type EsrganUpscaleRequest,
+  type EsrganUpscaleResult,
+} from '../shared/esrgan'
 
 /*
  * Local ESRGAN upscaler: runs a RealESRGAN ONNX model with ONNX Runtime in the
@@ -40,39 +45,49 @@ function loadOrt(): Ort | null {
   return ortModule
 }
 
-/** Model file: LUMINA_ESRGAN_MODEL, else the first .onnx in the upscalers folder (x4 models first). */
-function findModel(): string | undefined {
-  const override = process.env.LUMINA_ESRGAN_MODEL
-  if (override && fs.existsSync(override)) return override
+/** Installed .onnx models in the upscalers folder, x4 models first. */
+function listModels(): string[] {
   const dir = modelDir()
   try {
     fs.mkdirSync(dir, { recursive: true })
-    const models = fs
+    return fs
       .readdirSync(dir)
       .filter((name) => name.toLowerCase().endsWith('.onnx'))
       .sort((a, b) => Number(/x4/i.test(b)) - Number(/x4/i.test(a)) || a.localeCompare(b))
-    return models.length ? path.join(dir, models[0]) : undefined
   } catch {
-    return undefined
+    return []
   }
+}
+
+/** The chosen model if installed, else LUMINA_ESRGAN_MODEL, else the first installed model. */
+function findModel(preferred?: string): string | undefined {
+  const models = listModels()
+  if (preferred) {
+    const match = models.find((file) => file.slice(0, -'.onnx'.length) === preferred)
+    if (match) return path.join(modelDir(), match)
+  }
+  const override = process.env.LUMINA_ESRGAN_MODEL
+  if (override && fs.existsSync(override)) return override
+  return models.length ? path.join(modelDir(), models[0]) : undefined
 }
 
 export function esrganStatus(): EsrganStatus {
   const dir = modelDir()
+  const models = listModels().map((file) => file.slice(0, -'.onnx'.length))
   if (!loadOrt()) {
-    return { available: false, modelDir: dir, reason: 'onnxruntime-node is not installed (run pnpm install).' }
+    return { available: false, models, modelDir: dir, reason: 'onnxruntime-node is not installed (run pnpm install).' }
   }
   const modelPath = findModel()
   if (!modelPath) {
-    return { available: false, modelDir: dir, reason: `No .onnx upscaler model in ${dir}.` }
+    return { available: false, models, modelDir: dir, reason: `No .onnx upscaler model in ${dir}.` }
   }
-  return { available: true, modelPath, modelDir: dir }
+  return { available: true, modelPath, models, modelDir: dir }
 }
 
-async function getSession(): Promise<{ session: Session; modelPath: string }> {
+async function getSession(preferred?: string): Promise<{ session: Session; modelPath: string }> {
   const ort = loadOrt()
   if (!ort) throw new Error('onnxruntime-node is not installed (run pnpm install).')
-  const modelPath = findModel()
+  const modelPath = findModel(preferred)
   if (!modelPath) throw new Error(`No .onnx upscaler model found. Put RealESRGAN_x4plus.onnx in ${modelDir()}.`)
   if (sessionPromise && sessionModelPath === modelPath) return sessionPromise
   sessionModelPath = modelPath
@@ -94,12 +109,13 @@ async function getSession(): Promise<{ session: Session; modelPath: string }> {
   return sessionPromise
 }
 
-async function upscale(dataUrl: string): Promise<EsrganUpscaleResult> {
+async function upscale(request: EsrganUpscaleRequest): Promise<EsrganUpscaleResult> {
   const ort = loadOrt()
   if (!ort) throw new Error('onnxruntime-node is not installed (run pnpm install).')
-  const { session, modelPath } = await getSession()
+  const { session, modelPath } = await getSession(request.model)
+  const texture = Math.min(1, Math.max(0, request.texture ?? 0))
 
-  const source = nativeImage.createFromDataURL(dataUrl)
+  const source = nativeImage.createFromDataURL(request.image)
   if (source.isEmpty()) throw new Error('The image could not be decoded.')
   const { width, height } = source.getSize()
   // toBitmap is BGRA on Windows and Linux (little-endian native order).
@@ -176,6 +192,7 @@ async function upscale(dataUrl: string): Promise<EsrganUpscaleResult> {
   }
 
   if (!out) throw new Error('The image is empty.')
+  if (texture > 0) blendTexture(out, source, outWidth, outHeight, texture)
   const png = nativeImage.createFromBitmap(out, { width: outWidth, height: outHeight }).toPNG()
   return {
     image: `data:image/png;base64,${png.toString('base64')}`,
@@ -186,6 +203,23 @@ async function upscale(dataUrl: string): Promise<EsrganUpscaleResult> {
   }
 }
 
+/**
+ * Mixes a plain high-quality resize of the original into the ESRGAN result.
+ * ESRGAN models trained to remove noise also remove fine texture (skin pores,
+ * grain); a share of the resized original restores it without the blur of a
+ * plain resize. Edges and structure still come from ESRGAN.
+ */
+function blendTexture(out: Buffer, source: Electron.NativeImage, width: number, height: number, amount: number): void {
+  const resized = source.resize({ width, height, quality: 'best' }).toBitmap()
+  if (resized.length !== out.length) return
+  const keep = 1 - amount
+  for (let i = 0; i < out.length; i += 4) {
+    out[i] = Math.round(out[i] * keep + resized[i] * amount)
+    out[i + 1] = Math.round(out[i + 1] * keep + resized[i + 1] * amount)
+    out[i + 2] = Math.round(out[i + 2] * keep + resized[i + 2] * amount)
+  }
+}
+
 function clampByte(value: number): number {
   const scaled = Math.round(value * 255)
   return scaled < 0 ? 0 : scaled > 255 ? 255 : scaled
@@ -193,12 +227,20 @@ function clampByte(value: number): number {
 
 export function registerEsrganHandlers(): void {
   ipcMain.handle(ESRGAN_CHANNELS.status, () => esrganStatus())
-  ipcMain.handle(ESRGAN_CHANNELS.upscale, (_event, dataUrl: unknown) => {
-    if (typeof dataUrl !== 'string' || !dataUrl.startsWith('data:image/')) {
+  ipcMain.handle(ESRGAN_CHANNELS.upscale, (_event, payload: unknown) => {
+    // Accepts a bare data URL (older callers) or an EsrganUpscaleRequest.
+    const request: EsrganUpscaleRequest =
+      typeof payload === 'string' ? { image: payload } : ((payload ?? {}) as EsrganUpscaleRequest)
+    if (typeof request.image !== 'string' || !request.image.startsWith('data:image/')) {
       throw new Error('Expected an image data URL.')
     }
+    const safe: EsrganUpscaleRequest = {
+      image: request.image,
+      model: typeof request.model === 'string' ? request.model : undefined,
+      texture: typeof request.texture === 'number' && Number.isFinite(request.texture) ? request.texture : undefined,
+    }
     // One upscale at a time: the GPU session is shared.
-    const run = queue.then(() => upscale(dataUrl))
+    const run = queue.then(() => upscale(safe))
     queue = run.catch(() => undefined)
     return run
   })
