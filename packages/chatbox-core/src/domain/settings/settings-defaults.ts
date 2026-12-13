@@ -48,6 +48,7 @@ export function createDefaultSettings(): Settings {
     sidebarFontSize: 14,
     spellCheck: true,
     defaultPrompt: DEFAULT_SYSTEM_PROMPT,
+    promptTemplates: [],
     allowReportingAndTracking: false,
     hasExpiredLicense: false,
     chatboxAIDesktopPromptDismissed: false,

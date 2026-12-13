@@ -158,6 +158,8 @@ export const uiStore = createStore(
         lastMonitorOpen: false,
         // Width of the conversation side panel in px; null uses min(560px, 45%).
         sessionPanelWidth: null as number | null,
+        // Hides the conversation-id hash under each chat's name in the sidebar.
+        hideConversationIds: false,
       },
       (set, get) => ({
         addToast: (content: string, duration?: number, action?: Toast['action']) => {
@@ -250,6 +252,8 @@ export const uiStore = createStore(
          * openSessionPanel/closeSessionPanel).
          */
         setLastMonitorOpen: (open: boolean) => set({ lastMonitorOpen: open }),
+
+        setHideConversationIds: (hide: boolean) => set({ hideConversationIds: hide }),
 
         /**
          * A browser tab the model is reading: brought forward when the panel is closed, marked
@@ -522,6 +526,7 @@ export const uiStore = createStore(
         sessionPanelWidth: state.sessionPanelWidth,
         sessionPanels: state.sessionPanels,
         lastMonitorOpen: state.lastMonitorOpen,
+        hideConversationIds: state.hideConversationIds,
       }),
       storage: safeStorage,
     }

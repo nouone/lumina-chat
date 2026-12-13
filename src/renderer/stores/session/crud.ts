@@ -24,6 +24,29 @@ async function clearMessageQueues(sessionIds: string[]): Promise<void> {
   for (const sessionId of sessionIds) clearQueue(sessionId)
 }
 
+/**
+ * Delete image-generation records owned by the given sessions (CLI-generated
+ * images carry their originating session id). Blob cleanup for the records'
+ * images runs inside ImageGenerationService.deleteRecord.
+ */
+async function deleteSessionImageRecords(sessionIds: string[]): Promise<void> {
+  const ids = new Set(sessionIds)
+  if (ids.size === 0) return
+  try {
+    const { getImageGenerationService } = await import('../imageGenerationActions')
+    const service = getImageGenerationService()
+    let cursor: number | null = 0
+    while (cursor !== null) {
+      const page = await service.getPage(cursor, 100)
+      const owned = page.items.filter((record) => record.source?.sessionId && ids.has(record.source.sessionId))
+      await Promise.all(owned.map((record) => service.deleteRecord(record.id)))
+      cursor = page.nextCursor
+    }
+  } catch (error) {
+    console.warn('Failed to cleanup session image records:', error)
+  }
+}
+
 function abortGenerationsBeforeDeletion(sessionId: string): void {
   const runtime = rendererApplication.generationRuntime
   runtime.beginSessionStop(sessionId, 'session-deleted')
@@ -42,6 +65,7 @@ export async function deleteSession(sessionId: string): Promise<void> {
   }
   clearSessionGenerationStopOperations(sessionId)
   await clearMessageQueues([sessionId])
+  await deleteSessionImageRecords([sessionId])
 }
 
 export async function deleteSessions(sessionIds: string[]): Promise<void> {
@@ -58,6 +82,7 @@ export async function deleteSessions(sessionIds: string[]): Promise<void> {
     clearSessionGenerationStopOperations(sessionId)
   }
   await clearMessageQueues(sessionIds)
+  await deleteSessionImageRecords(sessionIds)
 }
 
 export async function deleteAllArchivedSessions(): Promise<void> {
@@ -108,6 +133,46 @@ export async function copyAndSwitchSession(sessionId: string) {
 }
 
 /**
+ * Stamps a session as just used: `lastAccessedAt` becomes now, driving the
+ * sidebar time label. The position in the list is fixed by creation time and
+ * does not move while the app runs. The write and the cache patch mirror
+ * `reorderSessions` so no full list reset is needed. Repeated opens within a
+ * few seconds skip the write; the stamp has already landed from the first.
+ */
+const LAST_USED_STAMP_DEDUPE_MS = 10_000
+const lastUsedStampedAt = new Map<string, number>()
+
+/** Public entry for the local chat API: stamp a session as just used from a
+ * web/phone interaction, where no session navigation happens. */
+export function touchSessionLastUsed(sessionId: string): void {
+  stampSessionLastUsed(sessionId)
+}
+
+function stampSessionLastUsed(sessionId: string): void {
+  const now = Date.now()
+  const stamped = lastUsedStampedAt.get(sessionId)
+  if (stamped !== undefined && now - stamped < LAST_USED_STAMP_DEDUPE_MS) return
+  lastUsedStampedAt.set(sessionId, now)
+  if (lastUsedStampedAt.size > 256) {
+    for (const [id, at] of lastUsedStampedAt) {
+      if (now - at >= LAST_USED_STAMP_DEDUPE_MS) lastUsedStampedAt.delete(id)
+    }
+  }
+  void (async () => {
+    const { sessionQueryBridge, sessions: sessionService } = rendererApplication
+    const metaStorage = await getMetaStorage()
+    const updated = await metaStorage.update(sessionId, { lastAccessedAt: now })
+    if (!updated) return
+    const folderIds = (await sessionService.listSessionFolders()).map((folder) => folder.id)
+    sessionQueryBridge.updateSessionListData((items) =>
+      sortSessionRecords(items.map((s) => (s.id === sessionId ? updated : s)), folderIds)
+    )
+  })().catch((error: unknown) => {
+    console.error('Failed to stamp session last-used time:', error)
+  })
+}
+
+/**
  * Switch current session by id
  */
 export function switchCurrentSession(sessionId: string) {
@@ -117,6 +182,7 @@ export function switchCurrentSession(sessionId: string) {
     to: `/session/${sessionId}`,
   })
   scrollActions.clearAutoScroll()
+  stampSessionLastUsed(sessionId)
 }
 
 /**

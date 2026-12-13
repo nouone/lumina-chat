@@ -280,6 +280,43 @@ it('carries image attachments through to the renderer and allows image-only send
   })
   expect(dispatch).toHaveBeenLastCalledWith({ action: 'send', chatId: 'chat-id', content: 'text', limit: 50 })
 })
+it('routes the startup touch stamp and the attachment image read', async () => {
+  const { request, dispatch } = await setup()
+  dispatch.mockResolvedValue({ status: 200, body: { touched: true } })
+  const touch = await request('/api/chats/chat-id/touch', { method: 'POST', body: '{}' })
+  expect(touch.status).toBe(200)
+  expect(dispatch).toHaveBeenLastCalledWith({ action: 'touch', chatId: 'chat-id', limit: 50 })
+  // A create body with a chosen project forwards the folder id; a non-string
+  // id is rejected instead of ignored.
+  dispatch.mockResolvedValue({ status: 201, body: { id: 'new-id', name: 'New chat' } })
+  const created = await request('/api/chats', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json', 'content-length': String(JSON.stringify({ folderId: 'f1' }).length) },
+    body: JSON.stringify({ folderId: 'f1' }),
+  })
+  expect(created.status).toBe(201)
+  expect(dispatch).toHaveBeenLastCalledWith({ action: 'create', folderId: 'f1', limit: 50 })
+  await request('/api/chats', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json', 'content-length': String(JSON.stringify({ folderId: 42 }).length) },
+    body: JSON.stringify({ folderId: 42 }),
+  })
+  expect(dispatch).toHaveBeenLastCalledWith({ action: 'create', folderId: 'f1', limit: 50 })
+  dispatch.mockResolvedValue({ status: 200, body: { url: 'data:image/png;base64,iVBORw0KGgoBAgMEBQY=' } })
+  const attachment = await request('/api/chats/chat-id/attachment?key=picture%3Aweb-input%3Ax')
+  expect(attachment.status).toBe(200)
+  // Raw image bytes, not JSON: the page points <img src> straight at the route.
+  expect(Buffer.from(attachment.body as unknown as string)).toEqual(Buffer.from('iVBORw0KGgoBAgMEBQY=', 'base64'))
+  expect(attachment.headers['Content-Type']).toBe('image/png')
+  expect(dispatch).toHaveBeenLastCalledWith({
+    action: 'attachment',
+    chatId: 'chat-id',
+    attachmentKey: 'picture:web-input:x',
+    limit: 50,
+  })
+  const missingKey = await request('/api/chats/chat-id/attachment')
+  expect(missingKey.status).toBe(400)
+})
 it('routes voice frontend calls (asr audio, speak text, note mirror) and validates payloads', async () => {
   const { request, dispatch } = await setup()
   dispatch.mockResolvedValue({ status: 200, body: { text: 'hello' } })

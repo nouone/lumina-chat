@@ -1,4 +1,5 @@
 import {
+  ActionIcon,
   Button,
   Chip,
   Group,
@@ -10,6 +11,7 @@ import {
   Textarea,
   TextInput,
 } from '@mantine/core'
+import { IconPlus, IconTrash } from '@tabler/icons-react'
 import { TestId } from '@shared/automation/testids'
 import { getDefaultPrompt } from '@shared/defaults'
 import type { Settings } from '@shared/types'
@@ -17,6 +19,7 @@ import { MAX_TOOL_CALLS_BEFORE_CONFIRMATION } from '@shared/utils/tool-call-limi
 import { createFileRoute } from '@tanstack/react-router'
 import { useId } from 'react'
 import { useTranslation } from 'react-i18next'
+import { AdaptiveSelect } from '@/components/AdaptiveSelect'
 import { ContextLimitSettingRow, NO_CONTEXT_LIMIT, SamplingParamControl } from '@/components/settings/ParamControl'
 import {
   SettingRow,
@@ -26,6 +29,7 @@ import {
   useSettingsDensity,
 } from '@/components/settings/SettingsLayout'
 import { DEFAULT_TTS_BASE_URL } from '@/packages/text-to-speech'
+import { rendererApplication } from '@/app/renderer-application'
 import { useSettingsStore } from '@/stores/settingsStore'
 
 export const Route = createFileRoute('/settings/chat')({
@@ -77,6 +81,17 @@ export function RouteComponent() {
   const toggle = (key: BooleanSettingKey) => (checked: boolean) => {
     setSettings({ [key]: checked } as Partial<Settings>)
   }
+
+  const { folders } = rendererApplication.sessionHooks.useSessionFolders()
+  const promptTemplates = settings.promptTemplates ?? []
+  type PromptTemplate = Settings['promptTemplates'][number]
+  const setPromptTemplates = (promptTemplates: PromptTemplate[]) => setSettings({ promptTemplates })
+  const addPromptTemplate = () =>
+    setPromptTemplates([...promptTemplates, { id: crypto.randomUUID(), name: t('New prompt'), content: '' }])
+  const updatePromptTemplate = (id: string, patch: Partial<PromptTemplate>) =>
+    setPromptTemplates(promptTemplates.map((item) => (item.id === id ? { ...item, ...patch } : item)))
+  const removePromptTemplate = (id: string) =>
+    setPromptTemplates(promptTemplates.filter((item) => item.id !== id))
 
   return (
     <SettingsPage
@@ -179,6 +194,82 @@ export function RouteComponent() {
           checked={settings.stream ?? true}
           onChange={(checked) => setSettings({ stream: checked })}
         />
+      </SettingsSection>
+
+      <SettingsSection
+        title={t('Prompts')}
+        description={t(
+          'Named prompts for new chats. A prompt assigned to a project applies to new chats created in it; other chats use the global system prompt above.'
+        )}
+        action={
+          <Button
+            variant="subtle"
+            color="chatbox-gray"
+            size="compact-sm"
+            data-testid={TestId.settings.addPrompt}
+            onClick={addPromptTemplate}
+          >
+            <IconPlus size={14} />
+            {t('Add prompt')}
+          </Button>
+        }
+      >
+        {promptTemplates.length === 0 ? (
+          <Text fz={13} c="chatbox-tertiary" p="sm">
+            {t('No prompts yet. Add one to reuse it across projects.')}
+          </Text>
+        ) : (
+          promptTemplates.map((template) => (
+            <SettingRow
+              key={template.id}
+              id={`prompt-${template.id}`}
+              label={
+                <TextInput
+                  aria-label={t('Prompt name') ?? undefined}
+                  data-testid={`prompt-name-${template.id}`}
+                  value={template.name}
+                  placeholder={t('Prompt name') ?? undefined}
+                  onChange={(e) => updatePromptTemplate(template.id, { name: e.currentTarget.value })}
+                />
+              }
+              controlLayout="block"
+              control={
+                <Group gap="xs" wrap="nowrap">
+                  <AdaptiveSelect
+                    aria-label={t('Project') ?? undefined}
+                    data-testid={`prompt-project-${template.id}`}
+                    data={[
+                      { value: '', label: t('No project') ?? undefined },
+                      ...(folders ?? []).map((folder) => ({ value: folder.id, label: folder.name })),
+                    ]}
+                    value={template.assignedFolderId ?? ''}
+                    onChange={(value) => updatePromptTemplate(template.id, { assignedFolderId: value || undefined })}
+                  />
+                  <ActionIcon
+                    variant="subtle"
+                    color="chatbox-error"
+                    aria-label={t('Delete prompt') ?? undefined}
+                    data-testid={`prompt-delete-${template.id}`}
+                    onClick={() => removePromptTemplate(template.id)}
+                  >
+                    <IconTrash size={16} />
+                  </ActionIcon>
+                </Group>
+              }
+            >
+              <Textarea
+                aria-label={t('Prompt content') ?? undefined}
+                data-testid={`prompt-content-${template.id}`}
+                value={template.content}
+                placeholder={t('Prompt content') ?? undefined}
+                autosize
+                minRows={2}
+                maxRows={8}
+                onChange={(e) => updatePromptTemplate(template.id, { content: e.currentTarget.value })}
+              />
+            </SettingRow>
+          ))
+        )}
       </SettingsSection>
 
       <SettingsSection title={t('Message display')}>

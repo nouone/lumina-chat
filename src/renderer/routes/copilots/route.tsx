@@ -21,13 +21,11 @@ export function RouteComponent() {
 
   // Get current sub-route
   const pathname = routerState.location.pathname
-  const isFeatured = pathname.includes('/copilots/featured')
   const isMy = pathname.includes('/copilots/my')
   const isSearch = pathname.includes('/copilots/search')
 
   // Determine current page title
   const getSubPageTitle = () => {
-    if (isFeatured) return t('Lumina Chat Featured')
     if (isMy) return t('My Created & Added Copilots')
     if (isSearch) return t('Search')
     return null

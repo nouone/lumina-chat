@@ -123,7 +123,7 @@ export async function startLocalChatApi(options: {
             // and was rejected with a bare SecurityError (field #21:
             // "mic fail [worklet]: SecurityError | ctx=y stream=y").
             // 'self' adds no remote origins; the page has no other scripts.
-            "default-src 'none'; script-src 'self' 'unsafe-inline'; style-src 'unsafe-inline'; connect-src 'self'; media-src 'self' blob:; base-uri 'none'; frame-ancestors 'none'; form-action 'none'",
+            "default-src 'none'; script-src 'self' 'unsafe-inline'; style-src 'unsafe-inline'; connect-src 'self'; media-src 'self' blob:; img-src 'self' data: blob: https:; base-uri 'none'; frame-ancestors 'none'; form-action 'none'",
         })
         res.end(LOCAL_CHAT_WEB_UI)
         return
@@ -173,7 +173,7 @@ export async function startLocalChatApi(options: {
         return
       }
       let call: LocalChatCall
-      const match = /^\/api\/chats\/([^/]+)(\/messages|\/stop|\/steer|\/web-browsing|\/judge)?$/.exec(url.pathname)
+      const match = /^\/api\/chats\/([^/]+)(\/messages|\/stop|\/steer|\/web-browsing|\/judge|\/touch|\/attachment)?$/.exec(url.pathname)
       const speechMatch = /^\/api\/chats\/([^/]+)\/messages\/([^/]+)\/speech$/.exec(url.pathname)
       if (req.method === 'POST' && url.pathname === '/api/voice/asr') {
         // Raw capture from a browser voice frontend: WAV bytes as base64
@@ -217,7 +217,14 @@ export async function startLocalChatApi(options: {
           reply(res, 400, { error: 'webSearch must be a boolean' })
           return
         }
-        call = { action: 'create', ...(webSearch ? { webSearch: true } : {}) }
+        // Project filing: a chosen folder id rides the create body; unknown
+        // folders are rejected by the dispatch (validated, not ignored).
+        const folderId = (input as { folderId?: unknown } | null)?.folderId
+        if (folderId !== undefined && (typeof folderId !== 'string' || folderId.length > 200)) {
+          reply(res, 400, { error: 'folderId must be a string (max 200 characters)' })
+          return
+        }
+        call = { action: 'create', ...(webSearch ? { webSearch: true } : {}), ...(folderId ? { folderId } : {}) }
       } else if (req.method === 'GET' && url.pathname === '/api/chats') call = { action: 'list' }
       else if (req.method === 'GET' && match && !match[2])
         call = { action: 'read', chatId: decodeURIComponent(match[1]) }
@@ -237,6 +244,21 @@ export async function startLocalChatApi(options: {
           return
         }
         call = { action: 'set-web-browsing', chatId: decodeURIComponent(match[1]), webBrowsing }
+      }
+      else if (req.method === 'POST' && match?.[2] === '/touch')
+        // Startup resume: the page stamps the chat it opened as last used, so
+        // the desktop list (and a fresh browser's fallback) agree on where the
+        // user actually was, whether they were on mobile or Desktop.
+        call = { action: 'touch', chatId: decodeURIComponent(match[1]) }
+      else if (req.method === 'GET' && match?.[2] === '/attachment') {
+        // Image bytes for the web page (user attachments and generated
+        // images): the blob store holds data-URL values, returned verbatim.
+        const key = url.searchParams.get('key') || ''
+        if (!key || key.length > 300) {
+          reply(res, 400, { error: 'key query parameter required' })
+          return
+        }
+        call = { action: 'attachment', chatId: decodeURIComponent(match[1]), attachmentKey: key }
       }
       else if (req.method === 'POST' && match?.[2] === '/judge') {
         // Executor-Judge Phase 2: authenticated remote control of the review
@@ -334,6 +356,32 @@ export async function startLocalChatApi(options: {
       }
       call.limit = limit
       const result = await options.dispatch(call)
+      if (call.action === 'attachment' && result.status === 200) {
+        // Image route: serve the stored bytes themselves (not JSON), so the
+        // page can point <img src> straight at it. Data-URL blob values are
+        // decoded to their mime type; plain http(s) keys redirect.
+        const value = (result.body as { url?: unknown }).url
+        if (typeof value === 'string' && value.startsWith('data:')) {
+          const [meta, payload] = value.slice(5).split(',')
+          const mime = meta.split(';')[0] || 'application/octet-stream'
+          const bytes = /;base64$/i.test(meta)
+            ? Buffer.from(payload || '', 'base64')
+            : Buffer.from(decodeURIComponent(payload || ''), 'utf8')
+          res.writeHead(200, {
+            'Content-Type': mime,
+            'Content-Length': bytes.length,
+            'Cache-Control': 'no-store',
+            'X-Content-Type-Options': 'nosniff',
+          })
+          res.end(bytes)
+          return
+        }
+        if (typeof value === 'string' && /^https?:\/\//i.test(value)) {
+          res.writeHead(302, { Location: value, 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff' })
+          res.end()
+          return
+        }
+      }
       if (call.action === 'speech' && result.status === 200) {
         const audio = result.body as {audioBase64?: unknown;contentType?: unknown}
         if (typeof audio?.audioBase64 !== 'string' || !audio.audioBase64.length || audio.audioBase64.length > 12 * 1024 * 1024 || !/^[A-Za-z0-9+/]+={0,2}$/.test(audio.audioBase64)) {

@@ -18,6 +18,21 @@ export function getDefaultPrompt() {
   return DEFAULT_SYSTEM_PROMPT
 }
 
+/**
+ * Prompt applied to a new chat: the template assigned to `folderId` (project)
+ * when one exists, otherwise the global default prompt.
+ */
+export function resolveNewChatPrompt(
+  settings: Pick<Settings, 'defaultPrompt' | 'promptTemplates'>,
+  folderId?: string
+): string {
+  if (folderId) {
+    const template = (settings.promptTemplates ?? []).find((item) => item.assignedFolderId === folderId)
+    if (template) return template.content
+  }
+  return settings.defaultPrompt ?? ''
+}
+
 export function chatSessionSettings(): SessionSettings {
   return {
     maxContextMessageCount: Number.MAX_SAFE_INTEGER,

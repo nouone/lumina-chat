@@ -6,7 +6,7 @@ import { LOCAL_CHAT_WEB_UI } from './web-ui'
 type ChatSnapshot = {
   id: string
   revision: number
-  messages: { id: string; role: string; text: string }[]
+  messages: { id: string; role: string; text: string; images?: string[] }[]
 }
 
 async function setup(
@@ -26,7 +26,8 @@ async function setup(
   }
   // Folder-collapse state never leaks between tests; the remembered conversation
   // is seeded so the default restore path picks the fixture chat, and `forget`
-  // exercises the no-memory default (a fresh New chat) instead.
+  // exercises the no-memory default (resume the most recently used chat, never
+  // silently create a new one unless the account has no chats at all).
   localStorage.removeItem('wao.folders')
   if (options?.forget) localStorage.removeItem('wao.chat')
   else localStorage.setItem('wao.chat', 'existing-chat')
@@ -37,13 +38,13 @@ async function setup(
     generating: false,
   }
   let paired = false
-  const chats = [{ id: 'existing-chat', name: 'Desktop chat' }]
-  if (readChat) chats.push({ id: 'other-chat', name: 'Other chat' })
+  const chats = [{ id: 'existing-chat', name: 'Desktop chat', lastUsed: 200 }]
+  if (readChat) chats.push({ id: 'other-chat', name: 'Other chat', lastUsed: 900 })
   const fetch = vi.fn(
     async (url: string, options?: { method?: string; body?: string; headers?: Record<string, string> }) => {
       if (url.endsWith('/speech') && options?.method === 'POST') return {ok:true,blob:async()=>new Blob(['audio'],{type:'audio/mpeg'})}
       if (url === '/api/chats' && options?.method === 'POST') {
-        const chat = { id: 'new-chat', name: 'New chat' }
+        const chat = { id: 'new-chat', name: 'New chat', lastUsed: 1000 }
         chats.unshift(chat)
         return { ok: true, json: async () => chat }
       }
@@ -54,7 +55,7 @@ async function setup(
         ok: true,
         json: async () =>
           url.startsWith('/api/chats?')
-            ? { items: chats, nextCursor: null }
+            ? { items: chats, folders: [{ id: 'f1', name: 'Project X' }], nextCursor: null }
             : options?.method === 'POST'
               ? { messageId: 'new-message' }
               : readChat ? await readChat(url) : history,
@@ -329,7 +330,11 @@ it('reconnects a remembered browser after a closed stream without asking for its
 
 it('requests a new desktop chat through the API and displays reported processing/generation rates', async () => {
   const { fetch, sockets } = await setup()
+  // The + button opens the project picker first; Unfiled is the first option.
   fireEvent.click(document.getElementById('new-chat')!)
+  expect(document.getElementById('new-chat-picker')!.hidden).toBe(false)
+  fireEvent.click(document.querySelector('#picker-list button')!)
+  expect(document.getElementById('new-chat-picker')!.hidden).toBe(true)
   await waitFor(() =>
     expect(fetch).toHaveBeenCalledWith('/api/chats', expect.objectContaining({ method: 'POST', body: '{}' }))
   )
@@ -474,6 +479,8 @@ it('has no per-chat web-search toggle: search is automatic on Desktop', async ()
   const { fetch } = await setup()
   expect(document.getElementById('web')).toBeNull()
   fireEvent.click(document.getElementById('new-chat')!)
+  // The picker opens first; picking Unfiled creates the plain chat.
+  fireEvent.click(document.querySelector('#picker-list button')!)
   await waitFor(() => expect(fetch).toHaveBeenCalledWith('/api/chats', expect.objectContaining({ method: 'POST', body: '{}' })))
 })
 
@@ -530,13 +537,75 @@ it('toggles light and dark with the Desktop-style sun/moon button and remembers 
   expect(document.documentElement.dataset.theme).toBe('light')
 })
 
-it('opens a fresh New chat when the browser has no valid previous conversation', async () => {
-  const { fetch } = await setup(undefined, { forget: true })
-  await waitFor(() =>
-    expect(fetch).toHaveBeenCalledWith('/api/chats', expect.objectContaining({ method: 'POST', body: '{}' }))
+it('resumes the most recently used chat at startup instead of creating a new one', async () => {
+  const { fetch } = await setup(
+    async () => ({
+      id: 'other-chat',
+      revision: 1,
+      messages: [{ id: 'a', role: 'assistant', text: 'Other chat reply' }],
+      generating: false,
+    }),
+    { forget: true }
   )
-  await waitFor(() => expect(document.getElementById('title')!.textContent).toBe('New chat'))
-  expect(localStorage.getItem('wao.chat')).toBe('new-chat')
+  await waitFor(() => expect(document.getElementById('title')!.textContent).toBe('Other chat'))
+  expect(fetch).not.toHaveBeenCalledWith('/api/chats', expect.objectContaining({ method: 'POST', body: '{}' }))
+  expect(localStorage.getItem('wao.chat')).toBe('other-chat')
+})
+
+it('stamps the opened chat as last used so Desktop agrees on where the user was', async () => {
+  const { fetch } = await setup()
+  await waitFor(() =>
+    expect(fetch).toHaveBeenCalledWith(
+      '/api/chats/existing-chat/touch',
+      expect.objectContaining({ method: 'POST', body: '{}' })
+    )
+  )
+})
+
+it('renders message images as lazy-loading thumbnails', async () => {
+  await setup(async () => ({
+    id: 'existing-chat',
+    revision: 1,
+    messages: [
+      {
+        id: 'a',
+        role: 'user',
+        text: 'Look at this',
+        images: ['/api/chats/existing-chat/attachment?key=picture%3Aweb'],
+      },
+      { id: 'b', role: 'assistant', text: 'Noted' },
+    ],
+    generating: false,
+  }))
+  const images = document.querySelectorAll('#messages img.chat-image')
+  expect(images.length).toBe(1)
+  const image = images[0] as HTMLImageElement
+  expect(image.getAttribute('src')).toBe('/api/chats/existing-chat/attachment?key=picture%3Aweb')
+  expect(image.loading).toBe('lazy')
+})
+
+it('files a new chat under a chosen project from the picker', async () => {
+  const { fetch } = await setup()
+  fireEvent.click(document.getElementById('new-chat')!)
+  const option = Array.from(document.querySelectorAll('#picker-list button')).find(
+    (button) => (button as HTMLButtonElement).dataset.folder === 'f1'
+  )!
+  fireEvent.click(option)
+  await waitFor(() =>
+    expect(fetch).toHaveBeenCalledWith(
+      '/api/chats',
+      expect.objectContaining({ method: 'POST', body: JSON.stringify({ folderId: 'f1' }) })
+    )
+  )
+})
+
+it('closes the project picker without creating a chat when cancelled', async () => {
+  const { fetch } = await setup()
+  fireEvent.click(document.getElementById('new-chat')!)
+  expect(document.getElementById('new-chat-picker')!.hidden).toBe(false)
+  fireEvent.click(document.getElementById('picker-cancel')!)
+  expect(document.getElementById('new-chat-picker')!.hidden).toBe(true)
+  expect(fetch).not.toHaveBeenCalledWith('/api/chats', expect.objectContaining({ method: 'POST', body: '{}' }))
 })
 
 it('restores the remembered conversation and keeps the mobile drawer closed by default', async () => {

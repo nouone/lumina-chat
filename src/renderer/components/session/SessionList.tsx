@@ -29,6 +29,8 @@ import {
   IconDots,
   IconFolder,
   IconFolderOpen,
+  IconEye,
+  IconEyeOff,
   IconGripVertical,
   IconLoader2,
   IconMessagePlus,
@@ -183,10 +185,19 @@ function ChatsSectionMenu() {
   const isSmallScreen = useIsSmallScreen()
   const touchLayout = useTouchLayout()
   const setShowSidebar = useUIStore((s) => s.setShowSidebar)
+  const hideConversationIds = useUIStore((s) => s.hideConversationIds)
+  const setHideConversationIds = useUIStore((s) => s.setHideConversationIds)
   return (
     <ActionMenu
       position="bottom-end"
       items={[
+        {
+          text: hideConversationIds ? t('Show conversation IDs') : t('Hide conversation IDs'),
+          icon: hideConversationIds ? IconEye : IconEyeOff,
+          testId: TestId.sidebar.toggleConversationIds,
+          onClick: () => setHideConversationIds(!hideConversationIds),
+        },
+        { divider: true },
         {
           text: t('Clear Conversation List'),
           icon: Broom,

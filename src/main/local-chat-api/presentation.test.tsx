@@ -19,7 +19,7 @@ it('uses the shared desktop Markdown parser for emphasis, lists, inline code, fe
   for (const tag of ['<strong>Bold</strong>', '<ul>', '<code>file.txt</code>', '<pre>', '<table>'])
     expect(html).toContain(tag)
 })
-it('does not execute model HTML, dangerous links, or automatically load remote images', () => {
+it('does not execute model HTML or dangerous links, and renders sanitized images lazily', () => {
   const result = createWebChatPresentation()({
     status: 200,
     body: {
@@ -36,6 +36,8 @@ it('does not execute model HTML, dangerous links, or automatically load remote i
   const html = (result.body as { messages: { renderedHtml: string }[] }).messages[0].renderedHtml
   expect(html).not.toContain('<script>')
   expect(html).not.toContain('href="javascript:')
-  expect(html).not.toContain('<img')
-  expect(html).toContain('Image: example')
+  expect(html).toContain('<img')
+  expect(html).toContain('src="https://example.com/track.png"')
+  expect(html).toContain('alt="example"')
+  expect(html).toContain('loading="lazy"')
 })

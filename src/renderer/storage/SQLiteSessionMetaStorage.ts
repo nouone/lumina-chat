@@ -86,6 +86,10 @@ export class SQLiteSessionMetaStorage implements SessionMetaStorage {
     if (!hasRecoveryArchived) {
       await this.database.execute('ALTER TABLE session_meta ADD COLUMN recovery_archived INTEGER NOT NULL DEFAULT 0')
     }
+    const hasLastAccessedAt = columns.values?.some((column) => column.name === 'last_accessed_at')
+    if (!hasLastAccessedAt) {
+      await this.database.execute('ALTER TABLE session_meta ADD COLUMN last_accessed_at INTEGER')
+    }
     await this.database.execute(CAPACITOR_SESSION_META_LIST_INDEX_SQL)
   }
 
@@ -103,6 +107,7 @@ export class SQLiteSessionMetaStorage implements SessionMetaStorage {
       type: record.type || null,
       sort_order: record.sortOrder,
       created_at: record.createdAt,
+      last_accessed_at: record.lastAccessedAt ?? null,
       has_paused_tool_call: record.hasPausedToolCall ? 1 : 0,
       recovery_archived: record.recoveryArchived ? 1 : 0,
     }
@@ -124,6 +129,10 @@ export class SQLiteSessionMetaStorage implements SessionMetaStorage {
       recoveryArchived: row.recovery_archived === 1 ? true : undefined,
       sortOrder: row.sort_order as number,
       createdAt: row.created_at as number,
+      lastAccessedAt:
+        row.last_accessed_at === null || row.last_accessed_at === undefined
+          ? undefined
+          : Number(row.last_accessed_at),
     }
   }
 
@@ -132,8 +141,8 @@ export class SQLiteSessionMetaStorage implements SessionMetaStorage {
     const row = this.recordToRow(record)
     await this.database.run(
       `INSERT INTO session_meta
-       (id, name, folder_id, starred, hidden, archived_at, assistant_avatar_key, pic_url, background_image, type, sort_order, created_at, has_paused_tool_call, recovery_archived)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+       (id, name, folder_id, starred, hidden, archived_at, assistant_avatar_key, pic_url, background_image, type, sort_order, created_at, has_paused_tool_call, recovery_archived, last_accessed_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       [
         row.id,
         row.name,
@@ -149,6 +158,7 @@ export class SQLiteSessionMetaStorage implements SessionMetaStorage {
         row.created_at,
         row.has_paused_tool_call,
         row.recovery_archived,
+        row.last_accessed_at,
       ]
     )
   }
@@ -158,8 +168,8 @@ export class SQLiteSessionMetaStorage implements SessionMetaStorage {
     if (records.length === 0) return
 
     const statement = `INSERT OR REPLACE INTO session_meta
-      (id, name, folder_id, starred, hidden, archived_at, assistant_avatar_key, pic_url, background_image, type, sort_order, created_at, has_paused_tool_call, recovery_archived)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+      (id, name, folder_id, starred, hidden, archived_at, assistant_avatar_key, pic_url, background_image, type, sort_order, created_at, has_paused_tool_call, recovery_archived, last_accessed_at)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
     const set: capSQLiteSet[] = records.map((record) => {
       const row = this.recordToRow(record)
       return {
@@ -179,6 +189,7 @@ export class SQLiteSessionMetaStorage implements SessionMetaStorage {
           row.created_at,
           row.has_paused_tool_call,
           row.recovery_archived,
+          row.last_accessed_at,
         ],
       }
     })
@@ -197,7 +208,7 @@ export class SQLiteSessionMetaStorage implements SessionMetaStorage {
     await this.database.run(
       `UPDATE session_meta SET
        name = ?, folder_id = ?, starred = ?, hidden = ?, archived_at = ?, assistant_avatar_key = ?, pic_url = ?,
-       background_image = ?, type = ?, sort_order = ?, created_at = ?, has_paused_tool_call = ?, recovery_archived = ?
+       background_image = ?, type = ?, sort_order = ?, created_at = ?, has_paused_tool_call = ?, recovery_archived = ?, last_accessed_at = ?
        WHERE id = ?`,
       [
         row.name,
@@ -213,6 +224,7 @@ export class SQLiteSessionMetaStorage implements SessionMetaStorage {
         row.created_at,
         row.has_paused_tool_call,
         row.recovery_archived,
+        row.last_accessed_at,
         id,
       ]
     )
@@ -244,14 +256,14 @@ export class SQLiteSessionMetaStorage implements SessionMetaStorage {
 
   async getAll(): Promise<SessionMetaRecord[]> {
     await this.initialize()
-    const result = await this.database.query('SELECT * FROM session_meta ORDER BY sort_order DESC')
+    const result = await this.database.query('SELECT * FROM session_meta ORDER BY created_at DESC, sort_order DESC')
     const records = (result.values || []).map((row) => this.rowToRecord(row))
     return sortSessionRecords(records)
   }
 
   async getAllIncludingHidden(): Promise<SessionMetaRecord[]> {
     await this.initialize()
-    const result = await this.database.query('SELECT * FROM session_meta ORDER BY sort_order DESC')
+    const result = await this.database.query('SELECT * FROM session_meta ORDER BY created_at DESC, sort_order DESC')
     return (result.values || []).map((row) => this.rowToRecord(row))
   }
 

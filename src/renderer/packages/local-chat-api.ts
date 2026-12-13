@@ -10,9 +10,39 @@ import { getLogger } from '@/lib/utils'
 import { settingsStore } from '@/stores/settingsStore'
 import { submitNewUserMessage } from '@/stores/session/messages'
 import { isSessionGenerating } from '@/stores/sessionActivityStore'
+import { getAcceptedImageBackgroundTaskResult } from '@shared/image-background-task-result'
 
 const pendingChats = new Set<string>()
 const errors = new Map<string, string>()
+
+// Web image URLs: attachment and generated image bytes are served through the
+// authenticated local-chat API route, read from the same blob store the
+// desktop composer and image generation use.
+function webImageAttachmentUrl(chatId: string, storageKey: string): string {
+  // Data-URL and http(s) values are renderable as-is; blob keys need the
+  // authenticated attachment route.
+  if (/^(data:|https?:\/\/)/i.test(storageKey)) return storageKey
+  return `/api/chats/${encodeURIComponent(chatId)}/attachment?key=${encodeURIComponent(storageKey)}`
+}
+
+// Generated-image lookups by record id. The read projection runs on every
+// snapshot poll, so done results are cached; in-flight records are not (their
+// images only exist once the record finishes).
+const generatedImageRecordCache = new Map<string, string[]>()
+async function generatedImageUrlsForRecord(recordId: string, chatId: string): Promise<string[]> {
+  const cached = generatedImageRecordCache.get(recordId)
+  if (cached) return cached
+  try {
+    const { getImageGenerationService } = await import('@/stores/imageGenerationActions')
+    const record = await getImageGenerationService().getRecord(recordId)
+    if (!record || record.status !== 'done') return []
+    const urls = record.generatedImages.filter((image) => image.trim()).map((key) => webImageAttachmentUrl(chatId, key))
+    if (urls.length) generatedImageRecordCache.set(recordId, urls)
+    return urls
+  } catch {
+    return []
+  }
+}
 
 // Web image attachments: accepted types and their magic bytes. The mime
 // allowlist alone is not enough - a caller could label a PDF as jpeg and the
@@ -79,6 +109,14 @@ export async function handleLocalChatCall(call: LocalChatCall): Promise<LocalCha
     if (call.action === 'create') {
       const { createEmpty } = await import('@/stores/session/crud')
       const session = await createEmpty('chat')
+      if (call.folderId) {
+        // The picker's chosen project is validated against the real folder
+        // list; an unknown id is an error, not a silent unfiled fallback.
+        const folders = await sessions.listSessionFolders()
+        if (!folders.some((folder) => folder.id === call.folderId))
+          return { status: 404, body: { error: 'Project not found' } }
+        await sessions.updateSessionHeader(session.id, { folderId: call.folderId })
+      }
       if (call.webSearch) {
         // The same switch the desktop Web-browsing toggle writes; the map is
         // persisted, so the chat keeps web search across restarts, and the
@@ -104,6 +142,10 @@ export async function handleLocalChatCall(call: LocalChatCall): Promise<LocalCha
               // Live activity for the web chat list (field: the page could not
               // see which chats were generating; Desktop's sidebar can).
               generating: pendingChats.has(s.id) || isSessionGenerating(s.id),
+              // Last-used stamp (the value the desktop sidebar sorts by), so
+              // the web page can reopen the most recently used chat at startup
+              // instead of creating a new one.
+              lastUsed: s.sortOrder,
               // Read-only folder grouping (field: the phone showed foldered
               // chats loose in one stream). Membership only; creating,
               // renaming and moving folders stays a Desktop operation.
@@ -220,6 +262,17 @@ export async function handleLocalChatCall(call: LocalChatCall): Promise<LocalCha
         if (!fresh || fresh.revision === cursor.revision) throw error
         page = await readWindow(fresh.revision, { ...cursor, revision: fresh.revision })
       }
+      // Generated images ride the tool-call results; collect their record ids
+      // once per read so the per-message projection below stays synchronous.
+      const generatedImageUrls = new Map<string, string[]>()
+      for (const recordId of new Set(
+        (page?.messages || [])
+          .flatMap(({ message }) => (message.contentParts || []).filter((part: any) => part.type === 'tool-call'))
+          .map((part: any) => getAcceptedImageBackgroundTaskResult(part.result)?.recordId)
+          .filter((recordId): recordId is string => Boolean(recordId))
+      )) {
+        generatedImageUrls.set(recordId, await generatedImageUrlsForRecord(recordId, readChatId))
+      }
       return {
         status: 200,
         body: {
@@ -287,6 +340,22 @@ export async function handleLocalChatCall(call: LocalChatCall): Promise<LocalCha
                 ) || undefined,
               },
               files: message.files?.map((f) => ({ name: f.name })),
+              // Image parts (user attachments) plus generated images from
+              // accepted image tool results, as same-origin API URLs the page
+              // renders with <img>.
+              images: [
+                ...new Set([
+                  ...(message.contentParts || [])
+                    .filter((part: any) => part.type === 'image' && typeof part.storageKey === 'string')
+                    .map((part: any) => webImageAttachmentUrl(readChatId, part.storageKey)),
+                  ...(message.contentParts || [])
+                    .filter((part: any) => part.type === 'tool-call')
+                    .flatMap((part: any) => {
+                      const recordId = getAcceptedImageBackgroundTaskResult(part.result)?.recordId
+                      return recordId ? generatedImageUrls.get(recordId) || [] : []
+                    }),
+                ]),
+              ],
               // Executor-Judge verdicts, projected for the phone page (field:
               // "does the judge output get displayed on mobile"). Text-only
               // summary fields; the desktop timeline keeps the full part.
@@ -319,6 +388,21 @@ export async function handleLocalChatCall(call: LocalChatCall): Promise<LocalCha
       const { uiStore } = await import('@/stores/uiStore')
       uiStore.getState().setSessionWebBrowsing(call.chatId, call.webBrowsing === true)
       return { status: 200, body: { webBrowsing: call.webBrowsing === true } }
+    }
+    if (call.action === 'touch') {
+      // Startup resume: the web page marks the chat it opened as last used,
+      // the same stamp the desktop sidebar writes on every switch.
+      const { touchSessionLastUsed } = await import('@/stores/session/crud')
+      touchSessionLastUsed(call.chatId)
+      return { status: 200, body: { touched: true } }
+    }
+    if (call.action === 'attachment') {
+      // Image bytes for the page: the blob store holds data-URL values, so the
+      // stored string is returned verbatim as the image URL.
+      const { currentBlobStorage } = await import('@/adapters/CurrentBlobStorage')
+      const value = await currentBlobStorage.get(call.attachmentKey!)
+      if (!value) return { status: 404, body: { error: 'Image not found' } }
+      return { status: 200, body: { url: value } }
     }
     if (call.action === 'stop') {
       // Desktop's Stop button, remote: same cancellation controller

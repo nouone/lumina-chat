@@ -15,6 +15,9 @@ const mocks = vi.hoisted(() => ({
   direct: vi.fn(),
   speakText: vi.fn(),
   blobSet: vi.fn().mockResolvedValue(undefined),
+  blobGet: vi.fn(),
+  touch: vi.fn(),
+  getRecord: vi.fn(),
   enqueue: vi.fn(),
   steer: vi.fn(),
   queues: vi.fn(),
@@ -42,7 +45,10 @@ vi.mock('@/utils/desktop-direct-request', () => ({
   desktopDirectRequestFromWindow: (...args: unknown[]) => mocks.direct(...args),
 }))
 vi.mock('@/adapters/CurrentBlobStorage', () => ({
-  currentBlobStorage: { set: (...args: unknown[]) => mocks.blobSet(...args) },
+  currentBlobStorage: {
+    set: (...args: unknown[]) => mocks.blobSet(...args),
+    get: (...args: unknown[]) => mocks.blobGet(...args),
+  },
 }))
 vi.mock('@/storage/StoreStorage', async (importOriginal) => {
   const actual = await importOriginal<typeof import('@/storage/StoreStorage')>()
@@ -56,7 +62,13 @@ vi.mock('@/stores/session/message-queue', () => ({
 vi.mock('@/stores/session/generation-cancellation', () => ({
   stopAllMessageGenerations: (...args: unknown[]) => mocks.stopAll(...args),
 }))
-vi.mock('@/stores/session/crud', () => ({ createEmpty: mocks.create }))
+vi.mock('@/stores/session/crud', () => ({
+  createEmpty: mocks.create,
+  touchSessionLastUsed: (...args: unknown[]) => mocks.touch(...args),
+}))
+vi.mock('@/stores/imageGenerationActions', () => ({
+  getImageGenerationService: () => ({ getRecord: (...args: unknown[]) => mocks.getRecord(...args) }),
+}))
 vi.mock('@/stores/uiStore', () => ({
   uiStore: { getState: () => ({ setSessionWebBrowsing: mocks.webBrowsing }) },
 }))
@@ -158,6 +170,20 @@ it('creates a new chat through the same desktop New Chat controller', async () =
   expect(mocks.create).toHaveBeenCalledWith('chat')
   expect(mocks.send).not.toHaveBeenCalled()
   expect(mocks.webBrowsing).not.toHaveBeenCalled()
+  expect(mocks.updateHeader).not.toHaveBeenCalled()
+})
+
+it('files a new chat under a chosen project, rejecting unknown folders', async () => {
+  mocks.create.mockResolvedValueOnce({ id: 'filed-chat', name: 'New chat' })
+  mocks.folders.mockResolvedValueOnce([{ id: 'f1', name: 'Project X' }])
+  const result = await handleLocalChatCall({ action: 'create', folderId: 'f1' })
+  expect(result).toEqual({ status: 201, body: { id: 'filed-chat', name: 'New chat' } })
+  expect(mocks.updateHeader).toHaveBeenCalledWith('filed-chat', { folderId: 'f1' })
+  // An unknown project is an error, not a silent unfiled fallback.
+  mocks.create.mockResolvedValueOnce({ id: 'other-chat', name: 'New chat' })
+  mocks.folders.mockResolvedValueOnce([])
+  const missing = await handleLocalChatCall({ action: 'create', folderId: 'ghost' })
+  expect(missing.status).toBe(404)
 })
 
 it('flips the desktop web-browsing switch for the chat an existing-chat call names', async () => {
@@ -193,6 +219,8 @@ beforeEach(() => {
   mocks.live.mockReturnValue(undefined)
   mocks.header.mockResolvedValue({ header: { id: 'chat', name: 'Desktop conversation', type: 'chat' }, revision: 5 })
   mocks.send.mockResolvedValue(undefined)
+  mocks.blobGet.mockResolvedValue('data:image/png;base64,AA==')
+  mocks.getRecord.mockResolvedValue(null)
 })
 it('uses exactly the desktop Send controller and preserves the existing conversation ID', async () => {
   const result = await handleLocalChatCall({ action: 'send', chatId: 'chat', content: 'Question about my documents' })
@@ -303,8 +331,8 @@ it('marks steerable only for work-mode sessions, matching the desktop queue rule
 it('lists conversations with live generating state and folder membership for the web chat list', async () => {
   mocks.list.mockResolvedValueOnce({
     items: [
-      { id: 'busy', name: 'Busy', type: 'chat' },
-      { id: 'filed', name: 'Filed', type: 'chat', folderId: 'f1' },
+      { id: 'busy', name: 'Busy', type: 'chat', sortOrder: 100 },
+      { id: 'filed', name: 'Filed', type: 'chat', folderId: 'f1', sortOrder: 50 },
     ],
     nextCursor: null,
     total: 2,
@@ -315,10 +343,82 @@ it('lists conversations with live generating state and folder membership for the
   expect(result.status).toBe(200)
   expect(result.body).toMatchObject({
     items: [
-      { id: 'busy', name: 'Busy', generating: true },
-      { id: 'filed', name: 'Filed', generating: false, folderId: 'f1' },
+      { id: 'busy', name: 'Busy', generating: true, lastUsed: 100 },
+      { id: 'filed', name: 'Filed', generating: false, folderId: 'f1', lastUsed: 50 },
     ],
     folders: [{ id: 'f1', name: 'Project X' }],
+  })
+})
+
+it('stamps a web-opened chat as last used for the startup resume', async () => {
+  const result = await handleLocalChatCall({ action: 'touch', chatId: 'chat' })
+  expect(result).toEqual({ status: 200, body: { touched: true } })
+  expect(mocks.touch).toHaveBeenCalledWith('chat')
+})
+
+it('serves attachment image bytes from the desktop blob store', async () => {
+  const result = await handleLocalChatCall({
+    action: 'attachment',
+    chatId: 'chat',
+    attachmentKey: 'picture:web-input:fixed-test-key',
+  })
+  expect(result).toEqual({ status: 200, body: { url: 'data:image/png;base64,AA==' } })
+  expect(mocks.blobGet).toHaveBeenCalledWith('picture:web-input:fixed-test-key')
+  mocks.blobGet.mockResolvedValueOnce(null)
+  expect(
+    (await handleLocalChatCall({ action: 'attachment', chatId: 'chat', attachmentKey: 'picture:missing' })).status
+  ).toBe(404)
+})
+
+it('projects attachment and generated images as same-origin web URLs in read payloads', async () => {
+  mocks.getRecord.mockResolvedValue({ status: 'done', generatedImages: ['picture:image-gen:rec-1'] })
+  mocks.history.mockResolvedValueOnce({
+    messages: [
+      {
+        threadId: 'thread',
+        message: {
+          id: 'u1',
+          role: 'user',
+          contentParts: [
+            { type: 'text', text: 'look' },
+            { type: 'image', storageKey: 'picture:web-input:fixed-test-key' },
+          ],
+        },
+      },
+      {
+        threadId: 'thread',
+        message: {
+          id: 'a1',
+          role: 'assistant',
+          contentParts: [
+            { type: 'text', text: 'done' },
+            {
+              type: 'tool-call',
+              toolName: 'image generate',
+              result: {
+                ok: true,
+                command: 'image generate',
+                accepted: true,
+                background: true,
+                recordId: 'rec-1',
+                status: 'pending',
+                startedAt: 1,
+                wait: { mode: 'callback', managedBy: 'chatbox', modelShouldPoll: false },
+              },
+            },
+          ],
+        },
+      },
+    ],
+    older: null,
+  })
+  const result = await handleLocalChatCall({ action: 'read', chatId: 'chat', limit: 50 })
+  expect(result.status).toBe(200)
+  expect(result.body).toMatchObject({
+    messages: [
+      { id: 'u1', images: ['/api/chats/chat/attachment?key=picture%3Aweb-input%3Afixed-test-key'] },
+      { id: 'a1', images: ['/api/chats/chat/attachment?key=picture%3Aimage-gen%3Arec-1'] },
+    ],
   })
 })
 

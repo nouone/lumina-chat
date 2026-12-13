@@ -25,8 +25,10 @@ vi.mock('@/app/renderer-application', () => ({
     sessions: { updateSessionHeader: vi.fn(), setSessionSystemPrompt: vi.fn() },
   },
 }))
+// Mutable so a test can switch the chat's provider page mid-suite.
+let MONITOR_URL = 'http://localhost:8080/#monitor'
 vi.mock('@/stores/session/session-settings', () => ({
-  useSessionMonitorUrl: () => 'http://localhost:8080/#monitor',
+  useSessionMonitorUrl: () => MONITOR_URL,
 }))
 vi.mock('@/stores/session/agent-mode', () => ({
   useSessionAgentMode: () => ({ value: 'off', locked: false, lockReason: null }),
@@ -48,14 +50,24 @@ describe('monitor tab creation for the conversation panel', () => {
   }
 
   beforeEach(() => {
+    MONITOR_URL = 'http://localhost:8080/#monitor'
     vi.stubGlobal(
       'ResizeObserver',
       class {
         observe() {}
+        unobserve() {}
         disconnect() {}
       }
     )
-    vi.stubGlobal('matchMedia', () => ({ matches: false, addEventListener() {}, removeEventListener() {} }))
+    vi.stubGlobal('matchMedia', () => ({
+      matches: false,
+      addEventListener() {},
+      removeEventListener() {},
+      addListener() {},
+      removeListener() {},
+    }))
+    // jsdom lacks scrollIntoView; the tab strip calls it to reveal the active tab.
+    Element.prototype.scrollIntoView = vi.fn()
   })
 
   afterEach(() => {
@@ -65,18 +77,38 @@ describe('monitor tab creation for the conversation panel', () => {
   })
 
   function mockBrowser() {
-    const openTab = vi.fn(() => Promise.resolve('t9'))
     const navigate = vi.fn(() => Promise.resolve())
+    // Listeners the browser pushes tab changes to, mirroring the real onTabsChange.
+    const listeners = new Set<(tabs: BuiltInBrowserTabs) => void>()
+    const push = (tabs: BuiltInBrowserTabs) => {
+      for (const listener of listeners) listener(tabs)
+    }
+    // A created tab is reported as an empty "New tab" page until it navigates.
+    const openTab = vi.fn(() => {
+      const id = 't9'
+      push({ sessionId: 's1', tabs: [{ ...EMPTY_BUILT_IN_BROWSER_STATE, id }] })
+      return Promise.resolve(id)
+    })
     const browser = {
       sessionId: 's1',
       getTabs: vi.fn(() => Promise.resolve({ sessionId: 's1', tabs: [] })),
       openTab,
-      tab: vi.fn(() => ({ navigate })),
-      onTabsChange: vi.fn(() => () => {}),
-      closeTab: vi.fn(),
+      tab: vi.fn(() => ({
+        navigate,
+        setView: vi.fn(() => Promise.resolve(null)),
+        goBack: vi.fn(() => Promise.resolve()),
+        goForward: vi.fn(() => Promise.resolve()),
+        reload: vi.fn(() => Promise.resolve()),
+        stop: vi.fn(() => Promise.resolve()),
+      })),
+      onTabsChange: vi.fn((callback: (tabs: BuiltInBrowserTabs) => void) => {
+        listeners.add(callback)
+        return () => listeners.delete(callback)
+      }),
+      closeTab: vi.fn(() => Promise.resolve()),
       clearData: vi.fn(),
     } as unknown as BuiltInBrowser
-    return { browser, openTab, navigate }
+    return { browser, openTab, navigate, push }
   }
 
   function renderPanel(browser: BuiltInBrowser) {
@@ -146,6 +178,130 @@ describe('monitor tab creation for the conversation panel', () => {
       await Promise.resolve()
       await Promise.resolve()
     })
+    expect(openTab).not.toHaveBeenCalled()
+  })
+
+  it('creates and navigates the monitor tab for an inherited new chat with no explicit panel state', async () => {
+    uiStore.setState({ sessionPanels: {}, lastMonitorOpen: true })
+    const { browser, openTab, navigate } = mockBrowser()
+    renderPanel(browser)
+    await waitFor(() => expect(openTab).toHaveBeenCalledOnce())
+    expect(navigate).toHaveBeenCalledWith('http://localhost:8080/#monitor')
+    expect(browser.tab).toHaveBeenCalledWith('t9')
+  })
+
+  it('reuses an existing monitor tab after a draft hand-off instead of opening a duplicate', async () => {
+    uiStore.setState({ sessionPanels: {}, lastMonitorOpen: true })
+    const { browser, openTab } = mockBrowser()
+    vi.mocked(browser.getTabs).mockResolvedValue({
+      sessionId: 's1',
+      tabs: [{ ...EMPTY_BUILT_IN_BROWSER_STATE, id: 't5', url: 'http://localhost:8080/#monitor' }],
+    })
+    renderPanel(browser)
+    await waitFor(() => expect(browser.getTabs).toHaveBeenCalled())
+    await act(async () => {
+      await Promise.resolve()
+      await Promise.resolve()
+    })
+    expect(openTab).not.toHaveBeenCalled()
+  })
+
+  it('reuses an empty loading tab (sidebar-opened, still about:blank) instead of opening a second one', async () => {
+    uiStore.setState({ sessionPanels: { s1: { open: true, tab: 'web', webTab: 't8', unseenWebTabs: [] } } })
+    const { browser, openTab, navigate } = mockBrowser()
+    vi.mocked(browser.getTabs).mockResolvedValue({
+      sessionId: 's1',
+      tabs: [{ ...EMPTY_BUILT_IN_BROWSER_STATE, id: 't8', loading: true }],
+    })
+    renderPanel(browser)
+    await waitFor(() => expect(navigate).toHaveBeenCalledWith('http://localhost:8080/#monitor'))
+    expect(openTab).not.toHaveBeenCalled()
+  })
+
+  it('navigates a handed-off monitor tab that is still empty rather than leaving it blank', async () => {
+    uiStore.setState({ sessionPanels: {}, lastMonitorOpen: true })
+    const { browser, navigate } = mockBrowser()
+    vi.mocked(browser.getTabs).mockResolvedValue({
+      sessionId: 's1',
+      tabs: [{ ...EMPTY_BUILT_IN_BROWSER_STATE, id: 't5' }],
+    })
+    renderPanel(browser)
+    await waitFor(() => expect(navigate).toHaveBeenCalledWith('http://localhost:8080/#monitor'))
+  })
+
+  it('does not reopen the monitor tab the user closed', async () => {
+    uiStore.setState({ sessionPanels: { s1: { open: true, tab: 'web', webTab: 't9', unseenWebTabs: [] } } })
+    const { browser, openTab, push } = mockBrowser()
+    const view = renderPanel(browser)
+    // The monitor tab is created once.
+    await waitFor(() => expect(openTab).toHaveBeenCalledOnce())
+
+    // The user closes the provider-page tab; the panel leaves it closed instead of reopening it.
+    const close = view.container.querySelector('[aria-label="Close tab"]')
+    expect(close).not.toBeNull()
+    close?.dispatchEvent(new MouseEvent('click', { bubbles: true }))
+    await waitFor(() => expect(browser.closeTab).toHaveBeenCalledWith('t9'))
+    // The tab is gone from the list; the panel must not create it again.
+    push({ sessionId: 's1', tabs: [] })
+    await act(async () => {
+      await Promise.resolve()
+      await Promise.resolve()
+    })
+    expect(openTab).toHaveBeenCalledOnce()
+  })
+
+  it('navigates the chat\u2019s provider-page tab to the new page when the provider changes', async () => {
+    MONITOR_URL = 'http://localhost:8080/#monitor'
+    uiStore.setState({ sessionPanels: { s1: { open: true, tab: 'web', webTab: 't9', unseenWebTabs: [] } } })
+    const { browser, openTab, navigate } = mockBrowser()
+    // The chat opens on the 8080 provider page.
+    vi.mocked(browser.getTabs).mockResolvedValue({
+      sessionId: 's1',
+      tabs: [{ ...EMPTY_BUILT_IN_BROWSER_STATE, id: 't9', url: 'http://localhost:8080/#monitor' }],
+    })
+    renderPanel(browser)
+    await waitFor(() => expect(browser.getTabs).toHaveBeenCalled())
+    await act(async () => {
+      await Promise.resolve()
+      await Promise.resolve()
+    })
+    expect(openTab).not.toHaveBeenCalled()
+
+    // The chat switches to a provider on 8081: the same tab is navigated there,
+    // not a second tab opened beside it.
+    MONITOR_URL = 'http://localhost:8081/#monitor'
+    vi.mocked(browser.getTabs).mockResolvedValue({
+      sessionId: 's1',
+      tabs: [{ ...EMPTY_BUILT_IN_BROWSER_STATE, id: 't9', url: 'http://localhost:8080/#monitor' }],
+    })
+    cleanup()
+    renderPanel(browser)
+    await waitFor(() => expect(navigate).toHaveBeenCalledWith('http://localhost:8081/#monitor'))
+    expect(openTab).not.toHaveBeenCalled()
+  })
+
+  it('leaves a URL the user typed in the address bar alone', async () => {
+    uiStore.setState({ sessionPanels: { s1: { open: true, tab: 'web', webTab: 't7', unseenWebTabs: [] } } })
+    const { browser, openTab, navigate, push } = mockBrowser()
+    // The chat's tab already shows the provider page.
+    vi.mocked(browser.getTabs).mockResolvedValue({
+      sessionId: 's1',
+      tabs: [{ ...EMPTY_BUILT_IN_BROWSER_STATE, id: 't7', url: 'http://localhost:8080/#monitor' }],
+    })
+    renderPanel(browser)
+    // The tab already shows the provider page, so the panel navigates nothing.
+    await waitFor(() => expect(browser.getTabs).toHaveBeenCalled())
+    expect(navigate).not.toHaveBeenCalled()
+
+    // The user types their own address and hits Enter: the panel keeps it and
+    // does not bounce the tab back to the provider page.
+    push({ sessionId: 's1', tabs: [{ ...EMPTY_BUILT_IN_BROWSER_STATE, id: 't7', url: 'https://myapp.example/' }] })
+    await act(async () => {
+      await Promise.resolve()
+      await Promise.resolve()
+      await Promise.resolve()
+    })
+    expect(navigate).not.toHaveBeenCalled()
     expect(openTab).not.toHaveBeenCalled()
   })
 })

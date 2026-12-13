@@ -1,4 +1,4 @@
-import { resolveMonitorUrl } from '@/utils/resolve-monitor-url'
+import { resolveProviderPageUrl } from '@/utils/resolve-monitor-url'
 import type { SessionHeader } from '@chatbox/core/ports'
 import { type SessionSettings, SessionSettingsSchema } from '@shared/types'
 import { useMemo } from 'react'
@@ -40,13 +40,18 @@ export function useSessionMonitorUrlState(sessionId: string | null) {
   const provider = sessionSettings.provider
   const url = useSettingsStore((state) => {
     const settings = provider ? state.providers?.[provider] : undefined
-    return resolveMonitorUrl(settings?.monitorUrl, settings?.apiHost)
+    return resolveProviderPageUrl(provider, settings)
   })
   return { url, pending: sessionId !== null && header.session === undefined && !header.isError }
 }
 
 export function useSessionMonitorUrl(sessionId: string | null) {
   return useSessionMonitorUrlState(sessionId).url
+}
+
+/** The chat's provider id (null while the header resolves); used to look up its page segments. */
+export function useSessionProviderId(sessionId: string | null): string | null {
+  return useSessionSettings(sessionId).sessionSettings.provider ?? null
 }
 
 // Chat parameters the session leaves unset follow the global new-chat defaults.

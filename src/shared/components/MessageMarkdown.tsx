@@ -19,7 +19,7 @@ export function MessageMarkdown({ browserView = false, remarkPlugins, components
       className={`wao-message-markdown ${className ?? ''}`}
       {...(browserView
         ? {
-            // The web page never auto-loads model-provided images or runs embedded HTML/artifacts.
+            // The web page renders sanitized model images (no embedded HTML/artifacts).
             urlTransform: (url: string) => {
               const safe = sanitizeUrl(url)
               return /^(https?:|mailto:|#|\/)/i.test(safe) ? safe : ''
@@ -33,9 +33,12 @@ export function MessageMarkdown({ browserView = false, remarkPlugins, components
                 ) : (
                   <span>{children}</span>
                 ),
-              img: ({ alt }) => (
-                <span className="image-placeholder">{alt ? `Image: ${alt}` : 'Image — open in Desktop'}</span>
-              ),
+              img: ({ src, alt }) =>
+                src ? (
+                  <img src={src} alt={alt || 'Image'} loading="lazy" />
+                ) : (
+                  <span className="image-placeholder">{alt ? `Image: ${alt}` : 'Image — open in Desktop'}</span>
+                ),
             },
           }
         : {})}

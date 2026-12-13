@@ -61,6 +61,13 @@ export interface SessionNameGenerationOptions {
   locale?: Language
   /** Live-conversation identity so a later thread can schedule while an older request is in flight. */
   threadIdentity?: string
+  /**
+   * Milliseconds before the scheduled attempt runs. Defaults to a 1s settle
+   * delay; callers that already hold fresh, persisted state (e.g. the submit
+   * path, which names a chat before issuing its first completion) can pass 0
+   * so the title call goes out ahead of the chat request.
+   */
+  delayMs?: number
 }
 
 const NAME_GENERATION_IDLE_COOLDOWN_MS = 60_000
@@ -122,7 +129,8 @@ export class SessionNamingService {
       buildNameGenerationAttemptKey('name', sessionId, options.threadIdentity),
       sessionId,
       { mode: 'name-and-thread', locale: options.locale, canWrite },
-      options.threadIdentity
+      options.threadIdentity,
+      options.delayMs
     )
   }
 
@@ -133,7 +141,8 @@ export class SessionNamingService {
       buildNameGenerationAttemptKey('thread', sessionId, options.threadIdentity),
       sessionId,
       { mode: 'thread', locale: options.locale, canWrite },
-      options.threadIdentity
+      options.threadIdentity,
+      options.delayMs
     )
   }
 
@@ -201,14 +210,15 @@ export class SessionNamingService {
     key: string,
     sessionId: string,
     task: NamingTask,
-    expectedIdentity?: string
+    expectedIdentity?: string,
+    delayMs?: number
   ): void {
     if (this.active.has(key) || this.pending.has(key)) return
     if (!this.canSchedule(key)) return
 
     const timer = this.dependencies.scheduler.schedule(
       () => this.runScheduled(key, sessionId, task, expectedIdentity),
-      1_000
+      delayMs ?? 1_000
     )
     this.pending.set(key, timer)
   }

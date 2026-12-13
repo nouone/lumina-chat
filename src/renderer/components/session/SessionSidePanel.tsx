@@ -35,6 +35,7 @@ import type { BuiltInBrowser } from '@/platform/interfaces'
 import { useSessionAgentMode } from '@/stores/session/agent-mode'
 import { useSessionMonitorUrl } from '@/stores/session/session-settings'
 import { useTerminalStore } from '@/stores/terminalStore'
+import { isMonitorAddress } from '@/utils/monitor-address'
 import * as toastActions from '@/stores/toastActions'
 import { DEFAULT_SESSION_PANEL, type SessionPanelTab, uiStore, useUIStore } from '@/stores/uiStore'
 import { SessionImagePanel } from './SessionImagePanel'
@@ -302,45 +303,43 @@ function SessionPanelHost({
   return <OpenSessionPanel session={session} builtInBrowser={builtInBrowser} browserTabs={browserTabs} />
 }
 
-/**
- * Whether a tab's address is the monitor page. Engines often redirect the
- * configured address (trailing slash, index page, #route), so an exact string
- * match would never find the tab: same origin and the same path, or a path
- * below it, counts.
- */
-function isMonitorAddress(pageUrl: string, monitorUrl: string): boolean {
-  if (!pageUrl || !monitorUrl) return false
-  if (pageUrl === monitorUrl) return true
-  try {
-    const page = new URL(pageUrl)
-    const monitor = new URL(monitorUrl)
-    if (page.origin !== monitor.origin) return false
-    const trim = (path: string) => path.replace(/\/(index\.html?)?$/i, '')
-    const pagePath = trim(page.pathname)
-    const monitorPath = trim(monitor.pathname)
-    const samePath = pagePath === monitorPath || (monitorPath !== '' && pagePath.startsWith(`${monitorPath}/`))
-    if (!samePath) return false
-    // Hash-routed UIs (e.g. http://host/#monitor) put the page in the hash.
-    if (!monitor.hash) return true
-    return page.hash === monitor.hash || page.hash.startsWith(`${monitor.hash}/`)
-  } catch {
-    return false
-  }
-}
-
 /*
- * The monitor tab each chat created, and creations still in flight, keyed by
- * session and monitor address. Module level so a StrictMode double effect or a
- * remount (switching chats and back) reuses the same tab instead of opening
- * another one, and so a tab still loading (empty url) is still recognised.
+ * The monitor tab each chat created, the address it was last sent to, and
+ * creations still in flight. Keyed by session alone so one chat keeps one
+ * provider-page tab that follows the chat's provider: switching providers
+ * navigates that tab to the new page instead of leaving the old one behind.
+ * Module level so a StrictMode double effect or a remount (switching chats
+ * and back) reuses the same tab instead of opening another one, and so a tab
+ * still loading (empty url) is still recognised.
  */
 const monitorTabIds = new Map<string, string>()
+const monitorTabUrls = new Map<string, string>()
 const monitorTabCreations = new Map<string, Promise<string | undefined>>()
+/**
+ * Monitor tabs the user closed on purpose, keyed like `monitorTabIds`. Closing a tab is a choice,
+ * so the panel does not reopen it; a restart (no tab in the list) or a draft hand-off (the tab is
+ * back under another id) recreates it, because those mean the page was genuinely carried, not that
+ * the user wanted it gone.
+ */
+const monitorTabClosed = new Set<string>()
 const monitorTabListeners = new Set<() => void>()
 
-function setMonitorTabId(key: string, id: string): void {
-  if (monitorTabIds.get(key) === id) return
+function setMonitorTabId(key: string, id: string, url: string): void {
+  const changed = monitorTabIds.get(key) !== id || monitorTabUrls.get(key) !== url
   monitorTabIds.set(key, id)
+  monitorTabUrls.set(key, url)
+  if (!changed) return
+  // The tab is open again (reopened or carried by a hand-off); the close no longer holds.
+  if (monitorTabClosed.delete(key)) notifyMonitorTabs()
+  for (const listener of monitorTabListeners) listener()
+}
+
+/** The user closed this chat's monitor tab; the panel leaves it closed. */
+function closeMonitorTab(key: string): void {
+  if (monitorTabClosed.add(key)) notifyMonitorTabs()
+}
+
+function notifyMonitorTabs(): void {
   for (const listener of monitorTabListeners) listener()
 }
 
@@ -352,11 +351,63 @@ function subscribeMonitorTabs(listener: () => void): () => void {
 /** Test-only: forget remembered and in-flight monitor tabs between cases. */
 export function resetMonitorTabsForTests(): void {
   monitorTabIds.clear()
+  monitorTabUrls.clear()
   monitorTabCreations.clear()
+  monitorTabClosed.clear()
 }
 
 function useMonitorTabId(key: string): string | undefined {
   return useSyncExternalStore(subscribeMonitorTabs, () => monitorTabIds.get(key))
+}
+
+/**
+ * Opens (or reuses) this chat's provider-page tab, navigating it to `target`.
+ * Taking the target as a parameter lets the effect navigate to the chat's
+ * current provider page even when the provider changed while a creation was
+ * already in flight, instead of pinning the tab to the URL at fire time.
+ */
+function ensureMonitorTab(
+  sessionId: string,
+  target: string,
+  builtInBrowser: BuiltInBrowser
+): Promise<string | undefined> {
+  const monitorKey = sessionId
+  if (monitorTabCreations.has(monitorKey)) return monitorTabCreations.get(monitorKey)!
+  const creation = (async () => {
+    const tabs = (await builtInBrowser.getTabs().catch(() => null))?.tabs ?? []
+    const remembered = monitorTabIds.get(monitorKey)
+    const existing =
+      tabs.find((tab) => tab.id === remembered) ??
+      tabs.find((tab) => isMonitorAddress(tab.url, target)) ??
+      // An unremembered empty tab (e.g. opened by hand or by the sidebar
+      // provider-page button, still loading about:blank) becomes the monitor
+      // page instead of a duplicate blank one being opened beside it.
+      tabs.find((tab) => !tab.url)
+    if (existing) {
+      // A tab that never got its page, or one sitting on the previous
+      // provider's page, is navigated to this chat's provider page instead
+      // of opening yet another tab; re-navigating a tab already heading
+      // there is harmless.
+      if (!existing.url || !isMonitorAddress(existing.url, target)) {
+        await builtInBrowser.tab(existing.id).navigate(target).catch(reportPanelError)
+      }
+      setMonitorTabId(monitorKey, existing.id, target)
+      return existing.id
+    }
+    const id = await builtInBrowser.openTab().catch(reportPanelError)
+    if (!id) return undefined
+    setMonitorTabId(monitorKey, id, target)
+    await builtInBrowser.tab(id).navigate(target).catch(reportPanelError)
+    return id
+  })()
+  monitorTabCreations.set(monitorKey, creation)
+  void creation.finally(() => monitorTabCreations.delete(monitorKey))
+  return creation
+}
+
+/** The tab this chat's provider page last used, if any; the sidebar reuses it when the provider changes. */
+export function getMonitorTabId(sessionId: string): string | undefined {
+  return monitorTabIds.get(sessionId)
 }
 
 /** Panel tab keys: the pinned tools, then `web:<browser tab id>` for each page. */
@@ -398,13 +449,16 @@ function OpenSessionPanel({
   const requested: PanelTabKey = panel.tab === 'web' ? `web:${panel.webTab ?? ''}` : panel.tab
   // Until the first tab list arrives, a web tab the panel was on stays chosen instead of falling back.
   const loadingPages = Boolean(builtInBrowser) && !browserTabs && panel.tab === 'web'
-  // The monitor is ONE tab reused by url: the sidebar's Monitor button opens
-  // the same one. Browsers are per conversation, so each chat shows its own
-  // instance of that single tab. Without a browser (small screens, engines
+  // The monitor is ONE tab per chat: the sidebar's provider-page button opens
+  // the same one, and changing the chat's provider navigates it to the new
+  // page instead of piling tabs up. Without a browser (small screens, engines
   // without one) there is nothing to carry over and it is skipped.
   const sessionMonitorUrl = useSessionMonitorUrl(session.id) ?? ''
-  const monitorKey = `${session.id}|${sessionMonitorUrl}`
+  const monitorKey = session.id
   const rememberedMonitorTab = useMonitorTabId(monitorKey)
+  // The user closed this chat's monitor tab, so it is not reopened. A restart
+  // clears this (the remembered tab id is gone with it), so the page returns.
+  const monitorClosed = useSyncExternalStore(subscribeMonitorTabs, () => monitorTabClosed.has(monitorKey))
   const monitorPage = sessionMonitorUrl
     ? (pages.find((page) => page.id === rememberedMonitorTab) ??
       pages.find((page) => isMonitorAddress(page.url, sessionMonitorUrl)))
@@ -417,7 +471,8 @@ function OpenSessionPanel({
   // whose browser tab may not exist after a restart. A chat with no monitor URL
   // has nothing to carry over and keeps the Settings fallback.
   const inheritedMonitorView = inherited && Boolean(sessionMonitorUrl)
-  const monitorViewWanted = Boolean(sessionMonitorUrl) && (inheritedMonitorView || panel.tab === 'web')
+  const monitorViewWanted =
+    Boolean(sessionMonitorUrl) && !monitorClosed && (inheritedMonitorView || panel.tab === 'web')
   const monitorPending = monitorViewWanted && !monitorPage
   const requestedValid = tabs.includes(requested) || loadingPages
   const activeTab: PanelTabKey = inheritedMonitorView
@@ -436,38 +491,22 @@ function OpenSessionPanel({
   // never races an empty list into a duplicate. The search reuses the tab the
   // sidebar monitor opened.
   const monitorReady = Boolean(builtInBrowser) && Boolean(browserTabs)
-  const monitorUrlExists = Boolean(monitorPage)
+  // The tab needs the chat's current provider page when it has none yet, is on
+  // a different page (the chat switched provider), or the panel has never sent
+  // it anywhere (a hand-off or restart).
+  const monitorNeedsNavigation =
+    Boolean(sessionMonitorUrl) &&
+    (!monitorPage ||
+      !monitorPage.url ||
+      !isMonitorAddress(monitorPage.url, sessionMonitorUrl) ||
+      monitorTabUrls.get(monitorKey) !== sessionMonitorUrl)
   useEffect(() => {
-    if (!monitorViewWanted || !builtInBrowser || !sessionMonitorUrl || !monitorReady || monitorUrlExists) return
-    // One creation per chat and address, shared by every effect run. Once a tab
-    // is opened it is always navigated: abandoning it on cleanup is what left
-    // blank "New tab"s behind.
-    if (monitorTabCreations.has(monitorKey)) return
-    const creation = (async () => {
-      const tabs = (await builtInBrowser.getTabs().catch(() => null))?.tabs ?? []
-      const remembered = monitorTabIds.get(monitorKey)
-      const existing =
-        tabs.find((tab) => tab.id === remembered) ?? tabs.find((tab) => isMonitorAddress(tab.url, sessionMonitorUrl))
-      if (existing) {
-        // A remembered tab that never got its page (navigation failed or was
-        // never sent) is navigated again instead of opening yet another tab.
-        if (!existing.url && !existing.loading) {
-          await builtInBrowser.tab(existing.id).navigate(sessionMonitorUrl).catch(reportPanelError)
-        }
-        return existing.id
-      }
-      const id = await builtInBrowser.openTab().catch(reportPanelError)
-      if (!id) return undefined
-      setMonitorTabId(monitorKey, id)
-      await builtInBrowser.tab(id).navigate(sessionMonitorUrl).catch(reportPanelError)
-      return id
-    })()
-    monitorTabCreations.set(monitorKey, creation)
-    void creation.then((id) => {
-      if (id) setMonitorTabId(monitorKey, id)
-      monitorTabCreations.delete(monitorKey)
-    })
-  }, [monitorViewWanted, builtInBrowser, sessionMonitorUrl, monitorReady, monitorUrlExists, monitorKey])
+    if (!monitorViewWanted || !builtInBrowser || !sessionMonitorUrl || !monitorReady || !monitorNeedsNavigation) return
+    // Navigate (or create) the chat's provider-page tab to its current page. The
+    // target is read from the current props, so a provider change while a
+    // creation is in flight still navigates the tab to the new page.
+    void ensureMonitorTab(session.id, sessionMonitorUrl, builtInBrowser)
+  }, [monitorViewWanted, builtInBrowser, sessionMonitorUrl, monitorReady, monitorNeedsNavigation, session.id])
 
   useLayoutEffect(() => {
     const strip = tabStripRef.current
@@ -597,7 +636,12 @@ function OpenSessionPanel({
                           : undefined
                     }
                     onSelect={() => show(key)}
-                    onClose={() => void builtInBrowser?.closeTab(page.id).catch(reportPanelError)}
+                    onClose={() => {
+                      // Closing the provider-page tab is a choice: remember it so the panel does
+                      // not reopen it. The tab leaves the list, which also moves the panel off it.
+                      closeMonitorTab(monitorKey)
+                      void builtInBrowser?.closeTab(page.id).catch(reportPanelError)
+                    }}
                     testId={TestId.sessionPanel.tabWeb}
                     browserTabId={page.id}
                   />

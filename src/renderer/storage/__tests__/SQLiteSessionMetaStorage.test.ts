@@ -74,11 +74,11 @@ describe('SQLiteSessionMetaStorage', () => {
       [
         {
           statement: expect.stringContaining('INSERT OR REPLACE INTO session_meta'),
-          values: ['a', 'Test Session', null, 0, 0, null, null, null, null, 'chat', 100, 100, 0, 0],
+          values: ['a', 'Test Session', null, 0, 0, null, null, null, null, 'chat', 100, 100, 0, 0, null],
         },
         {
           statement: expect.stringContaining('INSERT OR REPLACE INTO session_meta'),
-          values: ['b', 'Test Session', null, 1, 0, null, null, null, null, 'chat', 100, 100, 0, 0],
+          values: ['b', 'Test Session', null, 1, 0, null, null, null, null, 'chat', 100, 100, 0, 0, null],
         },
       ],
       true
@@ -136,6 +136,9 @@ describe('SQLiteSessionMetaStorage', () => {
       'ALTER TABLE session_meta ADD COLUMN recovery_archived INTEGER NOT NULL DEFAULT 0'
     )
     expect(mockDatabase.execute).toHaveBeenCalledWith('ALTER TABLE session_meta ADD COLUMN folder_id TEXT')
+    expect(mockDatabase.execute).toHaveBeenCalledWith(
+      'ALTER TABLE session_meta ADD COLUMN last_accessed_at INTEGER'
+    )
   })
 
   it('getPage orders rows by pin, folder order and sort order', async () => {
@@ -151,7 +154,7 @@ describe('SQLiteSessionMetaStorage', () => {
 
     expect(mockDatabase.query).toHaveBeenNthCalledWith(
       2,
-      'SELECT * FROM session_meta WHERE hidden = 0 ORDER BY CASE WHEN starred = 1 THEN 0 WHEN folder_id = ? THEN 1 WHEN folder_id = ? THEN 2 ELSE 3 END, sort_order DESC LIMIT ? OFFSET ?',
+      'SELECT * FROM session_meta WHERE hidden = 0 ORDER BY CASE WHEN starred = 1 THEN 0 WHEN folder_id = ? THEN 1 WHEN folder_id = ? THEN 2 ELSE 3 END, created_at DESC, sort_order DESC LIMIT ? OFFSET ?',
       ['f1', 'f2', 50, 0]
     )
     expect(page.items[0]).toMatchObject({ id: 'filed', folderId: 'f1' })
@@ -177,6 +180,7 @@ describe('SQLiteSessionMetaStorage', () => {
       100,
       1,
       0,
+      null,
     ])
   })
 
@@ -200,6 +204,7 @@ describe('SQLiteSessionMetaStorage', () => {
       100,
       0,
       1,
+      null,
     ])
 
     mockDatabase.query.mockResolvedValueOnce({
@@ -258,6 +263,7 @@ describe('SQLiteSessionMetaStorage', () => {
       100,
       0,
       0,
+      null,
       'recovery',
     ])
   })

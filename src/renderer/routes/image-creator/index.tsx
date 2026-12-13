@@ -3,7 +3,6 @@ import {
   Box,
   Button,
   Flex,
-  Loader,
   Popover,
   ScrollArea,
   Stack,
@@ -12,6 +11,7 @@ import {
   UnstyledButton,
 } from '@mantine/core'
 import type { ReactNode } from 'react'
+import type { GenerateImageParams } from '@chatbox/core/application/image-generation'
 import type { ImageGeneration, ImageGenerationModel } from '@shared/types'
 import { ModelProviderEnum } from '@shared/types'
 import {
@@ -31,6 +31,7 @@ import {
   IconPhoto,
   IconPlus,
   IconSparkles,
+  IconX,
 } from '@tabler/icons-react'
 import { createFileRoute } from '@tanstack/react-router'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
@@ -50,6 +51,7 @@ import { resumeImageGenerationWithFollowUp } from '@/packages/chatbox-cli/image-
 import imageFailurePlaceholder from '@/static/images/errors/img-fail-placeholder.png'
 import { useAuthInfoStore } from '@/stores/authInfoStore'
 import { cancelGeneration, createAndGenerate, retryGeneration } from '@/stores/imageGenerationActions'
+import { imageGenerationQueueStore, useImageQueueJobs } from '@/stores/imageGenerationQueueStore'
 import { useImageUpscale } from './-hooks/useImageUpscale'
 import {
   deleteRecord,
@@ -91,6 +93,55 @@ const log = getLogger('image-creator')
 export const Route = createFileRoute('/image-creator/')({
   component: ImageCreatorPage,
 })
+
+/* ============================================
+   Queue Strip (pending submissions while generating)
+   ============================================ */
+
+function ImageQueueStrip() {
+  const { t } = useTranslation()
+  const jobs = useImageQueueJobs()
+  if (!jobs.length) return null
+
+  return (
+    <Flex align="center" gap="xs" wrap="wrap" data-testid="image-queue-strip">
+      <Text size="xs" c="dimmed" fw={600}>
+        {t('Queue')} ({jobs.length})
+      </Text>
+      {jobs.map((job) => (
+        <Flex
+          key={job.id}
+          align="center"
+          gap={4}
+          maw={240}
+          className="rounded-lg bg-[var(--chatbox-background-secondary)] px-2 py-1"
+          style={{ border: '1px solid var(--chatbox-border-primary)' }}
+        >
+          <Text size="xs" maw={180} className="truncate">
+            {job.prompt}
+          </Text>
+          <ActionIcon
+            size="xs"
+            variant="subtle"
+            aria-label={t('Remove from queue')}
+            onClick={() => imageGenerationQueueStore.getState().remove(job.id)}
+          >
+            <IconX size={12} />
+          </ActionIcon>
+        </Flex>
+      ))}
+      <UnstyledButton
+        onClick={() => imageGenerationQueueStore.getState().clear()}
+        className="px-1"
+        aria-label={t('Clear queue')}
+      >
+        <Text size="xs" c="dimmed">
+          {t('Clear queue')}
+        </Text>
+      </UnstyledButton>
+    </Flex>
+  )
+}
 
 /* ============================================
    Input Toolbar (Model/Settings/Reference buttons)
@@ -444,8 +495,31 @@ function ImageCreatorPage() {
     [setParamState]
   )
 
+  // Only validated, supported parameters reach the provider; batch count
+  // drives the record's image count, the aspect ratio (when the panel
+  // exposes one) becomes the record's aspect ratio, and the rest map
+  // through the service.
+  const buildGenerateParams = useCallback(
+    (promptText: string): GenerateImageParams => {
+      const validated = validateImageParameterValues(resolvedParameters?.definitions ?? [], parameterValues)
+      const negativePromptValue = validated[IMAGE_PARAMETER.negativePrompt]
+      const batchCount = validated[IMAGE_PARAMETER.batchCount]
+      const aspectRatioValue = validated[IMAGE_PARAMETER.aspectRatio]
+      return {
+        prompt: promptText,
+        negativePrompt: typeof negativePromptValue === 'string' ? negativePromptValue : undefined,
+        referenceImages: [],
+        model: { provider: selectedProvider, modelId: selectedModel },
+        imageGenerateNum: typeof batchCount === 'number' ? batchCount : 1,
+        aspectRatio: typeof aspectRatioValue === 'string' ? aspectRatioValue : 'auto',
+        parameters: Object.keys(validated).length ? validated : undefined,
+      }
+    },
+    [resolvedParameters, parameterValues, selectedProvider, selectedModel]
+  )
+
   const handleSubmit = useCallback(async () => {
-    if (!prompt.trim() || isCurrentlyGenerating) return
+    if (!prompt.trim()) return
     if (!selectedModel) {
       toastActions.add(t('Please select a model'))
       return
@@ -456,44 +530,28 @@ function ImageCreatorPage() {
       return
     }
 
-    // Only validated, supported parameters reach the provider; batch count
-    // drives the record's image count, the aspect ratio (when the panel
-    // exposes one) becomes the record's aspect ratio, and the rest map
-    // through the service.
-    const validated = validateImageParameterValues(resolvedParameters?.definitions ?? [], parameterValues)
-    const negativePromptValue = validated[IMAGE_PARAMETER.negativePrompt]
-    const batchCount = validated[IMAGE_PARAMETER.batchCount]
-    const aspectRatioValue = validated[IMAGE_PARAMETER.aspectRatio]
-
     try {
       const submission = beginSubmission()
-      try {
-        await createAndGenerate(
-          {
-            prompt: prompt.trim(),
-            negativePrompt: typeof negativePromptValue === 'string' ? negativePromptValue : undefined,
-            referenceImages: submission.referenceImages,
-            model: { provider: selectedProvider, modelId: selectedModel },
-            imageGenerateNum: typeof batchCount === 'number' ? batchCount : 1,
-            aspectRatio: typeof aspectRatioValue === 'string' ? aspectRatioValue : 'auto',
-            parameters: Object.keys(validated).length ? validated : undefined,
-            parentIds: submission.parentIds.length > 0 ? submission.parentIds : undefined,
-          },
-          { onRecordCreated: submission.commit }
-        )
-      } catch (error) {
-        await submission.rollback()
-        throw error
+      const params = { ...buildGenerateParams(prompt.trim()), referenceImages: submission.referenceImages }
+      if (submission.parentIds.length > 0) params.parentIds = submission.parentIds
+      if (isCurrentlyGenerating) {
+        // Queue the submission: the driver starts it when the running
+        // generation finishes, so new prompts can be composed while one runs.
+        imageGenerationQueueStore.getState().enqueue(params)
+        submission.commit()
+        if (submission.complete()) setPrompt('')
+        toastActions.add(t('Added to the image queue'))
+        return
       }
+      await createAndGenerate(params, { onRecordCreated: submission.commit })
       if (submission.complete()) setPrompt('')
     } catch (error) {
       log.error('Failed to generate image:', error)
     }
-  }, [prompt, beginSubmission, selectedProvider, selectedModel, isCurrentlyGenerating, t, resolvedParameters, parameterValues])
+  }, [prompt, beginSubmission, isCurrentlyGenerating, t, buildGenerateParams, selectedModel, selectedProvider])
 
   const handleQuickPromptSubmit = useCallback(
     async (quickPrompt: string) => {
-      if (isCurrentlyGenerating) return
       if (!selectedModel) {
         toastActions.add(t('Please select a model'))
         return
@@ -505,7 +563,7 @@ function ImageCreatorPage() {
       }
 
       try {
-        await createAndGenerate({
+        const params: GenerateImageParams = {
           prompt: quickPrompt,
           referenceImages: [],
           model: {
@@ -514,7 +572,13 @@ function ImageCreatorPage() {
           },
           imageGenerateNum: 1,
           aspectRatio: 'auto',
-        })
+        }
+        if (isCurrentlyGenerating) {
+          imageGenerationQueueStore.getState().enqueue(params)
+          toastActions.add(t('Added to the image queue'))
+          return
+        }
+        await createAndGenerate(params)
       } catch (error) {
         log.error('Failed to generate image:', error)
       }
@@ -688,6 +752,7 @@ function ImageCreatorPage() {
           {/* Input Area */}
           <Box py="md" px="sm">
             <Stack gap="sm" maw={800} mx="auto">
+              <ImageQueueStrip />
               <ReferenceImagesPreview
                 images={referenceImages}
                 onRemove={handleRemoveReferenceImage}
@@ -753,18 +818,53 @@ function ImageCreatorPage() {
                     />
 
                     {/* Send / Stop Button */}
-                    <ActionIcon
-                      size={32}
-                      variant="filled"
-                      color={isCurrentlyGenerating ? 'dark' : 'chatbox-brand'}
-                      radius="xl"
-                      onClick={isCurrentlyGenerating ? cancelGeneration : handleSubmit}
-                      disabled={(!prompt.trim() || !selectedModel) && !isCurrentlyGenerating}
-                      className={`shrink-0 mb-1 ${(!prompt.trim() || !selectedModel) && !isCurrentlyGenerating ? SEND_BUTTON_BLOCKED_CLASS : ''}`}
-                      style={{ cursor: isCurrentlyGenerating ? 'pointer' : undefined }}
-                    >
-                      {isCurrentlyGenerating ? <Loader size={16} color="white" /> : <IconArrowUp size={16} />}
-                    </ActionIcon>
+                    {/* Queue branch: submitting while a generation runs queues the
+                        prompt; an explicit cancel stays available on the button. */}
+                    {isCurrentlyGenerating ? (
+                      <Flex align="center" gap={4} className="shrink-0 mb-1">
+                        <ActionIcon
+                          size={32}
+                          variant="filled"
+                          color="chatbox-brand"
+                          radius="xl"
+                          data-testid="image-creator-queue-submit"
+                          aria-label={t('Queue image')}
+                          title={t('Queue image')}
+                          onClick={() => void handleSubmit()}
+                          disabled={!prompt.trim() || !selectedModel}
+                          className={
+                            !prompt.trim() || !selectedModel ? SEND_BUTTON_BLOCKED_CLASS : undefined
+                          }
+                        >
+                          <IconArrowUp size={16} />
+                        </ActionIcon>
+                        <ActionIcon
+                          size={32}
+                          variant="light"
+                          color="dark"
+                          radius="xl"
+                          aria-label={t('Cancel')}
+                          title={t('Cancel')}
+                          onClick={() => void cancelGeneration()}
+                        >
+                          <IconX size={16} />
+                        </ActionIcon>
+                      </Flex>
+                    ) : (
+                      <ActionIcon
+                        size={32}
+                        variant="filled"
+                        color="chatbox-brand"
+                        radius="xl"
+                        onClick={() => void handleSubmit()}
+                        disabled={!prompt.trim() || !selectedModel}
+                        className={
+                          !prompt.trim() || !selectedModel ? SEND_BUTTON_BLOCKED_CLASS : undefined
+                        }
+                      >
+                        <IconArrowUp size={16} />
+                      </ActionIcon>
+                    )}
                   </Flex>
 
                   {/* Toolbar Row */}

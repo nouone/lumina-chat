@@ -627,6 +627,8 @@ export const SessionMetaSchema = SessionHeaderSchema.pick({
 export const SessionMetaRecordSchema = SessionMetaSchema.extend({
   sortOrder: z.number(),
   createdAt: z.number(),
+  /** When the chat was last opened; drives the sidebar time and last-used sort. Optional for older rows. */
+  lastAccessedAt: z.number().optional().catch(undefined),
 })
 
 export const SessionFolderSchema = z.object({

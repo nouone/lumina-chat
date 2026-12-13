@@ -38,33 +38,41 @@ describe('sortSessionRecords', () => {
     id,
     name: id,
     sortOrder,
-    createdAt: 0,
+    createdAt: 1_000,
     ...extra,
   })
 
-  it('orders pinned, then folders in folder order, then unfiled, each by sortOrder', () => {
+  it('orders pinned, then folders in folder order, then unfiled, each by createdAt descending', () => {
     const sorted = sortSessionRecords(
       [
-        record('unfiled-old', 1),
-        record('b-new', 9, { folderId: 'b' }),
-        record('pinned', 0, { starred: true, folderId: 'a' }),
-        record('a', 5, { folderId: 'a' }),
-        record('orphan', 7, { folderId: 'deleted' }),
-        record('hidden', 100, { hidden: true }),
-        record('b-old', 2, { folderId: 'b' }),
+        record('unfiled-old', 1, { createdAt: 1_000 }),
+        record('b-new', 9, { folderId: 'b', createdAt: 5_000 }),
+        record('pinned', 0, { starred: true, folderId: 'a', createdAt: 9_000 }),
+        record('a', 5, { folderId: 'a', createdAt: 8_000 }),
+        record('orphan', 7, { folderId: 'deleted', createdAt: 4_000 }),
+        record('hidden', 100, { hidden: true, createdAt: 20_000 }),
+        record('b-old', 2, { folderId: 'b', createdAt: 3_000 }),
       ],
       ['a', 'b']
     )
     expect(sorted.map((item) => item.id)).toEqual(['pinned', 'a', 'b-new', 'b-old', 'orphan', 'unfiled-old'])
   })
 
-  it('keeps the pinned-then-sortOrder order without folders', () => {
+  it('keeps the pinned-then-createdAt order without folders', () => {
     const sorted = sortSessionRecords([
-      record('x', 1, { folderId: 'a' }),
-      record('y', 2),
-      record('z', 0, { starred: true }),
+      record('x', 1, { folderId: 'a', createdAt: 6_000 }),
+      record('y', 2, { createdAt: 9_000 }),
+      record('z', 0, { starred: true, createdAt: 3_000 }),
     ])
     expect(sorted.map((item) => item.id)).toEqual(['z', 'y', 'x'])
+  })
+
+  it('breaks equal createdAt ties by sortOrder descending', () => {
+    const sorted = sortSessionRecords([
+      record('older-sort', 1, { createdAt: 5_000 }),
+      record('newer-sort', 7, { createdAt: 5_000 }),
+    ])
+    expect(sorted.map((item) => item.id)).toEqual(['newer-sort', 'older-sort'])
   })
 
   it('ranks groups for pagination boundaries', () => {

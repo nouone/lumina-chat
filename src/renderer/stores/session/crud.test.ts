@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
-const { generationRuntimeMock, sessionsMock, sessionQueryBridgeMock, clearQueueMock } = vi.hoisted(() => ({
+const { generationRuntimeMock, sessionsMock, sessionQueryBridgeMock, clearQueueMock, imageServiceMock } = vi.hoisted(() => ({
   generationRuntimeMock: {
     clearSessionStop: vi.fn(),
     beginSessionStop: vi.fn(),
@@ -20,6 +20,10 @@ const { generationRuntimeMock, sessionsMock, sessionQueryBridgeMock, clearQueueM
     updateSessionListData: vi.fn(),
   },
   clearQueueMock: vi.fn(),
+  imageServiceMock: {
+    getPage: vi.fn(),
+    deleteRecord: vi.fn().mockResolvedValue(undefined),
+  },
 }))
 
 vi.mock('@/app/renderer-application', () => {
@@ -40,6 +44,7 @@ vi.mock('../sessionActivityStore', () => ({ clearSessionActivity: vi.fn() }))
 vi.mock('../sessionHelpers', () => ({ getMetaStorage: vi.fn(), initEmptyChatSession: vi.fn() }))
 vi.mock('./message-queue', () => ({ clearQueue: clearQueueMock }))
 vi.mock('../uiStore', () => ({ uiStore: { getState: () => ({ collapsedSessionFolderIds: [] }) } }))
+vi.mock('../imageGenerationActions', () => ({ getImageGenerationService: () => imageServiceMock }))
 
 import type { SessionMetaRecord } from '@shared/types'
 import { getMetaStorage } from '../sessionHelpers'
@@ -82,6 +87,27 @@ describe('deleteSession', () => {
 
     expect(sessionQueryBridgeMock.getCachedHeader).not.toHaveBeenCalled()
   })
+
+  it('deletes image-generation records owned by the session and pages through history', async () => {
+    imageServiceMock.getPage.mockImplementation((cursor: number) =>
+      cursor === 0
+        ? Promise.resolve({
+            items: [
+              { id: 'img-1', source: { type: 'chatbox_cli', sessionId: 'session-1', toolCallId: 't1' } },
+              { id: 'img-2', source: { type: 'chatbox_cli', sessionId: 'other', toolCallId: 't2' } },
+              { id: 'img-3' },
+            ],
+            nextCursor: null,
+            total: 3,
+          })
+        : Promise.resolve({ items: [], nextCursor: null, total: 0 })
+    )
+
+    await deleteSession('session-1')
+
+    expect(imageServiceMock.deleteRecord).toHaveBeenCalledWith('img-1')
+    expect(imageServiceMock.deleteRecord).toHaveBeenCalledTimes(1)
+  })
 })
 
 describe('deleteSessions', () => {
@@ -99,6 +125,24 @@ describe('deleteSessions', () => {
     expect(clearQueueMock).toHaveBeenCalledWith('session-2')
     expect(generationRuntimeMock.clearSessionStop).toHaveBeenCalledWith('session-1')
     expect(generationRuntimeMock.clearSessionStop).toHaveBeenCalledWith('session-2')
+  })
+
+  it('deletes image records owned by any of the deleted sessions', async () => {
+    imageServiceMock.getPage.mockResolvedValue({
+      items: [
+        { id: 'img-a', source: { type: 'chatbox_cli', sessionId: 'session-1', toolCallId: 't1' } },
+        { id: 'img-b', source: { type: 'chatbox_cli', sessionId: 'session-2', toolCallId: 't2' } },
+        { id: 'img-c', source: { type: 'chatbox_cli', sessionId: 'session-3', toolCallId: 't3' } },
+      ],
+      nextCursor: null,
+      total: 3,
+    })
+
+    await deleteSessions(['session-1', 'session-2'])
+
+    expect(imageServiceMock.deleteRecord).toHaveBeenCalledWith('img-a')
+    expect(imageServiceMock.deleteRecord).toHaveBeenCalledWith('img-b')
+    expect(imageServiceMock.deleteRecord).toHaveBeenCalledTimes(2)
   })
 })
 

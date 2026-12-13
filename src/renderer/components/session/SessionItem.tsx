@@ -83,6 +83,7 @@ function SessionItem(props: Props) {
     void NiceModal.show('session-folder-move', { sessionId: session.id, folderId: session.folderId })
   }
   const setShowSidebar = useUIStore((s) => s.setShowSidebar)
+  const hideConversationIds = useUIStore((s) => s.hideConversationIds)
   const onClick = () => {
     if (props.isReordering || renaming) {
       return
@@ -388,8 +389,15 @@ function SessionItem(props: Props) {
       )}
 
       {!renaming && activity === 'idle' && switchShortcutDigit === undefined && (
-        <Text span c="chatbox-tertiary" fz={11} className="shrink-0 tabular-nums group-hover/session-item:hidden">
-          {formatSessionTime(session.createdAt)}
+        // "Now" in the theme color only while this chat is actively getting a
+        // reply; mere selection keeps the relative timestamp.
+        <Text
+          span
+          c={activity === 'generating' ? 'chatbox-brand' : 'chatbox-tertiary'}
+          fz={11}
+          className="shrink-0 tabular-nums group-hover/session-item:hidden"
+        >
+          {activity === 'generating' ? t('Now') : formatSessionTime(session.lastAccessedAt ?? session.createdAt)}
         </Text>
       )}
 
@@ -400,7 +408,7 @@ function SessionItem(props: Props) {
           string the engine tracks. The pointer handlers stop propagation so
           selecting or copying never starts a rename, a drag, or a session
           switch. */}
-      {!renaming && (
+      {!renaming && !hideConversationIds && (
         <Text
           span
           data-testid={TestId.sidebar.sessionConversationId}

@@ -5,12 +5,12 @@ import { TestId } from '@shared/automation/testids'
 import { Theme } from '@shared/types'
 import {
   IconCode,
-  IconDeviceDesktop,
   IconDownload,
   IconHelpCircle,
   IconInfoCircle,
   IconLayoutSidebarLeftCollapse,
   IconMessageChatbot,
+  IconWorld,
   IconMoon,
   IconPhotoPlus,
   IconPlus,
@@ -27,6 +27,7 @@ import { type CSSProperties, type ElementType, useCallback, useEffect, useMemo, 
 import { useTranslation } from 'react-i18next'
 import { AppTooltip as Tooltip } from '@/components/ui/tooltip'
 import { useBuiltInBrowserTabs } from './components/chat/BuiltInBrowserPanel'
+import { ActionMenu } from './components/ActionMenu'
 import Divider from './components/common/Divider'
 import { ICON_SIZE, ICON_STROKE_WIDTH, IconButton, type IconButtonProps } from './components/common/IconButton'
 import { ScalableIcon } from './components/common/ScalableIcon'
@@ -36,6 +37,7 @@ import { SidebarDesktopDownloadCard, useWebAppDownloadPromptVisible } from './co
 import { SidebarLowQuotaReminder } from './components/layout/LowQuotaReminder'
 import { overlayStackAtom } from './components/layout/Overlay'
 import { formatShortcut } from './components/Shortcut'
+import { getMonitorTabId } from './components/session/SessionSidePanel'
 import { draftMonitorUrlAtom, openDraftMonitorAtom, openDraftTerminalAtom } from './components/session/NewChatMonitor'
 import SessionList from './components/session/SessionList'
 import { FORCE_ENABLE_DEV_PAGES } from './dev/devToolsConfig'
@@ -48,12 +50,14 @@ import { buildChatboxUrl } from './packages/remote'
 import platform from './platform'
 import { getSidebarModalSx } from './sidebar-drawer'
 import icon from './static/icon.png'
-import { useSessionMonitorUrlState } from './stores/session/session-settings'
+import { useSessionMonitorUrlState, useSessionProviderId } from './stores/session/session-settings'
 import { useLanguage, useSettingsStore } from './stores/settingsStore'
 import { useTerminalStore } from './stores/terminalStore'
 import { add as addToast } from './stores/toastActions'
 import { useUIStore } from './stores/uiStore'
 import { installUpdate, useUpdateStore } from './stores/updateStore'
+import { isMonitorAddress } from './utils/monitor-address'
+import { resolveProviderSegmentUrl } from './utils/resolve-monitor-url'
 import { CHATBOX_BUILD_PLATFORM, CHATBOX_BUILD_TARGET } from './variables'
 
 interface ChatboxWebViewPlugin {
@@ -106,6 +110,11 @@ export default function Sidebar() {
   const draftMonitorUrl = useAtomValue(draftMonitorUrlAtom)
   const setOpenDraftMonitor = useSetAtom(openDraftMonitorAtom)
   const resolvedMonitorUrl = isNewChat ? draftMonitorUrl : isSessionRoute && sessionId ? sessionMonitorUrl : undefined
+  // Named segments of this chat's provider page (e.g. health, logs); the New
+  // Chat draft has no provider yet, so it keeps the plain button.
+  const providerId = useSessionProviderId(isNewChat ? null : sessionId ?? null)
+  const providerPage = useSettingsStore((s) => (providerId ? s.providers?.[providerId] : undefined))
+  const pageSegments = providerPage?.pageSegments ?? []
   const [openingMonitor, setOpeningMonitor] = useState(false)
   const openSessionPanel = useUIStore((s) => s.openSessionPanel)
 
@@ -125,7 +134,7 @@ export default function Sidebar() {
   const monitorTabShowing = Boolean(
     panel?.open &&
       panel.tab === 'web' &&
-      tabs?.tabs.some((tab) => tab.id === panel.webTab && tab.url === resolvedMonitorUrl)
+      tabs?.tabs.some((tab) => tab.id === panel.webTab && isMonitorAddress(tab.url, resolvedMonitorUrl ?? ''))
   )
   const freshMonitorOpen = Boolean(
     resolvedMonitorUrl &&
@@ -148,7 +157,46 @@ export default function Sidebar() {
   if (monitorSettled) monitorStateRef.current = { url: resolvedMonitorUrl, open: freshMonitorOpen }
   const monitorUrl = monitorSettled ? resolvedMonitorUrl : monitorStateRef.current.url
   const monitorOpen = monitorSettled ? freshMonitorOpen : monitorStateRef.current.open
-  const monitorLabel = monitorOpen ? t('Hide provider monitor') : t('Open provider monitor')
+  const monitorLabel = monitorOpen ? t('Hide provider page') : t('Open provider page')
+
+  /** Opens the given address in this chat's panel, reusing its existing tab. */
+  async function openMonitorAt(rawUrl: string) {
+    if (!monitorSettled) return
+    // The New Chat draft has no session id or per-chat browser: the draft panel
+    // follows the draft URL atom, so opening there just sets that state.
+    if (isNewChat) {
+      const target = rawUrl.trim() || resolvedMonitorUrl
+      if (!target) return
+      setOpenDraftMonitor(target)
+      setLastMonitorOpen(true)
+      return
+    }
+    if (!sessionId || !browser) return
+    setOpeningMonitor(true)
+    try {
+      const url = new URL(rawUrl)
+      if (!['http:', 'https:'].includes(url.protocol)) throw new Error(t('Enter an HTTP or HTTPS provider page URL.')!)
+      const { tabs } = await browser.getTabs()
+      // Reuse the chat's provider-page tab (the one the panel remembers, tolerant
+      // of a redirected or hash-routed address) or any empty tab, instead of
+      // opening a new one on every click. Only a chat with no usable tab gets a
+      // fresh one; a tab on another provider's page is navigated to this one.
+      const remembered = getMonitorTabId(sessionId)
+      const existing =
+        tabs.find((tab) => tab.id === remembered) ??
+        tabs.find((tab) => isMonitorAddress(tab.url, url.href)) ??
+        tabs.find((tab) => !tab.url)
+      const tabId = existing?.id ?? (await browser.openTab())
+      openSessionPanel(sessionId, 'web', tabId)
+      if (!existing || !existing.url || !isMonitorAddress(existing.url, url.href)) {
+        await browser.tab(tabId).navigate(url.href)
+      }
+    } catch (error) {
+      addToast(error instanceof Error ? error.message : String(error))
+    } finally {
+      setOpeningMonitor(false)
+    }
+  }
 
   async function openMonitor() {
     if (!monitorSettled || !resolvedMonitorUrl || openingMonitor) return
@@ -167,21 +215,7 @@ export default function Sidebar() {
       closeSessionPanel(sessionId)
       return
     }
-    if (!browser) return
-    setOpeningMonitor(true)
-    try {
-      const url = new URL(resolvedMonitorUrl)
-      if (!['http:', 'https:'].includes(url.protocol)) throw new Error(t('Enter an HTTP or HTTPS Monitor URL.')!)
-      const { tabs } = await browser.getTabs()
-      const existing = tabs.find((tab) => tab.url === url.href)
-      const tabId = existing?.id ?? (await browser.openTab())
-      openSessionPanel(sessionId, 'web', tabId)
-      if (!existing) await browser.tab(tabId).navigate(url.href)
-    } catch (error) {
-      addToast(error instanceof Error ? error.message : String(error))
-    } finally {
-      setOpeningMonitor(false)
-    }
+    await openMonitorAt(resolvedMonitorUrl)
   }
 
   // Terminal visibility reuses the global terminalStore mode; the lower section only mounts
@@ -451,19 +485,55 @@ export default function Sidebar() {
               />
             </Box>
             {monitorUrl && !isSmallScreen && platform.builtInBrowser && (
-              <Tooltip label={monitorLabel} openDelay={500} withArrow>
-                <IconButton
-                  icon={IconDeviceDesktop}
-                  size={footerButtonSize}
-                  iconSize={footerIconSize}
-                  aria-label={monitorLabel}
-                  aria-pressed={monitorOpen}
-                  color={monitorOpen ? 'chatbox-brand' : 'chatbox-tertiary'}
-                  bg={monitorOpen ? 'var(--chatbox-background-brand-secondary)' : undefined}
-                  disabled={openingMonitor}
-                  onClick={openMonitor}
-                />
-              </Tooltip>
+              pageSegments.length ? (
+                // Configured segments: the button opens their menu, and each
+                // item opens the provider page at that segment's URL. The app's
+                // ActionMenu is the established footer-button menu pattern.
+                <ActionMenu
+                  position="top-end"
+                  title={t('Provider page') as string}
+                  items={[
+                    ...pageSegments.map((segment) => ({
+                      text: segment.label || segment.path,
+                      icon: IconWorld,
+                      onClick: () =>
+                        void openMonitorAt(
+                          resolveProviderSegmentUrl(providerPage, segment) ?? resolvedMonitorUrl!
+                        ),
+                    })),
+                    { divider: true as const },
+                    {
+                      text: t('Provider page home') as string,
+                      onClick: () => void openMonitorAt(resolvedMonitorUrl!),
+                    },
+                  ]}
+                >
+                  <IconButton
+                    icon={IconWorld}
+                    size={footerButtonSize}
+                    iconSize={footerIconSize}
+                    aria-label={monitorLabel}
+                    aria-pressed={monitorOpen}
+                    color={monitorOpen ? 'chatbox-brand' : 'chatbox-tertiary'}
+                    bg={monitorOpen ? 'var(--chatbox-background-brand-secondary)' : undefined}
+                    disabled={openingMonitor}
+                  />
+                </ActionMenu>
+              ) : (
+                <Tooltip label={monitorLabel} openDelay={500} withArrow>
+                  <IconButton
+                    icon={IconWorld}
+                    size={footerButtonSize}
+                    iconSize={footerIconSize}
+                    aria-label={monitorLabel}
+                    aria-pressed={monitorOpen}
+                    color={monitorOpen ? 'chatbox-brand' : 'chatbox-tertiary'}
+                    bg={monitorOpen ? 'var(--chatbox-background-brand-secondary)' : undefined}
+                    disabled={openingMonitor}
+                    onClick={openMonitor}
+                  />
+                </Tooltip>
+              )
             )}
             {!isSmallScreen && (isNewChat || (isSessionRoute && sessionId)) && (
               <Tooltip label={terminalLabel} openDelay={500} withArrow>

@@ -18,6 +18,7 @@ const {
   switchCurrentSessionMock,
   toastAddMock,
   updateSessionHeaderMock,
+  uiStoreMockState,
 } = vi.hoisted(() => ({
   archiveSessionMock: vi.fn(),
   deleteSessionMock: vi.fn(),
@@ -30,6 +31,8 @@ const {
   switchCurrentSessionMock: vi.fn(),
   toastAddMock: vi.fn(),
   updateSessionHeaderMock: vi.fn(),
+  // Mutable so a test can flip the sidebar display flags (e.g. hide the id).
+  uiStoreMockState: { hideConversationIds: false, setShowSidebar: vi.fn() },
 }))
 
 vi.mock('react-i18next', () => ({
@@ -63,7 +66,7 @@ vi.mock('@/presentation/session/session-deletion-confirmation', () => ({
 }))
 vi.mock('@/stores/toastActions', () => ({ add: toastAddMock }))
 vi.mock('@/stores/uiStore', () => ({
-  useUIStore: (selector: (state: { setShowSidebar: () => void }) => unknown) => selector({ setShowSidebar: vi.fn() }),
+  useUIStore: (selector: (state: typeof uiStoreMockState) => unknown) => selector(uiStoreMockState),
 }))
 
 import { rendererApplication } from '@/app/renderer-application'
@@ -126,12 +129,25 @@ describe('SessionItem', () => {
     expect(document.querySelector('input')).toBeNull()
   })
 
+  test('hides the conversation id chip when the sidebar flag hides it', () => {
+    uiStoreMockState.hideConversationIds = true
+    renderItem(false)
+    expect(screen.queryByTestId(TestId.sidebar.sessionConversationId)).toBeNull()
+    expect(screen.getByTestId(TestId.sidebar.sessionTitle).textContent).toBe(session.name)
+  })
+
+  test('shows the conversation id chip by default', () => {
+    renderItem(false)
+    expect(screen.getByTestId(TestId.sidebar.sessionConversationId).textContent).toBe(session.id)
+  })
+
   beforeEach(() => {
     vi.clearAllMocks()
     generationRuntimeStore.clear(session.id)
     resetSessionActivityStore()
     isSmallScreenMock.mockReturnValue(false)
     platformMock.type = 'desktop'
+    uiStoreMockState.hideConversationIds = false
     archiveSessionMock.mockResolvedValue(undefined)
     deleteSessionMock.mockResolvedValue(undefined)
     confirmSessionDeletionMock.mockResolvedValue(true)

@@ -238,7 +238,7 @@ describe('SessionList mobile reorder mode', () => {
     sessionListState.isLoading = false
     sessionListState.folders = []
     sessionListState.hasNextPage = false
-    uiStore.setState({ collapsedSessionFolderIds: [] })
+    uiStore.setState({ collapsedSessionFolderIds: [], hideConversationIds: false })
     reorderSessionsMock.mockResolvedValue(undefined)
     useSortableMock.mockImplementation(({ disabled, id }: { disabled?: boolean; id: string }) => ({
       attributes: {
@@ -359,6 +359,16 @@ describe('SessionList section headers', () => {
 
     expect(uiStore.getState().showSidebar).toBe(false)
     expect(showModalMock).toHaveBeenCalledWith('clear-session-list')
+  })
+
+  test('toggles the conversation ids from the chats section menu', () => {
+    renderList()
+
+    expect(uiStore.getState().hideConversationIds).toBe(false)
+    fireEvent.click(screen.getByTestId(TestId.sidebar.toggleConversationIds))
+    expect(uiStore.getState().hideConversationIds).toBe(true)
+    fireEvent.click(screen.getByTestId(TestId.sidebar.toggleConversationIds))
+    expect(uiStore.getState().hideConversationIds).toBe(false)
   })
 })
 

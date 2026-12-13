@@ -1,5 +1,6 @@
 import NiceModal from '@ebay/nice-modal-react'
-import { ActionIcon, Avatar, Box, Divider, Flex, ScrollArea, Space, Stack, Text } from '@mantine/core'
+import { ActionIcon, Avatar, Box, Flex, ScrollArea, Space, Stack, Text } from '@mantine/core'
+import { resolveNewChatPrompt } from '@shared/defaults'
 import {
   type AgentModeEntry,
   type CopilotDetail,
@@ -35,13 +36,11 @@ import {
   openDraftTerminalAtom,
 } from '@/components/session/NewChatMonitor'
 import { getForceShowNewUserScenarioCardsFlag } from '@/dev/devToolsFlags'
-import { useMyCopilots, useRemoteCopilotsByCursor } from '@/hooks/useCopilots'
+import { useMyCopilots } from '@/hooks/useCopilots'
 import { useProviders } from '@/hooks/useProviders'
 import { useIsSmallScreen } from '@/hooks/useScreenChange'
 import useVersion from '@/hooks/useVersion'
-import * as remote from '@/packages/remote'
 import platform from '@/platform'
-import { router } from '@/router'
 import { useAuthInfoStore } from '@/stores/authInfoStore'
 import { resolveChatboxLicenseDefaultModel } from '@/stores/defaultChatModel'
 import { getHasCompletedFirstSuccessfulChat } from '@/stores/firstSuccessfulChat'
@@ -53,7 +52,7 @@ import { submitNewUserMessage } from '@/stores/session/messages'
 import { settingsStore, useSettingsStore } from '@/stores/settingsStore'
 import { useUIStore } from '@/stores/uiStore'
 import { getHomeWelcomeCardMode } from '@/utils/homeWelcomeCard'
-import { resolveMonitorUrl } from '@/utils/resolve-monitor-url'
+import { resolveProviderPageUrl } from '@/utils/resolve-monitor-url'
 import { NewUserScenarioGrid } from './-new-user-scenarios/NewUserScenarioGrid'
 import { type NewUserScenario, newUserScenarios, resolveNewUserScenarioContent } from './-new-user-scenarios/scenarios'
 
@@ -105,7 +104,9 @@ function Index() {
       : lastUsedModelStore.getState().chat || resolveChatboxLicenseDefaultModel(settings)
     return { id: 'new', name: 'Untitled', type: 'chat', threadName: '', settings: { ...model } }
   })
-  const [systemPrompt, setSystemPrompt] = useState(() => settingsStore.getState().defaultPrompt || '')
+  const [systemPrompt, setSystemPrompt] = useState(() =>
+    resolveNewChatPrompt(settingsStore.getState().getSettings(), folderId)
+  )
   const [hasCompletedFirstSuccessfulChat, setHasCompletedFirstSuccessfulChat] = useState<boolean | null>(null)
   const [forceShowNewUserScenarioCards, setForceShowNewUserScenarioCards] = useState(
     getForceShowNewUserScenarioCardsFlag
@@ -224,11 +225,10 @@ function Index() {
   ])
 
   const { copilots: myCopilots } = useMyCopilots()
-  const { copilots: remoteCopilots } = useRemoteCopilotsByCursor({ limit: 10 })
   const selectedCopilotId = useMemo(() => session?.copilotId, [session?.copilotId])
   const selectedCopilot = useMemo(
-    () => myCopilots.find((c) => c.id === selectedCopilotId) || remoteCopilots.find((c) => c.id === selectedCopilotId),
-    [myCopilots, remoteCopilots, selectedCopilotId]
+    () => myCopilots.find((c) => c.id === selectedCopilotId),
+    [myCopilots, selectedCopilotId]
   )
   useEffect(() => {
     setSession((old) => ({
@@ -240,8 +240,15 @@ function Index() {
       name: selectedCopilot?.name || 'Untitled',
       threadName: '',
     }))
-    setSystemPrompt(selectedCopilot?.prompt ?? (settingsStore.getState().defaultPrompt || ''))
-  }, [selectedCopilot])
+    setSystemPrompt(selectedCopilot?.prompt ?? resolveNewChatPrompt(settingsStore.getState().getSettings(), folderId))
+  }, [selectedCopilot, folderId])
+
+  // Switching projects re-applies that project's assigned prompt template, or
+  // the global default prompt when the project has no assignment.
+  useEffect(() => {
+    if (session.copilotId) return
+    setSystemPrompt(resolveNewChatPrompt(settingsStore.getState().getSettings(), folderId))
+  }, [folderId, session.copilotId])
 
   const routerState = useRouterState()
   useEffect(() => {
@@ -324,12 +331,6 @@ function Index() {
         { copilotName: session.copilotId ? session.name : undefined }
       )
 
-      if (session.copilotId) {
-        void remote
-          .recordCopilotUsage({ id: session.copilotId, action: 'create_session' })
-          .catch((error) => console.warn('[recordCopilotUsage] failed', error))
-      }
-
       // Transfer knowledge base / Work Mode settings from newSessionState to the actual
       // session, then clear it so nothing bleeds into the next new chat. (workingDirectories,
       // the command approval policy, and the Executor-Judge overrides are already baked into
@@ -389,13 +390,13 @@ function Index() {
   const monitorProvider = selectedModel?.provider
   const monitorUrl = useSettingsStore((s) => {
     const config = monitorProvider ? s.providers?.[monitorProvider] : undefined
-    return resolveMonitorUrl(config?.monitorUrl, config?.apiHost)
+    return resolveProviderPageUrl(monitorProvider, config)
   })
   const setDraftUrl = useSetAtom(draftMonitorUrlAtom)
   const [openDraftUrl, setOpenDraftUrl] = useAtom(openDraftMonitorAtom)
   // Read when a chat is saved; a ref keeps the submit handlers stable while the panel toggles.
   const draftMonitorShown = useRef(false)
-  draftMonitorShown.current = Boolean(monitorUrl && openDraftUrl === monitorUrl)
+  draftMonitorShown.current = Boolean(monitorUrl && openDraftUrl)
   const [, setOpenDraftTerminal] = useAtom(openDraftTerminalAtom)
   // New Chat follows the app-wide last monitor state: with the monitor last
   // open, the draft panel starts on the monitor instead of waiting for a click.
@@ -571,33 +572,11 @@ function Index() {
   )
 }
 
-const MAX_COPILOTS_TO_SHOW = 10
-
 const CopilotPicker = ({ selectedId, onSelect }: { selectedId?: string; onSelect?(copilot?: CopilotDetail): void }) => {
   const { t } = useTranslation()
   const isSmallScreen = useIsSmallScreen()
   const widthFull = useUIStore((s) => s.widthFull)
-  const { copilots: myCopilots } = useMyCopilots()
-  const { copilots: remoteCopilots } = useRemoteCopilotsByCursor()
-
-  const copilots = useMemo(
-    () =>
-      myCopilots.length >= MAX_COPILOTS_TO_SHOW
-        ? myCopilots
-        : [
-            ...myCopilots,
-            ...(myCopilots.length && remoteCopilots.length ? [undefined] : []),
-            ...remoteCopilots
-              .filter((c) => !myCopilots.map((mc) => mc.id).includes(c.id))
-              .slice(0, MAX_COPILOTS_TO_SHOW - myCopilots.length - 1),
-          ],
-    [myCopilots, remoteCopilots]
-  )
-
-  const showMoreButton = useMemo(
-    () => copilots.length < myCopilots.length + remoteCopilots.length,
-    [copilots.length, myCopilots.length, remoteCopilots.length]
-  )
+  const { copilots } = useMyCopilots()
 
   const viewportRef = useRef<HTMLDivElement>(null)
   const [scrollPosition, onScrollPositionChange] = useState({ x: 0, y: 0 })
@@ -669,34 +648,18 @@ const CopilotPicker = ({ selectedId, onSelect }: { selectedId?: string; onSelect
           )}
           <Flex wrap="nowrap" gap="xs">
             <Space w="xs" />
-            {copilots.map((copilot) =>
-              copilot ? (
-                <CopilotItem
-                  key={copilot.id}
-                  name={copilot.name}
-                  avatar={copilot.avatar}
-                  picUrl={copilot.picUrl}
-                  selected={selectedId === copilot.id}
-                  onClick={() => {
-                    onSelect?.(copilot)
-                  }}
-                />
-              ) : (
-                <Divider key="divider" orientation="vertical" my="xs" mx="xxs" />
-              )
-            )}
-            {showMoreButton && (
+            {copilots.map((copilot) => (
               <CopilotItem
-                name={t('View All Copilots')}
-                noAvatar={true}
-                selected={false}
-                onClick={() =>
-                  router.navigate({
-                    to: '/copilots',
-                  })
-                }
+                key={copilot.id}
+                name={copilot.name}
+                avatar={copilot.avatar}
+                picUrl={copilot.picUrl}
+                selected={selectedId === copilot.id}
+                onClick={() => {
+                  onSelect?.(copilot)
+                }}
               />
-            )}
+            ))}
             <Space w="xs" />
           </Flex>
         </ScrollArea>

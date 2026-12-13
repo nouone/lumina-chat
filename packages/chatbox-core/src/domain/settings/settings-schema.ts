@@ -86,10 +86,18 @@ export const ProviderModelGroupSchema = z.object({
   modelIds: z.array(z.string()),
 })
 
+export const ProviderPageSegmentSchema = z.object({
+  label: z.string(),
+  /** Path segment relative to the provider page, e.g. `/health`. */
+  path: z.string(),
+})
+
 export const ProviderSettingsSchema = z.object({
   apiKey: z.string().optional().catch(undefined),
   apiHost: z.string().optional().catch(undefined),
   monitorUrl: z.string().optional().catch(undefined),
+  /** Named segments of the provider page the user can jump to, e.g. health, logs. */
+  pageSegments: z.array(ProviderPageSegmentSchema).optional().catch(undefined),
   apiPath: z.string().optional().catch(undefined),
   models: z.array(ProviderModelInfoSchema).optional().catch(undefined),
   modelGroups: z.array(ProviderModelGroupSchema).optional().catch(undefined),
@@ -667,6 +675,20 @@ export const SettingsSchema = GlobalSessionSettingsSchema.extend({
 
   defaultPrompt: z.string().optional(), // Default prompt for new conversations
 
+  // Named prompt templates for new chats. A template can be assigned to a
+  // project (session folder); new chats created in that project start from the
+  // template instead of the global default prompt.
+  promptTemplates: z
+    .array(
+      z.object({
+        id: z.string(),
+        name: z.string(),
+        content: z.string(),
+        assignedFolderId: z.string().optional(),
+      })
+    )
+    .default([]),
+
   proxy: z.string().optional(), // Proxy address
 
   allowReportingAndTracking: z
@@ -743,6 +765,8 @@ export type ProviderInfo = (ProviderBaseInfo | CustomProviderBaseInfo) & Provide
 
 export type SessionSettings = z.infer<typeof SessionSettingsSchema>
 export type Settings = z.infer<typeof SettingsSchema>
+/** One named prompt template in `Settings['promptTemplates']`. */
+export type ChatPromptTemplate = Settings['promptTemplates'][number]
 export type ProviderModelInfo = z.infer<typeof ProviderModelInfoSchema>
 export type ConversationCacheCapabilities = z.infer<typeof ConversationCacheCapabilitiesSchema>
 

@@ -35,18 +35,23 @@ export function NewChatMonitor({ browser, url }: { browser: BuiltInBrowser | und
   const tabs = useBuiltInBrowserTabs(browser ?? undefined)
   const terminalMode = useTerminalStore((s) => s.mode)
   const ref = useRef<HTMLElement>(null)
+  // The draft tab this screen owns, so a later pick (e.g. a provider page
+  // segment) can navigate it instead of opening a second tab.
+  const tabRef = useRef<string | undefined>(undefined)
+  const openDraftUrlRef = useRef(openDraftUrl)
+  openDraftUrlRef.current = openDraftUrl
 
   useEffect(() => {
     if (!browser || !url) return
     let cancelled = false
-    let tabId: string | undefined
     void (async () => {
-      tabId = await browser.openTab()
+      const tabId = await browser.openTab()
       if (cancelled) {
         await browser.closeTab(tabId)
         return
       }
-      await browser.tab(tabId).navigate(url)
+      tabRef.current = tabId
+      await browser.tab(tabId).navigate(openDraftUrlRef.current ?? url)
     })().catch((error) => {
       if (!cancelled) {
         addToast(String(error))
@@ -55,14 +60,21 @@ export function NewChatMonitor({ browser, url }: { browser: BuiltInBrowser | und
     })
     return () => {
       cancelled = true
-      if (tabId && !handedOff.has(browser)) void browser.closeTab(tabId).catch(() => {})
+      if (tabRef.current && !handedOff.has(browser)) void browser.closeTab(tabRef.current).catch(() => {})
     }
   }, [browser, url, setOpen])
+
+  // A new draft URL (e.g. a provider page segment picked from the sidebar)
+  // moves the draft's tab to that page instead of piling up blank tabs.
+  useEffect(() => {
+    if (!browser || !openDraftUrl || !tabRef.current) return
+    void browser.tab(tabRef.current).navigate(openDraftUrl).catch(() => {})
+  }, [browser, openDraftUrl])
 
   // The panel renders only when the user opened the monitor or the terminal on
   // this screen; it is closed by default and never shows an empty panel.
   const tab = tabs?.tabs[0]
-  const monitorVisible = Boolean(browser && url && openDraftUrl === url)
+  const monitorVisible = Boolean(browser && url && openDraftUrl)
   const terminalVisible = Boolean(openDraftTerminal && terminalMode !== 'hidden')
   if (!monitorVisible && !terminalVisible) return null
 

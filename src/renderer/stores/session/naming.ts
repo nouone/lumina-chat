@@ -1,5 +1,5 @@
 import { shouldBackfillThreadName, UNTITLED_SESSION_NAME } from '@chatbox/core'
-import { SessionNamingService } from '@chatbox/core/application/session'
+import { SessionNamingService, type SessionNameGenerationOptions } from '@chatbox/core/application/session'
 import type { SessionHeader } from '@chatbox/core/ports'
 import { currentModelFactory } from '@/adapters/CurrentModelFactory'
 import { rendererApplication } from '@/app/renderer-application'
@@ -55,8 +55,11 @@ export async function modifyThreadName(sessionId: string, threadName: string) {
   return namingService.modifyThreadName(sessionId, threadName)
 }
 
-export function syncSessionAutoTitle(sessionId: string) {
-  return namingService.syncAutoTitle(sessionId).catch((error: unknown) => {
+export function syncSessionAutoTitle(sessionId: string, options?: SessionNameGenerationOptions) {
+  const scheduling = options
+    ? namingService.syncAutoTitle(sessionId, options)
+    : namingService.syncAutoTitle(sessionId)
+  return scheduling.catch((error: unknown) => {
     reportError(error, { domain: 'ai-generation', operation: 'generate_session_name' })
   })
 }

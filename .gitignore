@@ -226,3 +226,6 @@ src/renderer/buildInfo.ts
 # Local dev browser profiles (cookies, sign-ins) and screenshots
 .dev-profile*/
 devshot*.png
+
+__pycache__/
+*.pyc

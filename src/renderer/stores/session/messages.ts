@@ -36,6 +36,7 @@ import { ensureMessageFileSessionAttachment } from '../sessionAttachmentRagIndex
 import * as settingActions from '../settingActions'
 import { settingsStore } from '../settingsStore'
 import { guardSessionAction } from './action-guard'
+import { syncSessionAutoTitle } from './naming'
 import { getSessionHeader, getSessionSettings, getSessionTokenModel } from './session-settings'
 import { getSessionWebBrowsing } from './utils'
 
@@ -417,6 +418,13 @@ export async function submitNewUserMessageUnlocked(
       await insertMessage(sessionId, newAssistantMsg)
     }
   }
+
+  // Title before reply: the naming call goes out now, ahead of the first chat
+  // completion below, so a new chat is named before its message is sent to the
+  // LLM. syncAutoTitle holds the gates (auto-title setting, title-worthy
+  // content, untitled or unnamed thread); delayMs 0 skips the settle debounce
+  // because both message rows are already persisted.
+  void syncSessionAutoTitle(sessionId, { delayMs: 0 })
 
   try {
     // If this message enables web Q&A, check whether the current model supports it

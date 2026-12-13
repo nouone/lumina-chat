@@ -200,6 +200,7 @@ export {
 export {
   AgentModeEntrySchema,
   type BuiltinProviderBaseInfo,
+  type ChatPromptTemplate,
   type ChatboxAILicenseDetail,
   type ChatboxAIPlanType,
   type ClaudeParams,

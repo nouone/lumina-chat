@@ -11,6 +11,8 @@ export type LocalChatCall = {
     | 'stop'
     | 'steer'
     | 'set-web-browsing'
+    | 'touch'
+    | 'attachment'
     | 'judge'
   messageId?: string
   chatId?: string
@@ -39,6 +41,9 @@ export type LocalChatCall = {
    * switch the desktop Web-browsing toggle writes, so a chat started from a
    * phone may search the web from its first reply. */
   webSearch?: boolean
+  /** New-chat create call: files the chat under this project (folder). The
+   * page's picker sends it; an unknown id is rejected, not ignored. */
+  folderId?: string
   /** Existing-chat web-browsing flip (set-web-browsing call): the phone globe
    * toggle applied to the chat currently open, through the same persisted
    * per-session switch the desktop Web-browsing button writes. `webSearch`
@@ -50,6 +55,9 @@ export type LocalChatCall = {
    * the user message - so it renders in Desktop and reaches the vision model
    * exactly like a locally attached photo. */
   image?: { data: string; mime: string }
+  /** Attachment read (GET /api/chats/:id/attachment?key=): the blob storage
+   * key whose stored data-URL value the web page renders as an image. */
+  attachmentKey?: string
   cursor?: string
   limit?: number
 }

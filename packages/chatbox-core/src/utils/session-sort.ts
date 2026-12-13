@@ -89,15 +89,18 @@ export function excludeCollapsedFolderSessions<T extends Pick<SessionMeta, 'star
 
 /**
  * Sort session meta records in display order: grouped by `getSessionListGroupRank`
- * (pinned, folders in the given order, unfiled), then by sortOrder descending.
- * Filters out hidden sessions. Shared by the renderer SessionMetaStorage, the
- * native SQLite session repository and the list cache, so paginated storage
- * reads and cache patches agree on one order.
+ * (pinned, folders in the given order, unfiled), then by creation time newest
+ * first (createdAt descending, sortOrder descending as the tie-break, so rows
+ * that predate createdAt keep a stable order). The order is fixed for the life
+ * of the app run: opening or using a chat never moves it. Filters out hidden
+ * sessions. Shared by the renderer SessionMetaStorage, the native SQLite
+ * session repository and the list cache, so paginated storage reads and cache
+ * patches agree on one order.
  *
  * Not interchangeable with `sortSessions` above: that one orders legacy
- * in-memory session arrays by insertion order (no sortOrder field); this one
+ * in-memory session arrays by insertion order (no createdAt field); this one
  * is for persisted SessionMetaRecord lists where drag-reorder writes
- * sortOrder. Using sortSessions on meta records silently ignores sortOrder.
+ * sortOrder.
  */
 export function sortSessionRecords(
   sessions: SessionMetaRecord[],
@@ -106,14 +109,16 @@ export function sortSessionRecords(
   return sessions.filter((s) => !s.hidden).sort((a, b) => compareSessionRecords(a, b, folderIds))
 }
 
-/** Display order of `sortSessionRecords`: group rank, then sortOrder descending. */
+/** Display order of `sortSessionRecords`: group rank, then createdAt descending. */
 export function compareSessionRecords(
-  a: Pick<SessionMetaRecord, 'starred' | 'folderId' | 'sortOrder'>,
-  b: Pick<SessionMetaRecord, 'starred' | 'folderId' | 'sortOrder'>,
+  a: Pick<SessionMetaRecord, 'starred' | 'folderId' | 'sortOrder' | 'createdAt'>,
+  b: Pick<SessionMetaRecord, 'starred' | 'folderId' | 'sortOrder' | 'createdAt'>,
   folderIds: readonly string[]
 ): number {
   const rankDelta = getSessionListGroupRank(a, folderIds) - getSessionListGroupRank(b, folderIds)
   if (rankDelta !== 0) return rankDelta
+  const createdDelta = b.createdAt - a.createdAt
+  if (createdDelta !== 0) return createdDelta
   return b.sortOrder - a.sortOrder
 }
 
@@ -140,14 +145,11 @@ export function applySortedSessionRecord(
     records.splice(index, 1)
   }
   if (record.hidden) return
-  let low = 0
-  let high = records.length
-  while (low < high) {
-    const middle = (low + high) >>> 1
-    if (compareSessionRecords(records[middle], record, folderIds) <= 0) low = middle + 1
-    else high = middle
-  }
-  records.splice(low, 0, record)
+  // Insert after the last record that sorts no later than `record`, so equal
+  // createdAt ties keep insertion order instead of clustering at a boundary.
+  let insertAt = 0
+  while (insertAt < records.length && compareSessionRecords(records[insertAt], record, folderIds) <= 0) insertAt += 1
+  records.splice(insertAt, 0, record)
 }
 
 /**

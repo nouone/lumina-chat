@@ -50,12 +50,13 @@ ON session_meta(archived_at DESC) WHERE archived_at IS NOT NULL;
 /**
  * `ORDER BY` clause for visible `session_meta` rows in the order of
  * `sortSessionRecords`: pinned, then each folder in `folderIds` order, then
- * unfiled (including rows whose folder no longer exists), each by sort_order.
+ * unfiled (including rows whose folder no longer exists), each by created_at
+ * DESC with sort_order DESC as the tie-break.
  */
 export function capacitorSessionListOrderBy(folderIds: readonly string[]): { sql: string; params: string[] } {
   const folderCases = folderIds.map((_, index) => `WHEN folder_id = ? THEN ${index + 1}`).join(' ')
   return {
-    sql: `CASE WHEN starred = 1 THEN 0 ${folderCases} ELSE ${folderIds.length + 1} END, sort_order DESC`,
+    sql: `CASE WHEN starred = 1 THEN 0 ${folderCases} ELSE ${folderIds.length + 1} END, created_at DESC, sort_order DESC`,
     params: [...folderIds],
   }
 }
