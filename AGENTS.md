@@ -1,9 +1,5 @@
 # Agent Operating Rules
 
-## Compatibility
-
-- Chatbox 1.23.5 has a reported Windows bug that prevents this instruction file from loading. Verify that the Wao fork includes the corresponding fix before relying on these instructions.
-
 ## Reasoning & Verification
 
 - Think thoroughly and answer concisely. Prioritize accuracy over speed or confidence.

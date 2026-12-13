@@ -13,6 +13,8 @@ import { ErrorBoundary } from '@/components/common/ErrorBoundary'
 import InputBox, { type InputBoxPayload } from '@/components/InputBox/InputBox'
 import Header from '@/components/layout/Header'
 import Page from '@/components/layout/Page'
+import { ChatRunHeader } from '@/components/session/RunHistory'
+import { runHistoryEnabled } from '@/stores/run-history'
 import { SessionSheet } from '@/components/session/SessionSheet'
 import { closeSessionPanel, SessionSidePanel } from '@/components/session/SessionSidePanel'
 import { useGenerationStop } from '@/hooks/useGenerationStop'
@@ -282,6 +284,7 @@ function RouteComponent() {
     <div className="flex h-full">
       <div className={`flex min-w-0 flex-1 flex-col h-full ${!isSmallScreen ? 'relative' : ''}`}>
         <Header session={currentSession} />
+        {runHistoryEnabled && <ChatRunHeader sessionId={currentSessionId} />}
         <MessageList
           ref={messageListRef}
           key={`message-list${currentSessionId}`}

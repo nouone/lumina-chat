@@ -18,11 +18,12 @@ import { extractStreamErrorMessage } from '@shared/models/utils/stream-error-mes
 import { supportsSessionGeneration } from '@shared/session/capabilities'
 import { cleanupSessionAttachments } from './attachment-cleanup'
 import { collectImageRecordIds, deleteRemovedMessageImages, findSessionMessage } from './image-cleanup'
-import { createMessage, type Message } from '@shared/types'
+import { createMessage, type Message, type SessionSettings } from '@shared/types'
 import { countMessageWords } from '@shared/utils/message'
 import { normalizeErrorForSentry } from '@shared/utils/sentry_policy'
 import { createModel } from '@/adapters'
 import { rendererApplication, sessionRepository } from '@/app/renderer-application'
+import { initializeRunLedger, observeRunReply, runHistoryEnabled } from '@/stores/run-history'
 import { getLogger } from '@/lib/utils'
 import { runCompactionWithUIState } from '@/packages/context-management'
 import { getModelDisplayName } from '@/packages/model-setting-utils'
@@ -320,6 +321,37 @@ export async function submitNewUserMessageUnlocked(
   sessionId: string,
   params: { newUserMsg: Message; needGenerating: boolean; onUserMessageReady?: () => void }
 ) {
+  if (!runHistoryEnabled) return submitNewUserMessageInternal(sessionId, params)
+  const session = await getSessionHeader(sessionId)
+  if (!session || !supportsSessionGeneration(session.type)) return
+
+  const ledger = await initializeRunLedger()
+  const run = await ledger.start({
+    sessionId,
+    userMessageId: params.newUserMsg.id,
+    copilotId: session.copilotId,
+    sessionName: session.name,
+  })
+  if (!run) return
+
+  try {
+    await submitNewUserMessageInternal(sessionId, params, (replyId, settings) => ledger.linkReply(run.id, replyId, { model: settings.modelId, provider: settings.provider }))
+    if (params.needGenerating) {
+      await ledger.interruptIfRunning(run.id)
+    } else {
+      await ledger.setStatus(run.id, 'completed')
+    }
+  } catch (error) {
+    await ledger.setStatus(run.id, 'failed')
+    throw error
+  }
+}
+
+async function submitNewUserMessageInternal(
+  sessionId: string,
+  params: Parameters<typeof submitNewUserMessageUnlocked>[1],
+  linkRunReply?: (replyId: string, settings: SessionSettings) => Promise<void>
+) {
   // Import the unlocked generation helper lazily to avoid a circular dependency and
   // avoid reacquiring the session lock already held by submitNewUserMessage().
   const { _generateWithoutSessionLock } = await import('./generation.js')
@@ -419,6 +451,8 @@ export async function submitNewUserMessageUnlocked(
     }
   }
 
+  if (needGenerating) await linkRunReply?.(newAssistantMsg.id, settings)
+
   // Title before reply: the naming call goes out now, ahead of the first chat
   // completion below, so a new chat is named before its message is sent to the
   // LLM. syncAutoTitle holds the gates (auto-title setting, title-worthy
@@ -482,6 +516,7 @@ export async function submitNewUserMessageUnlocked(
     } else {
       await insertMessage(sessionId, newAssistantMsg)
     }
+    if (linkRunReply) await observeRunReply(sessionId, newAssistantMsg)
     markSessionReplyFailed(sessionId, newAssistantMsg)
     return // File upload failed; don't continue generating the reply
   }

@@ -1,8 +1,12 @@
+import { IDBFactory } from 'fake-indexeddb'
+import { createRunLedger } from '@/storage/RunLedger'
 import type { Message, Session } from '@shared/types'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 const mocks = vi.hoisted(() => ({
   getSession: vi.fn(),
+  trackRuns: false,
+  initializeRunLedger: vi.fn(),
   insertMessage: vi.fn(),
   insertMessages: vi.fn(),
   generate: vi.fn(),
@@ -15,6 +19,11 @@ vi.mock('@/app/renderer-application', () => ({
     sessions: { insertMessage: mocks.insertMessage, insertMessages: mocks.insertMessages },
     sessionQueryBridge: { getSession: mocks.getSession },
   },
+}))
+vi.mock('@/stores/run-history', () => ({
+  get runHistoryEnabled() { return mocks.trackRuns },
+  initializeRunLedger: mocks.initializeRunLedger,
+  observeRunReply: vi.fn(),
 }))
 vi.mock('@/platform', () => ({ default: mocks.platform }))
 vi.mock('@/lib/utils', () => ({ getLogger: () => ({ error: vi.fn(), warn: vi.fn() }) }))
@@ -44,10 +53,46 @@ const user = (): Message => ({ id: 'user', role: 'user', contentParts: [{ type: 
 beforeEach(() => {
   vi.clearAllMocks()
   mocks.platform.type = 'mobile'
+  mocks.trackRuns = false
+  mocks.generate.mockReset()
   mocks.getSession.mockResolvedValue(session)
   mocks.insertMessage.mockResolvedValue(undefined)
   mocks.insertMessages.mockResolvedValue(undefined)
   mocks.compaction.mockResolvedValue({ status: 'skipped' })
+})
+
+describe('flag-enabled desktop send', () => {
+  it('links one durable run to a reply and ignores a duplicate send', async () => {
+    const factory = new IDBFactory()
+    const ledger = createRunLedger(factory)
+    mocks.platform.type = 'desktop'
+    mocks.trackRuns = true
+    mocks.initializeRunLedger.mockResolvedValue(ledger)
+    // Stand in for the model and its persisted final reply notification.
+    mocks.generate.mockImplementation(async (sessionId, message) => {
+      await ledger.setStatus([sessionId, message.id], 'completed')
+    })
+    const params = { newUserMsg: user(), needGenerating: true }
+    await submitNewUserMessageUnlocked('s', params)
+    await submitNewUserMessageUnlocked('s', params)
+    const runs = await createRunLedger(factory).list()
+    expect(runs).toHaveLength(1)
+    expect(runs[0].events.map((event) => event.kind)).toEqual(['running', 'reply-linked', 'completed'])
+    expect(mocks.insertMessage).toHaveBeenCalledTimes(2)
+    expect(mocks.generate).toHaveBeenCalledTimes(1)
+  })
+
+  it('records a failed send when preparation rejects', async () => {
+    const ledger = createRunLedger(new IDBFactory())
+    mocks.platform.type = 'desktop'
+    mocks.trackRuns = true
+    mocks.initializeRunLedger.mockResolvedValue(ledger)
+    mocks.insertMessage.mockRejectedValueOnce(new Error('Disk unavailable'))
+    await expect(submitNewUserMessageUnlocked('s', { newUserMsg: user(), needGenerating: true }))
+      .rejects.toThrow('Disk unavailable')
+    expect((await ledger.list())[0].status).toBe('failed')
+    expect(mocks.generate).not.toHaveBeenCalled()
+  })
 })
 
 describe('mobile send persistence', () => {

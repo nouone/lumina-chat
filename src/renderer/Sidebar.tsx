@@ -76,7 +76,11 @@ function setIosTextInteractionEnabled(enabled: boolean) {
   })
 }
 
+import { useRunHistoryNavigation } from '@/components/session/RunHistory'
+import { runHistoryEnabled } from '@/stores/run-history'
+
 export default function Sidebar() {
+  const openRunHistory = useRunHistoryNavigation()
   const { t } = useTranslation()
   const versionHook = useVersion()
   const language = useLanguage()
@@ -419,6 +423,13 @@ export default function Sidebar() {
             shortcut={isSmallScreen ? undefined : ['mod', 'K']}
             onClick={handleOpenSearch}
           />
+          {runHistoryEnabled && (
+            <SidebarNavRow
+              label={t('Run history')}
+              icon={IconMessageChatbot}
+              onClick={() => openRunHistory('list')}
+            />
+          )}
           <SidebarNavRow
             testId={TestId.sidebar.newImage}
             label={t('Create Image')}

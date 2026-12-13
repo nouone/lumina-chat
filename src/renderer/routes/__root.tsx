@@ -68,6 +68,8 @@ import PictureDialog from '@/pages/PictureDialog'
 import SearchDialog from '@/pages/SearchDialog'
 import platform from '@/platform'
 import { getSettingsSearchParam, navigateToDynamicPath, router } from '@/router'
+import { RunHistoryDialog } from '@/components/session/RunHistory'
+import { runHistoryEnabled } from '@/stores/run-history'
 import Sidebar from '@/Sidebar'
 import * as atoms from '@/stores/atoms'
 import { getRendererDevLaunchOptions } from '@/utils/dev-launch'
@@ -440,6 +442,7 @@ function Root() {
           </Box>
         </Box>
       </Grid>
+      {runHistoryEnabled && <RunHistoryDialog />}
       {/* Conversation settings */}
       {/* <AppStoreRatingDialog /> */}
       {/* Code preview */}

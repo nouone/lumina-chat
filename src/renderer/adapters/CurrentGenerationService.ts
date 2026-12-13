@@ -59,6 +59,8 @@ import {
   initializeTargetMessage,
   trackGenerateEvent,
 } from '@/stores/session/utils'
+import { findSessionMessage } from '@/stores/session/image-cleanup'
+import { initializeRunLedger, observeRunReply, runHistoryEnabled } from '@/stores/run-history'
 import { isSessionOnScreen, markSessionReplyCompleted, markSessionReplyFailed } from '@/stores/sessionActivityStore'
 import * as settingActions from '@/stores/settingActions'
 import * as speechToast from '@/stores/toastActions'
@@ -112,14 +114,28 @@ const sessions: GenerationSessionPort = {
   },
   initializeTargetMessage: (message, settings, globalSettings, sessionType) =>
     initializeTargetMessage(message, settings, globalSettings, sessionType),
-  persistStreamingMessage: (sessionId, message, options) => persistStreamingMessage(sessionId, message, options),
-  splitStreamingMessage,
+  async persistStreamingMessage(sessionId, message, options) {
+    await persistStreamingMessage(sessionId, message, options)
+    if (!options?.checkpoint) await observeRunReply(sessionId, message)
+  },
+  async splitStreamingMessage(sessionId, split, signal) {
+    const applied = await splitStreamingMessage(sessionId, split, signal)
+    if (applied && runHistoryEnabled) {
+      const store = await initializeRunLedger()
+      await store.linkReply([sessionId, split.prefix.id], split.continuation.id)
+    }
+    return applied
+  },
   insertMessageAfter: async (sessionId, message, afterMessageId) => {
     await insertMessageAfter(sessionId, message, afterMessageId, { requireAnchor: true })
   },
   updateStreamingCache: (sessionId, message) => updateStreamingCache(sessionId, message),
-  modifyMessage: (sessionId, message, refreshCounting, updateOnlyCache) =>
-    modifyMessage(sessionId, message, refreshCounting, updateOnlyCache),
+  async modifyMessage(sessionId, message, refreshCounting, updateOnlyCache) {
+    await modifyMessage(sessionId, message, refreshCounting, updateOnlyCache)
+    if (!updateOnlyCache && ['canceled', 'error', 'tool-call-paused'].includes(message.finishReason ?? '')) {
+      await observeRunReply(sessionId, message)
+    }
+  },
   handleGenerationError: (error, message, settings, context) =>
     handleGenerationError(error, message, settings, context),
 }
@@ -424,7 +440,17 @@ export const currentGenerationService = {
     ...args: Parameters<typeof generationService.disableToolCallLimitPauseAndContinue>
   ) => runGenerationWork(() => generationService.disableToolCallLimitPauseAndContinue(...args)),
   stopPausedToolCall: (...args: Parameters<typeof generationService.stopPausedToolCall>) =>
-    runGenerationWork(() => generationService.stopPausedToolCall(...args)),
+    runGenerationWork(async () => {
+      await generationService.stopPausedToolCall(...args)
+      if (runHistoryEnabled) {
+        const [sessionId, messageId] = args
+        const message = await findSessionMessage(sessionId, messageId)
+        if (message && !message.contentParts.some((part) => part.type === 'tool-call' && part.state === 'paused')) {
+          const store = await initializeRunLedger()
+          await store.setStatus([sessionId, messageId], 'canceled')
+        }
+      }
+    }),
   retryFromLastToolCallAfterApiError: (
     ...args: Parameters<typeof generationService.retryFromLastToolCallAfterApiError>
   ) => runGenerationWork(() => generationService.retryFromLastToolCallAfterApiError(...args)),
