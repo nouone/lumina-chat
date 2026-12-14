@@ -2,6 +2,7 @@ import { createHash, randomUUID } from 'node:crypto'
 import { link, lstat, mkdir, open, readFile, readdir, realpath, rename, unlink } from 'node:fs/promises'
 import path from 'node:path'
 import { MAX_EDIT_FILE_BYTES } from '../shared/file-edits'
+import type { RunFileChange, RunRewindResult } from '../shared/run-checkpoints'
 import { readRegularFileBytesBounded } from './bounded-file-read'
 import { withFileMutation } from './file-mutations'
 
@@ -167,6 +168,34 @@ export class FileCheckpoints {
       if ((await current(target, validate))?.hash !== after) throw new Error('File changed during write')
       await this.save(entry, { ...checkpoint, state: 'committed' })
     })
+  }
+
+  /** Per-file changes of one run. The run's first touch of a path decides edited vs created. */
+  async changesForRun(runId: string): Promise<RunFileChange[]> {
+    const kinds = new Map<string, RunFileChange['kind']>()
+    for (const name of await this.entries()) {
+      const checkpoint = await this.load(path.join(this.directory, name))
+      if (checkpoint?.runId !== runId || kinds.has(checkpoint.path)) continue
+      kinds.set(checkpoint.path, checkpoint.before === null ? 'created' : 'edited')
+    }
+    return [...kinds].map(([file, kind]) => ({ path: file, kind }))
+  }
+
+  /** Rewinds a whole run across its sessions, resolving a path guard per checkpoint session. */
+  async rewindRun(runId: string, guardFor: (sessionId: string) => ValidatePath): Promise<RunRewindResult> {
+    const sessions = new Set<string>()
+    for (const name of await this.entries()) {
+      const checkpoint = await this.load(path.join(this.directory, name))
+      if (checkpoint?.runId === runId) sessions.add(checkpoint.sessionId)
+    }
+    const merged = { restored: new Set<string>(), conflicts: new Set<string>(), unavailable: new Set<string>() }
+    for (const sessionId of sessions) {
+      const result = await this.rewind(sessionId, runId, guardFor(sessionId))
+      for (const file of result.restored) merged.restored.add(file)
+      for (const file of result.conflicts) merged.conflicts.add(file)
+      for (const file of result.unavailable) merged.unavailable.add(file)
+    }
+    return { restored: [...merged.restored], conflicts: [...merged.conflicts], unavailable: [...merged.unavailable] }
   }
 
   async rewind(sessionId: string, runId: string, validate: ValidatePath) {

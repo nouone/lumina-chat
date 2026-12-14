@@ -2015,5 +2015,14 @@
   "No naming": "不可命名",
   "Not supported": "不支持",
   "Supported": "支持",
-  "No capabilities advertised by this server.": "此服务器未声明任何能力。"
+  "No capabilities advertised by this server.": "此服务器未声明任何能力。",
+  "{{count}} files changed": "更改了 {{count}} 个文件",
+  "Rewind": "回退",
+  "Stop the run to rewind": "停止运行后才能回退",
+  "Edited": "已编辑",
+  "Created": "已创建",
+  "Rewind this run's file changes? {{edited}} edited files go back to how they were, and {{created}} created files are deleted. If you changed one of them since, Lumina keeps your version and tells you.": "要回退本次运行的文件更改吗？{{edited}} 个已编辑的文件会恢复原样，{{created}} 个新建的文件会被删除。如果你之后修改过其中某个文件，Lumina 会保留你的版本并告知你。",
+  "Rewound: {{count}} files restored.": "已回退：恢复了 {{count}} 个文件。",
+  "Kept your version: {{path}} (changed after this run, so it wasn't touched)": "已保留你的版本：{{path}}（在本次运行之后被修改过，因此未被改动）",
+  "The snapshot for {{path}} is no longer available.": "{{path}} 的快照已不可用。"
 }

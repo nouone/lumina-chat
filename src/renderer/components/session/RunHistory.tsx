@@ -10,6 +10,7 @@ import { budgetStopText, sumInference } from '@/storage/RunBudget'
 import { countAdmittedRunCalls, getActiveRunElapsed, isRunActive, type Run, type RunEventKind, type RunStatus } from '@/storage/RunLedger'
 import { cancelTrackedRun, initializeRunLedger } from '@/stores/run-history'
 import { BudgetContinuation } from './BudgetContinuation'
+import { RunFileChanges } from './RunFileChanges'
 
 const labels: Record<RunEventKind, string> = {
   running: 'Running',
@@ -242,6 +243,7 @@ function RunDetail({ run, onOpenChat }: { run: Run; onOpenChat?: (sessionId: str
       {subscriptionRequests > 0 && <Text size="xs">{t('Subscription requests {{count}}', { count: subscriptionRequests })}</Text>}
       {gpuEstimateMs > 0 && <Text size="xs">{t('GPU reservation estimate {{seconds}} s', { seconds: (gpuEstimateMs / 1000).toFixed(1) })}</Text>}
       {sources && <Text size="xs" c="dimmed">{t('Inference usage sources {{sources}}', { sources })}</Text>}
+      <RunFileChanges runId={run.id} active={isRunActive(run.status)} />
       {run.status === 'budget-exhausted' && <BudgetContinuation key={run.id} run={run} />}
       {run.finishedAt !== undefined && Date.now() - run.finishedAt >= detailRetentionMs ? (
         <Text size="sm">{t('Detailed events are available for 90 days. This is the run summary.')}</Text>

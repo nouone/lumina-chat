@@ -80,3 +80,44 @@ it('recovers a prepared write and refuses a substituted workspace directory', as
     await rm(root, { recursive: true, force: true })
   }
 })
+
+it('lists per-run file changes and rewinds a whole run by run id across sessions', async () => {
+  const root = await realpath(await mkdtemp(path.join(tmpdir(), 'lumina-run-changes-')))
+  try {
+    const directory = path.join(root, 'journal')
+    const first = path.join(root, 'first')
+    const second = path.join(root, 'second')
+    await mkdir(first)
+    await mkdir(second)
+    const journal = new FileCheckpoints(directory)
+    const guardFor = (dir: string) => async (target: string) => path.dirname(target) === dir
+    const identity = (sessionId: string, toolCallId: string) => ({ sessionId, runId: 'run-9', toolCallId })
+
+    await writeFile(path.join(first, 'notes.md'), 'before')
+    await withFileMutation(path.join(first, 'notes.md'), () => journal.write(identity('sess-a', 't1'), path.join(first, 'notes.md'), 'after', guardFor(first)))
+    await journal.write(identity('sess-a', 't2'), path.join(first, 'new.txt'), 'fresh', guardFor(first))
+    await journal.write(identity('sess-b', 't1'), path.join(second, 'other.txt'), 'value', guardFor(second))
+
+    expect(await journal.changesForRun('run-9')).toEqual([
+      { path: path.join(first, 'notes.md'), kind: 'edited' },
+      { path: path.join(first, 'new.txt'), kind: 'created' },
+      { path: path.join(second, 'other.txt'), kind: 'created' },
+    ])
+    expect(await journal.changesForRun('unknown-run')).toEqual([])
+
+    const result = await journal.rewindRun('run-9', (sessionId) => guardFor(sessionId === 'sess-a' ? first : second))
+    expect(result.restored.sort()).toEqual([
+      path.join(first, 'notes.md'),
+      path.join(first, 'new.txt'),
+      path.join(second, 'other.txt'),
+    ].sort())
+    expect(result.conflicts).toEqual([])
+    expect(result.unavailable).toEqual([])
+    expect(await readFile(path.join(first, 'notes.md'), 'utf8')).toBe('before')
+    await expect(readFile(path.join(first, 'new.txt'))).rejects.toMatchObject({ code: 'ENOENT' })
+    await expect(readFile(path.join(second, 'other.txt'))).rejects.toMatchObject({ code: 'ENOENT' })
+    expect(await journal.rewindRun('run-9', (sessionId) => guardFor(sessionId === 'sess-a' ? first : second))).toEqual({ restored: [], conflicts: [], unavailable: [] })
+  } finally {
+    await rm(root, { recursive: true, force: true })
+  }
+})

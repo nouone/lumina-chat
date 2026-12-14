@@ -2062,5 +2062,14 @@
   "Randomize seed": "Randomize seed",
   "Reuse last seed": "Reuse last seed",
   "Reuse": "Reuse",
-  "Preset name": "Preset name"
+  "Preset name": "Preset name",
+  "{{count}} files changed": "{{count}} files changed",
+  "Rewind": "Rewind",
+  "Stop the run to rewind": "Stop the run to rewind",
+  "Edited": "Edited",
+  "Created": "Created",
+  "Rewind this run's file changes? {{edited}} edited files go back to how they were, and {{created}} created files are deleted. If you changed one of them since, Lumina keeps your version and tells you.": "Rewind this run's file changes? {{edited}} edited files go back to how they were, and {{created}} created files are deleted. If you changed one of them since, Lumina keeps your version and tells you.",
+  "Rewound: {{count}} files restored.": "Rewound: {{count}} files restored.",
+  "Kept your version: {{path}} (changed after this run, so it wasn't touched)": "Kept your version: {{path}} (changed after this run, so it wasn't touched)",
+  "The snapshot for {{path}} is no longer available.": "The snapshot for {{path}} is no longer available."
 }

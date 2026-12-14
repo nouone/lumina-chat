@@ -51,6 +51,7 @@ import {
 } from '../command-output-capture'
 import { editTextFile, withFileMutation, writeTextFile } from '../file-mutations'
 import { FileCheckpoints, type CheckpointIdentity } from '../file-checkpoints'
+import type { RunFileChange, RunRewindResult } from '../../shared/run-checkpoints'
 import { buildOperationFinishLog, buildOperationStartLog, createOperationId } from '../operation-log'
 import { killProcessTree } from '../process-tree'
 import { getChatboxQaPaths } from '../qa-runtime'
@@ -1593,6 +1594,19 @@ export async function rewindRunFiles(sessionId: string, runId: string) {
   const session = getSession(sessionId)
   if (!session?.workingDirectory) throw new Error('Sandbox not initialized')
   return getCheckpointJournal().rewind(sessionId, runId, (target) => checkpointPathGuard(session, target)(target))
+}
+
+export async function listRunFileChanges(runId: string): Promise<RunFileChange[]> {
+  return getCheckpointJournal().changesForRun(runId)
+}
+
+export async function rewindRun(runId: string): Promise<RunRewindResult> {
+  return getCheckpointJournal().rewindRun(runId, (sessionId) => {
+    const session = getSession(sessionId)
+    return session?.workingDirectory
+      ? (target: string) => checkpointPathGuard(session, target)(target)
+      : async () => true
+  })
 }
 
 export async function writeFile(

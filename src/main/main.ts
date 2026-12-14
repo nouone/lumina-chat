@@ -74,6 +74,7 @@ import * as proxy from './proxy'
 import { getMainRuntimePolicy } from './qa-runtime'
 import { getQaWindowPlacementMode, resolveQaWindowBounds } from './qa-window'
 import { registerSafetyListHandlers } from './safety-list-settings'
+import { registerRunCheckpointHandlers } from './run-checkpoints'
 import { assertDesktopToolPathAllowed } from './desktop-tool-protected-paths'
 import { checkFsSearchBoundary } from './fs-search-boundary'
 import { runRipgrepSearch } from './ripgrep-search'
@@ -1385,6 +1386,7 @@ registerSkillsHandlers()
 registerOAuthHandlers()
 registerAgentPersonaHandlers()
 registerSafetyListHandlers(() => mainWindow?.webContents)
+registerRunCheckpointHandlers(() => mainWindow?.webContents)
 if (!IS_HARMONY_BUILD) {
   registerSubscriptionHandlers(() => mainWindow?.webContents)
   registerDesktopDirectRequestHandlers(undefined, () => mainWindow?.webContents)
