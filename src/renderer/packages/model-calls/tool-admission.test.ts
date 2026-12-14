@@ -34,7 +34,7 @@ it.each([
   const execute = vi.fn()
   const inputSchema = validatedToolSchema({ type: 'object', additionalProperties: true })
   const tool = createToolAdmission(context).wrap(name, { inputSchema, execute }, remote)
-  await expect(tool.execute?.(input, { ...call, approved: true } as never)).rejects.toThrow('Blocked site')
+  await expect(tool.execute?.(input, { ...call, approved: true } as never)).rejects.toThrow('Blocked by Lumina policy (blocked site). Do not attempt this through other tools.')
   expect(execute).not.toHaveBeenCalled()
 })
 
@@ -78,7 +78,10 @@ it('routes nested PTC reads through admission before the host executor', async (
     sendBridgeResponse: respondToBridge => respond(respondToBridge),
     sendBridgeResume: vi.fn(),
   })
-  await admission.wrap('run_program', tool).execute?.({ code: 'return await read_file({ path: 42 })' }, call)
+  const result = await admission.wrap('run_program', tool).execute?.({ code: 'return await read_file({ path: 42 })' }, call)
+  expect(result).toMatchObject({
+    policyDenial: 'Blocked by Lumina policy (Invalid tool arguments. The tool was not executed). Do not attempt this through other tools.',
+  })
   expect(execute).not.toHaveBeenCalled()
   const [run] = await ledger.list()
   expect(run.events.some(({ admission }) => admission?.tool === 'read_file' && admission.outcome === 'denied')).toBe(true)

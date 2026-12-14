@@ -12,6 +12,12 @@
 - Shell and code approval remains available. Its approval text states that runtime network destinations are not checked against blocked sites.
 - Verified 114 targeted tests across admission, transport, browser, PTC, page fetches, search, and shell approval. Two additional existing search index expectations conflict with the baseline Bing fallback behavior.
 
+## Item 2 — Explicit policy denials
+
+- Shared admission and blocked-site transport failures return policy-specific model-facing tool errors with a direction against retrying through other tools. Browser refusals and script request denials use the same wording.
+- PTC retains the first nested policy denial in the outer model result, including when the program handles the error internally. Nested shell approvals retain the approval explanation and runtime network warning.
+- Verified 89 targeted tests across shared admission, browser, page fetch, browser origin policy and PTC.
+
 ## Slice 2 — Shared tool admission
 
 - Shipped behind `VITE_RUN_HISTORY=1`: a shared local tool dispatcher, input/output checks, execution classes, fail-closed unclassified tools, approval enforcement, taint propagation, protected filesystem and command-path checks, and admission outcomes in run history and tool rows.

@@ -29,6 +29,7 @@ import { extractReadableContent } from './extract'
 import { DebuggerUnavailableError, PageDebugger } from './page-debugger'
 import { type DownloadLocation, downloadLocationOf, isOwnDirectory, routeDownload } from './page-downloads'
 import { assertDesktopToolPathAllowed } from '../tool-protected-paths'
+import { ToolPolicyError, toolPolicyMessage } from '@shared/tool-admission'
 import { browserNetworkOrigin, type BlockedBrowserRequest } from '@shared/browser-origin'
 import { isBlockedVendorUrl } from '@shared/network-privacy'
 import { createBrowserActionOriginPolicy } from './action-origin-policy'
@@ -452,14 +453,22 @@ export class BuiltInBrowserController {
     if (!url && !this.getState().url) throw new Error('The built-in browser has no page open; pass a url.')
     // The page already open and loaded is observed as it is; reloading it would discard what was
     // done on it. A pending navigation, a failed load or a crashed page is loaded again.
+    let policyFailure: Promise<never> | undefined
     if (url && !(url === contents.getURL() && page.readable)) {
+      if (process.env.VITE_RUN_HISTORY === '1' && isBlockedBrowserUrl(url)) throw new ToolPolicyError('blocked site')
       page.expectLoad('agent')
-      contents.loadURL(url).catch(() => {
-        if (!contents.isDestroyed() && !contents.isLoading()) page.loadEnded()
+      policyFailure = new Promise<never>((_resolve, reject) => {
+        contents.loadURL(url).catch((error: unknown) => {
+          if (process.env.VITE_RUN_HISTORY === '1' && (error as { code?: string }).code === 'ERR_BLOCKED_BY_CLIENT') {
+            reject(new ToolPolicyError('browser navigation denied'))
+          }
+          if (!contents.isDestroyed() && !contents.isLoading()) page.loadEnded()
+        })
       })
     }
-    if (call.kind === 'snapshot') return this.snapshotPage(contents, page, call, signal)
-    const snapshot = await snapshotSettled(contents, signal, page)
+    const withPolicyFailure = <T,>(result: Promise<T>) => policyFailure ? Promise.race([policyFailure, result]) : result
+    if (call.kind === 'snapshot') return withPolicyFailure(this.snapshotPage(contents, page, call, signal))
+    const snapshot = await withPolicyFailure(snapshotSettled(contents, signal, page))
     const extracted = extractReadableContent({ html: snapshot.html, url: snapshot.url, visibleText: snapshot.text })
     const fields = { url: snapshot.url, title: snapshot.title || extracted.title || '' }
     if (call.kind === 'screenshot') {
@@ -507,7 +516,7 @@ export class BuiltInBrowserController {
       )
     }
     if (process.env.VITE_RUN_HISTORY === '1' && isBlockedBrowserUrl(contents.getURL())) {
-      return refuse({ code: 'blocked_site', message: 'Scripts are forbidden on this site.' })
+      return refuse({ code: 'blocked_site', message: toolPolicyMessage('blocked site') })
     }
     const ref = pageToActOn(page, call.page, 'running a script')
     if ('code' in ref) return refuse(ref)
@@ -518,13 +527,16 @@ export class BuiltInBrowserController {
     const syntaxError = scriptSyntaxError(call.code)
     if (syntaxError) return refuse({ code: 'syntax_error', message: syntaxError })
     const capture = call.download ? await page.downloads.start(this.downloadLocation()) : null
+    const denials = new Set<string>()
+    const withDenials = (result: BuiltInBrowserRunResult): BuiltInBrowserRunResult =>
+      denials.size ? { ...result, policyDenials: [...denials] } : result
     const withDownloads = async (result: BuiltInBrowserRunResult): Promise<BuiltInBrowserRunResult> => {
-      if (!capture) return result
+      if (!capture) return withDenials(result)
       if (result.status === 'completed') await page.downloads.settle(capture, signal)
       // A cancelled call's result never reaches the model, so its downloads go out with the next result.
       if (operation.cancelled) {
         page.downloads.releaseToEvents(capture)
-        return result
+        return withDenials(result)
       }
       // A download may begin later than the grace period, such as a slow export; while none has, the
       // capture goes on like a timed out run's, until the next request, user input or the deadline.
@@ -532,10 +544,10 @@ export class BuiltInBrowserController {
         page.downloads.report(capture)
         const deadline = AbortSignal.timeout(BUILT_IN_BROWSER_MAX_READ_TIMEOUT_MS)
         deadline.addEventListener('abort', () => page.downloads.releaseToEvents(capture), { once: true })
-        return result
+        return withDenials(result)
       }
       const downloads = page.downloads.release(capture)
-      return downloads.length ? { ...result, downloads } : result
+      return withDenials(downloads.length ? { ...result, downloads } : result)
     }
     if (signal.aborted) {
       if (capture) page.downloads.release(capture)
@@ -559,7 +571,10 @@ export class BuiltInBrowserController {
           ...approval,
           webContentsId: contents.id,
           currentUrl: contents.getURL(),
-          report: (event) => this.reportBlockedRequest?.(event),
+          report: (event) => {
+            denials.add(toolPolicyMessage(event.reason.replaceAll('-', ' ')))
+            this.reportBlockedRequest?.(event)
+          },
         })
       } catch (error) {
         if (capture) page.downloads.release(capture)
@@ -597,7 +612,7 @@ export class BuiltInBrowserController {
       void scriptEnded
         .then(() => page.downloads.settle(capture, deadline))
         .then(() => page.downloads.releaseToEvents(capture))
-      return this.runPage(operation, downloads.length ? { ...stopped, downloads } : stopped)
+      return this.runPage(operation, withDenials(downloads.length ? { ...stopped, downloads } : stopped))
     }
     return this.runPage(operation, await withDownloads(stopped))
   }

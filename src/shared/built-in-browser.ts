@@ -205,6 +205,7 @@ export interface BuiltInBrowserRunResult {
   /** The main frame started loading another document while the script ran. */
   navigated?: true
   diagnostics?: BuiltInBrowserDiagnostics
+  policyDenials?: string[]
   /** Files the run downloaded, for a run that accepts downloads. */
   downloads?: BuiltInBrowserDownload[]
 }

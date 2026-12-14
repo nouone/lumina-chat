@@ -97,7 +97,7 @@ describe('parseLinkTool', () => {
     policy.enabled = true
     const transport = vi.fn().mockResolvedValue(new Response('<title>Example</title><p>Readable</p><script>ignore()</script>'))
     vi.stubGlobal('fetch', transport)
-    await expect(execParseLink({ url: 'https://chase.com/' })).rejects.toThrow('Blocked site')
+    await expect(execParseLink({ url: 'https://chase.com/' })).rejects.toThrow('Blocked by Lumina policy (blocked site)')
     expect(transport).not.toHaveBeenCalled()
     await expect(execParseLink({ url: 'https://example.com/' })).resolves.toMatchObject({ title: 'Example', content: 'Readable' })
     expect(transport).toHaveBeenCalledWith(new URL('https://example.com/'), expect.objectContaining({ redirect: 'error' }))

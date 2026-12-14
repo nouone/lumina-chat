@@ -1,5 +1,7 @@
 import { BLOCKED_SITE_DOMAINS_CHANNEL, DEFAULT_BLOCKED_DOMAINS, isBlockedSiteUrl } from '@shared/blocked-sites'
 
+import { ToolPolicyError } from '@shared/tool-admission'
+
 export async function getBlockedSiteDomains(): Promise<readonly string[]> {
   if (typeof window !== 'undefined' && window.electronAPI) {
     return window.electronAPI.invoke(BLOCKED_SITE_DOMAINS_CHANNEL)
@@ -7,9 +9,9 @@ export async function getBlockedSiteDomains(): Promise<readonly string[]> {
   return DEFAULT_BLOCKED_DOMAINS
 }
 
-export class BlockedSiteError extends Error {
+export class BlockedSiteError extends ToolPolicyError {
   constructor() {
-    super('Blocked site.')
+    super('blocked site')
   }
 }
 

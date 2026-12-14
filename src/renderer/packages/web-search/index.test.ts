@@ -74,7 +74,7 @@ describe('webSearchExecutor', () => {
   })
 
   it('rejects a query naming a blocked site before consulting provider settings', async () => {
-    await expect(webSearchExecutor({ query: 'site:chase.com' }, {})).rejects.toThrow('Blocked site')
+    await expect(webSearchExecutor({ query: 'site:chase.com' }, {})).rejects.toThrow('Blocked by Lumina policy (blocked site)')
     expect(mockGetExtensionSettings).not.toHaveBeenCalled()
   })
 

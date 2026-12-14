@@ -28,6 +28,7 @@ import {
   type PtcPausedInfo,
   type PtcToolName,
 } from '@shared/ptc/protocol'
+import { ToolPolicyError } from '@shared/tool-admission'
 import { validatedToolSchema } from '@shared/validated-tool-schema'
 import type { ToolSet } from 'ai'
 import { CommandEscalationApprovalPausedError, UserExecApprovalPausedError } from '@/packages/user-exec-approval'
@@ -72,7 +73,7 @@ function extractPausedInfo(
   error: unknown
 ): { name: string; command?: string; workdir?: string; retryOf?: string; justification?: string } | null {
   if (error instanceof UserExecApprovalPausedError) {
-    return { name: error.name, command: error.command, workdir: error.workdir }
+    return { name: error.name, command: error.command, workdir: error.workdir, explanation: error.explanation }
   }
   if (error instanceof CommandEscalationApprovalPausedError) {
     return {
@@ -89,16 +90,17 @@ function extractPausedInfo(
 function formatProgrammaticOutput(output: unknown): string {
   const record = asRecord(output)
   if (!record) return String(output)
+  const policyDenial = stringField(record, 'policyDenial')
   const error = stringField(record, 'error')
   if (error && record.status !== 'completed') {
-    const sections = [`Program error: ${error}`]
+    const sections = [...(policyDenial ? [policyDenial] : []), `Program error: ${error}`]
     const consoleOutput = stringField(record, 'consoleOutput')
     if (consoleOutput) sections.push(`Program output:\n${consoleOutput}`)
     const logPath = stringField(record, 'logPath')
     if (logPath) sections.push(`Execution log: ${logPath}`)
     return sections.join('\n\n')
   }
-  const sections: string[] = []
+  const sections: string[] = policyDenial ? [policyDenial] : []
   const result = stringField(record, 'result')
   if (record.cancelled === true) sections.push('Program cancelled.')
   else if (result) {
@@ -148,6 +150,12 @@ export function buildProgrammaticToolCallingTool(context: ProgrammaticToolCallin
 } {
   /** Suspended executions keyed by the outer tool-call id, so a resume lands on the same worker. */
   const pausedExecutions = new Map<string, PausedExecution>()
+  const policyDenials = new Map<string, string>()
+
+  function completedResult(outerToolCallId: string, outcome: Exclude<PtcExecOutcome, { status: 'paused' }>) {
+    const policyDenial = policyDenials.get(outerToolCallId)
+    return { ...toModelFacingResult(outcome), ...(policyDenial ? { policyDenial } : {}) }
+  }
 
   const description = `
 ## Programmatic Tool Calling
@@ -247,11 +255,14 @@ The program receives async \`read_file\`, \`search_files\` and \`run_command\` f
           })
           throw toPauseError(outerToolCallId, outcome.paused)
         }
-        return toModelFacingResult(outcome)
+        return completedResult(outerToolCallId, outcome)
       } finally {
         unsubscribe()
         toolOptions.abortSignal?.removeEventListener('abort', cancelExecution)
-        if (!pausedHere) clearPtcProgress(outerToolCallId)
+        if (!pausedHere) {
+          policyDenials.delete(outerToolCallId)
+          clearPtcProgress(outerToolCallId)
+        }
       }
     },
     toModelOutput: toTextModelOutput(formatProgrammaticOutput),
@@ -303,6 +314,9 @@ The program receives async \`read_file\`, \`search_files\` and \`run_command\` f
       const result = await execute(request.input, toolOptionsForCall)
       respond({ callId: request.callId, ok: true, result: result ?? null })
     } catch (error: unknown) {
+      if (error instanceof ToolPolicyError && !policyDenials.has(outerToolCallId)) {
+        policyDenials.set(outerToolCallId, error.message)
+      }
       const paused = extractPausedInfo(error)
       if (paused) {
         const inputJson = JSON.stringify(request.input ?? null)
@@ -377,6 +391,9 @@ The program receives async \`read_file\`, \`search_files\` and \`run_command\` f
         const result = await execute(paused.input, resumeOptions)
         response = { callId: paused.callId, ok: true, result: result ?? null }
       } catch (error: unknown) {
+        if (error instanceof ToolPolicyError && !policyDenials.has(outerToolCallId)) {
+          policyDenials.set(outerToolCallId, error.message)
+        }
         response = {
           callId: paused.callId,
           ok: false,
@@ -406,11 +423,14 @@ The program receives async \`read_file\`, \`search_files\` and \`run_command\` f
         })
         throw toPauseError(outerToolCallId, outcome.paused)
       }
-      return toModelFacingResult(outcome)
+      return completedResult(outerToolCallId, outcome)
     } finally {
       unsubscribe()
       toolOptions.abortSignal?.removeEventListener('abort', cancelOnAbort)
-      if (!pausedHere) clearPtcProgress(outerToolCallId)
+      if (!pausedHere) {
+        policyDenials.delete(outerToolCallId)
+        clearPtcProgress(outerToolCallId)
+      }
     }
   }
 
@@ -460,7 +480,7 @@ function toPauseError(outerToolCallId: string, paused: PtcPausedInfo): Error {
   return new UserExecApprovalPausedError(
     outerToolCallId,
     paused.command ?? `${paused.tool} call inside run_program`,
-    undefined,
+    paused.explanation,
     undefined,
     paused.workdir
   )

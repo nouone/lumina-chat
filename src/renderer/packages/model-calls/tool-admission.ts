@@ -6,7 +6,7 @@ import { isRunActive } from '@/storage/RunLedger'
 import { initializeRunLedger, runHistoryEnabled } from '@/stores/run-history'
 import { classifyRunCommandReadOnly } from '@/packages/executor-judge/command-policy'
 import { UserExecApprovalPausedError } from '@/packages/user-exec-approval'
-import type { ToolActionClass, ToolAdmissionDecision } from '@shared/tool-admission'
+import { ToolPolicyError, type ToolActionClass, type ToolAdmissionDecision } from '@shared/tool-admission'
 import type { Message } from '@shared/types'
 import { mentionsForbiddenToolEffect, mentionsProtectedToolResource, SHELL_NETWORK_WARNING, UNVERIFIABLE_EFFECTS_WARNING } from '@shared/unverifiable-tool-policy'
 import { validatedToolSchema } from '@shared/validated-tool-schema'
@@ -94,7 +94,7 @@ export function createToolAdmission(context: AdmissionContext) {
         }
         const deny = async (reason: string) => {
           await record('denied', reason)
-          throw new Error(reason)
+          throw new ToolPolicyError(reason)
         }
         if (!run || (!context.judge && !isRunActive(run.status))) return deny('This tool requires a tracked active run.')
         const validation = await validateToolValue(tool.inputSchema, input).catch(() => undefined)
@@ -105,7 +105,7 @@ export function createToolAdmission(context: AdmissionContext) {
         const source = typeof args.code === 'string' ? args.code : command
         const networkInput = unclassified || ['browser', 'parse_link', 'web_search', 'run_command', 'code_execution', 'user_exec', 'run_program', 'chatbox_cli', 'install_skill'].includes(name)
         if (networkInput && mentionsBlockedSite(typeof source === 'string' ? source + '\n' + JSON.stringify(args) : JSON.stringify(args), await getBlockedSiteDomains())) {
-          return deny('Blocked site.')
+          return deny('blocked site')
         }
         if (unclassified) return deny('This remote tool has no reviewed action policy.')
         const classified = classify(name, args)
@@ -159,7 +159,7 @@ export function createToolAdmission(context: AdmissionContext) {
           if (error instanceof Error && error.name.endsWith('ApprovalPausedError')) {
             await record('approval-required', 'The tool is waiting for explicit approval.')
           } else {
-            await record('denied', 'The executor refused or failed. Check the tool result for details.')
+            await record('denied', error instanceof ToolPolicyError ? error.message : 'The executor refused or failed. Check the tool result for details.')
           }
           throw error
         }

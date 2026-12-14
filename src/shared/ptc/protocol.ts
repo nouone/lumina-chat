@@ -72,6 +72,7 @@ export interface PtcPausedInfo {
   workdir?: string
   retryOf?: string
   justification?: string
+  explanation?: string
 }
 
 /** Renderer to main: answer one bridge request. */
