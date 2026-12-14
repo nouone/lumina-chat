@@ -630,4 +630,43 @@ describe('resolveJudgeReasoning', () => {
     expect(record?.status).toBe('pass')
     expect(updates.some((update) => update.judgeReasoningEffort === 'medium')).toBe(true)
   })
+
+  it('admission gating: a second review dispatches only after the first releases its slot', async () => {
+    // Both reviews schedule against the shared scheduler; the default
+    // provider allows one concurrent request, so the second review must
+    // wait for whenRunning() before its deps fire.
+    let releaseFirst!: () => void
+    const firstGate = new Promise<void>((resolve) => {
+      releaseFirst = resolve
+    })
+    const firstCreateJudge = vi.fn(async () => {
+      await firstGate
+      return { model: fakeModel(['{"status":"pass","summary":"ok"}'], true), label: 'judge:fake' }
+    })
+    const first = new JudgeSessionController()
+    first.setDeps({ createExecutor: async () => fakeModel([]), createJudge: firstCreateJudge, ...stubJudgeTools })
+
+    const secondCreateExecutor = vi.fn(async () => fakeModel([]))
+    const secondCreateJudge = vi.fn(async () => ({
+      model: fakeModel(['{"status":"pass","summary":"ok"}'], true),
+      label: 'judge:fake',
+    }))
+    const second = new JudgeSessionController()
+    second.setDeps({ createExecutor: secondCreateExecutor, createJudge: secondCreateJudge, ...stubJudgeTools })
+
+    const firstRun = first.review(request().req)
+    await vi.waitFor(() => expect(firstCreateJudge).toHaveBeenCalled())
+
+    // The second review is queued behind the first: its dispatch must not
+    // fire until the first releases its slot.
+    const secondRun = second.review(request().req)
+    await tick()
+    expect(secondCreateExecutor).not.toHaveBeenCalled()
+    expect(secondCreateJudge).not.toHaveBeenCalled()
+
+    releaseFirst()
+    await Promise.all([firstRun, secondRun])
+    expect(secondCreateExecutor).toHaveBeenCalled()
+    expect(secondCreateJudge).toHaveBeenCalled()
+  })
 })

@@ -379,6 +379,11 @@ export class JudgeSessionController {
     const providerId = resolveJudgeSelection(this.sessionSettings).provider ?? 'default'
     const slot = startInferenceRequest(providerId, 'judge')
     try {
+      // Wait for scheduler admission before dispatching the review loop, so
+      // the configured concurrency limit is actually enforced. The busy flag
+      // stays unset while queued, so a cancel-before-admission rejection
+      // propagates cleanly through the existing finally cleanup.
+      await slot.whenRunning()
       return await this.runReviewCycles(request, mode, options)
     } finally {
       slot.markTerminated()

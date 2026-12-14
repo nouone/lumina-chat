@@ -44,6 +44,10 @@ export async function _generateWithoutSessionLock(
   const providerId = session.settings?.provider ?? 'default'
   const slot = startInferenceRequest(providerId, 'interactive', { sessionKey: sessionId })
   try {
+    // Wait for scheduler admission before dispatching, so the configured
+    // concurrency limit is actually enforced. A cancel-before-admission
+    // rejection propagates through the existing try/finally cleanup.
+    await slot.whenRunning()
     await currentGenerationService.orchestrate(sessionId, targetMsg, options)
   } finally {
     slot.markTerminated()

@@ -161,6 +161,37 @@ describe('generation entry-point locking', () => {
     }
   )
 
+  it('admission gating: a second generation dispatches only after the first releases its slot', async () => {
+    // Both sessions schedule against the shared scheduler on one provider
+    // with a concurrency limit of 1, so the second orchestrate must wait
+    // for whenRunning() before firing.
+    getSessionMock.mockImplementation(async (sessionId: string) => ({
+      id: sessionId,
+      name: 'Session',
+      messages: [],
+      settings: { provider: 'local-admission-test' },
+    }))
+    let releaseFirst!: () => void
+    const firstGate = new Promise<void>((resolve) => {
+      releaseFirst = resolve
+    })
+    orchestrateGenerationMock
+      .mockReturnValueOnce(firstGate)
+      .mockResolvedValueOnce(undefined)
+
+    const first = generate('session-a', message('assistant-1'))
+    await vi.waitFor(() => expect(orchestrateGenerationMock).toHaveBeenCalledOnce())
+
+    const second = generate('session-b', message('assistant-2'))
+    await new Promise((resolve) => setTimeout(resolve, 0))
+    expect(orchestrateGenerationMock).toHaveBeenCalledOnce()
+
+    releaseFirst()
+    await Promise.all([first, second])
+    expect(orchestrateGenerationMock).toHaveBeenCalledTimes(2)
+    expect(orchestrateGenerationMock.mock.calls.map((call) => call[1].id)).toEqual(['assistant-1', 'assistant-2'])
+  })
+
   it('starts multiple alternative replies for the same message concurrently', async () => {
     let finishFirst = () => {}
     const firstGeneration = new Promise<void>((resolve) => {
@@ -172,20 +203,22 @@ describe('generation entry-point locking', () => {
     await vi.waitFor(() => expect(orchestrateGenerationMock).toHaveBeenCalledOnce())
 
     const second = generateMore('session-1', 'user-1')
-    await vi.waitFor(() => expect(orchestrateGenerationMock).toHaveBeenCalledTimes(2))
-
     // Reply Again Below inserts flat into the active path — no fork branches.
+    // Both insertions happen immediately; the second generation is queued
+    // behind the first by session serialization, so its dispatch waits for
+    // the first to finish rather than firing concurrently.
+    await vi.waitFor(() => expect(insertMessageAfterMock).toHaveBeenCalledTimes(2))
     expect(createNewForkMock).not.toHaveBeenCalled()
-    expect(insertMessageAfterMock).toHaveBeenCalledTimes(2)
     expect(insertMessageAfterMock.mock.calls.map((call) => call[2])).toEqual(['user-1', 'user-1'])
+
+    finishFirst()
+    await vi.waitFor(() => expect(orchestrateGenerationMock).toHaveBeenCalledTimes(2))
+    await Promise.all([first, second])
     expect(
       orchestrateGenerationMock.mock.calls.every(
         (call) => call[2].operationType === 'regenerate' && !call[2].contextMessages
       )
     ).toBe(true)
-
-    finishFirst()
-    await Promise.all([first, second])
   })
 
   it('inserts the new reply directly below the target message', async () => {

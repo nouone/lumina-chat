@@ -123,6 +123,31 @@ describe('renderer image-generation facade', () => {
     expect(isGenerating()).toBe(true)
   })
 
+  it('admission gating: a second image job dispatches only after the first completes', async () => {
+    // Both jobs schedule against the shared scheduler; the provider allows
+    // one concurrent request, so the second start() must wait for the
+    // first job's completion to release its slot.
+    let releaseFirst!: () => void
+    const firstCompletion = new Promise<void>((resolve) => {
+      releaseFirst = resolve
+    })
+    mocks.service.start
+      .mockImplementationOnce(async () => ({ recordId: 'record-1', startedAt: 1, completion: firstCompletion }))
+      .mockResolvedValue({ recordId: 'record-2', startedAt: 2, completion: Promise.resolve(null) })
+
+    const first = startImageGeneration(params)
+    await vi.waitFor(() => expect(mocks.service.start).toHaveBeenCalledOnce())
+
+    const second = startImageGeneration(params)
+    await new Promise((resolve) => setTimeout(resolve, 0))
+    expect(mocks.service.start).toHaveBeenCalledOnce()
+
+    releaseFirst()
+    await first
+    await second
+    expect(mocks.service.start).toHaveBeenCalledTimes(2)
+  })
+
   it('adapts shared requests to current host credentials and forwards the poll signal', async () => {
     getImageGenerationService()
     const request = {

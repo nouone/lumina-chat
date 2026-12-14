@@ -118,6 +118,10 @@ export async function startImageGeneration(
   // scheduler rather than holding provider resources.
   const slot = startInferenceRequest(params.model.provider, 'image')
   try {
+    // Wait for scheduler admission before dispatching to the image service,
+    // so the configured concurrency limit is actually enforced. A
+    // cancel-before-admission rejection flows into the existing catch below.
+    await slot.whenRunning()
     const handle = await getImageGenerationService().start(params, options)
     void handle.completion.finally(() => slot.markTerminated())
     imageGenerationStore.getState().setCurrentRecordId(handle.recordId)
