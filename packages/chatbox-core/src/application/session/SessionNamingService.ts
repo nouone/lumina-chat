@@ -1,6 +1,7 @@
+import { readBudgetedText } from '@shared/models/budgeted-text'
 import type { ModelMessage } from 'ai'
 import { isExpectedGenerationError } from '../../models/error-classification'
-import type { ModelInterface } from '../../models/types'
+import type { ChatInferenceBudget, ModelInterface } from '../../models/types'
 import type { ModelFactoryPort, SettingsRepositoryPort } from '../../ports'
 import type { SessionHeader } from '../../ports/session-read-model'
 import type { SessionHeaderRead } from '../../ports/session-row-repository'
@@ -46,6 +47,7 @@ export interface SessionNamingServiceDependencies {
   getLanguageName(language: Language): string
   toModelMessages(messages: Message[], model: ModelInterface): Promise<ModelMessage[]>
   reportUnexpectedError(error: unknown): void
+  createInferenceBudget?(sessionId: string, messages: readonly Message[], settings: SessionSettings, global: Settings): Promise<ChatInferenceBudget | undefined>
   /**
    * Optional stored-title read (e.g. an engine conversation-cache route read via
    * GET /props). A `resolved` title skips the model request and is committed under
@@ -312,16 +314,15 @@ export class SessionNamingService {
     try {
       const model = await this.dependencies.models.createModel(settings)
       const language = locale ?? globalSettings.language
-      const prompt = nameConversation(await this.namingMessages(session), this.dependencies.getLanguageName(language))
-      const result = await model.chat(await this.dependencies.toModelMessages(prompt, model), {
-        sessionId,
-      })
-      const name = sanitizeGeneratedSessionName(
-        (result.contentParts ?? [])
-          .filter((part) => part.type === 'text')
-          .map((part) => part.text)
-          .join('')
-      )
+      const messages = await this.namingMessages(session)
+      const prompt = nameConversation(messages, this.dependencies.getLanguageName(language))
+      const modelMessages = await this.dependencies.toModelMessages(prompt, model)
+      const budget = await this.dependencies.createInferenceBudget?.(sessionId, messages, settings, globalSettings)
+      const text = budget
+        ? await readBudgetedText(model, modelMessages, { sessionId, inferenceBudget: budget })
+        : (await model.chat(modelMessages, { sessionId })).contentParts
+          ?.flatMap((part) => part.type === 'text' ? [part.text] : []).join('') ?? ''
+      const name = sanitizeGeneratedSessionName(text)
       if (!name) return false
       const current = await this.dependencies.sessions.getSessionHeader(sessionId)
       if (!current || namingIdentity(current) !== expectedIdentity || !canWrite(current)) return false

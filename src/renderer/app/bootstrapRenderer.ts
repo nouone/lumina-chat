@@ -23,6 +23,7 @@ import { initOnboardingStore } from '@/stores/onboardingStore'
 import { initLoginLicenseStateReconciliation } from '@/stores/premiumActions'
 import { initRecentDirectoriesStore } from '@/stores/recentDirectoriesStore'
 import { isSessionGenerating } from '@/stores/sessionActivityStore'
+import { initializeRunLedger, runHistoryEnabled } from '@/stores/run-history'
 import { initSettingsStore } from '@/stores/settingsStore'
 import { initUpdateListeners } from '@/stores/updateStore'
 import { reportError } from '@/utils/sentry'
@@ -89,6 +90,7 @@ export async function bootstrapRenderer(application: RendererApplication): Promi
     initRecentDirectoriesStore(),
   ])
 
+  if (runHistoryEnabled) void initializeRunLedger().catch((error) => log.error('Run ledger recovery failed', error))
   void i18n.changeLanguage(settings.language)
   initLoginLicenseStateReconciliation()
 

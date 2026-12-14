@@ -9,6 +9,7 @@ import {
 } from '@chatbox/core/message-approval'
 import { Box, Button, Group, Loader, Menu, Spoiler, Text, TextInput, UnstyledButton } from '@mantine/core'
 import { browserNetworkOrigin } from '@shared/browser-origin'
+import { initializeRunLedger, runHistoryEnabled } from '@/stores/run-history'
 import { setBrowserActionOrigin } from '@/stores/browser-action-origins'
 import { AutomationStateAttr, TestId } from '@shared/automation/testids'
 import type { ImageGenerationApprovalDetails, Message } from '@shared/types'
@@ -522,7 +523,19 @@ const PendingActionBarContent: FC<PendingActionContentProps> = ({ sessionId, mes
   const [expandedExplanationKey, setExpandedExplanationKey] = useState<string | null>(null)
   const isExplanationExpanded = currentKey !== undefined && expandedExplanationKey === currentKey
   const isActing = acting?.interactionKey === currentKey
-  const hasCountdown = current?.kind === 'approval'
+  const approvalMessageId = current?.kind === 'approval' ? current.messageId : undefined
+  const [deadline, setDeadline] = useState<{ messageId: string; at?: number }>()
+  useEffect(() => {
+    if (!runHistoryEnabled || !approvalMessageId) return
+    let live = true
+    void initializeRunLedger().then((ledger) => ledger.findByReply(sessionId, approvalMessageId)).then((run) => {
+      if (live) setDeadline({ messageId: approvalMessageId, at: run?.approvalExpiresAt })
+    }).catch(() => {})
+    return () => { live = false }
+  }, [approvalMessageId, sessionId])
+  const persistedDeadline = deadline?.messageId === approvalMessageId ? deadline?.at : undefined
+  const hasCountdown = Boolean(approvalMessageId && (!runHistoryEnabled ||
+    (deadline?.messageId === approvalMessageId && persistedDeadline === undefined)))
   const countdownRemainingMs = useApprovalCountdown(
     currentKey,
     hasCountdown && !isExplanationExpanded && !isActing,
@@ -619,6 +632,9 @@ const PendingActionBarContent: FC<PendingActionContentProps> = ({ sessionId, mes
       style={INPUT_SURFACE_STYLE}
     >
       {hasCountdown && <CountdownLine key={currentKey} remainingMs={countdownRemainingMs} />}
+      {persistedDeadline !== undefined && <Text size="xs" c="dimmed" px="sm">
+        {t('Approval expires {{time}}', { time: new Date(persistedDeadline).toLocaleString() })}
+      </Text>}
 
       {resolveFlash && (
         <Box

@@ -1,5 +1,6 @@
 import { IDBFactory } from 'fake-indexeddb'
 import { describe, expect, it } from 'vitest'
+import { continuationProposal } from './RunBudget'
 import { countAdmittedRunCalls, createRunLedger, getActiveRunElapsed } from './RunLedger'
 
 describe('Run ledger', () => {
@@ -20,6 +21,29 @@ describe('Run ledger', () => {
     })
     expect(legacy).toEqual({ text: 'Earlier chat' })
     db.close()
+  })
+
+  it('adds the attempts store without rewriting version-one runs', async () => {
+    const factory = new IDBFactory()
+    const initial = await new Promise<IDBDatabase>((resolve, reject) => {
+      const request = factory.open('v1', 1)
+      request.onupgradeneeded = () => {
+        request.result.createObjectStore('runs', { keyPath: 'id' }).createIndex('reply', ['sessionId', 'replyId'], { unique: true })
+      }
+      request.onsuccess = () => resolve(request.result)
+      request.onerror = () => reject(request.error)
+    })
+    const old = { id: 'old', sessionId: 's', userMessageId: 'u', startedAt: 0, status: 'completed', events: [] }
+    await new Promise<void>((resolve, reject) => {
+      const tx = initial.transaction('runs', 'readwrite')
+      tx.objectStore('runs').add(old)
+      tx.oncomplete = () => resolve()
+      tx.onerror = () => reject(tx.error)
+    })
+    initial.close()
+    const ledger = createRunLedger(factory, 'v1')
+    expect(await ledger.get('old')).toEqual(old)
+    expect(await ledger.listAttempts('old')).toEqual([])
   })
 
   it('atomically deduplicates concurrent sends and retains ordered events after reopening', async () => {
@@ -67,6 +91,106 @@ describe('Run ledger', () => {
     const [completed] = await reopened.list()
     expect(getActiveRunElapsed(completed, time + 100)).toBe(25)
     expect(countAdmittedRunCalls(completed)).toBe(2)
+  })
+
+  it('atomically reserves competing requests and retains the first reservation across reopen', async () => {
+    const factory = new IDBFactory()
+    const a = createRunLedger(factory, 'inference-budget')
+    const b = createRunLedger(factory, 'inference-budget')
+    const run = await a.start({ sessionId: 's', userMessageId: 'u', limits: { tokens: 100 } })
+    if (!run) throw new Error('Expected run')
+    const both = await Promise.all([
+      a.reserveInference(run.id, 'a', { tokens: 75, costMicros: 0 }),
+      b.reserveInference(run.id, 'b', { tokens: 75, costMicros: 0 }),
+    ])
+    expect(both.filter(({ allowed }) => allowed)).toHaveLength(1)
+    const [saved] = await createRunLedger(factory, 'inference-budget').list()
+    expect(saved.status).toBe('budget-exhausted')
+    expect(saved.budgetStop).toBe('tokens')
+    expect(saved.inference).toHaveLength(1)
+    const request = saved.inference![0].id
+    await b.reconcileInference(run.id, request, { tokens: 63 })
+    expect((await a.list())[0].inference?.[0]).toMatchObject({ charged: { tokens: 63, costMicros: 0 }, source: 'provider' })
+  })
+
+  it('records reported cost overages and refuses further dispatch', async () => {
+    const store = createRunLedger(new IDBFactory())
+    const run = await store.start({ sessionId: 's', userMessageId: 'u', origin: 'autonomous', limits: { costMicros: 1000 } })
+    if (!run) throw new Error('Expected run')
+    await expect(store.reserveInference(run.id, 'priced', { tokens: 100, costMicros: 900 }, 'priced')).resolves.toMatchObject({ allowed: true })
+    await store.reconcileInference(run.id, 'priced', { tokens: 110, costMicros: 1200 })
+    expect(await store.get(run.id)).toMatchObject({
+      status: 'budget-exhausted', budgetStop: 'costMicros',
+      inference: [{ meter: 'priced', source: 'provider', charged: { tokens: 110, costMicros: 1200 } }],
+    })
+    await expect(store.reserveInference(run.id, 'unmetered', { tokens: 1, costMicros: 0 }, 'local'))
+      .resolves.toEqual({ allowed: false, reason: 'costMicros' })
+  })
+
+  it('charges estimates once, refuses unknown spend, and preserves the deadline across approval', async () => {
+    let now = 0
+    const store = createRunLedger(new IDBFactory(), 'limits', () => now)
+    const run = await store.start({ sessionId: 's', userMessageId: 'u', origin: 'scheduled', limits: { activeMs: 1000, tokens: 100 } })
+    if (!run) throw new Error('Expected run')
+    await expect(store.reserveInference(run.id, 'a', { tokens: 25, costMicros: 0 })).resolves.toMatchObject({ allowed: true })
+    await store.reconcileInference(run.id, 'a', {})
+    await store.reconcileInference(run.id, 'a', { tokens: 5 })
+    expect((await store.list())[0].inference?.[0]).toMatchObject({ charged: { tokens: 25 }, source: 'estimated' })
+    now = 900
+    await store.setStatus(run.id, 'waiting', undefined, true)
+    now = 3000
+    await expect(store.checkBudget(run.id)).resolves.toEqual({ allowed: true, remainingMs: 100 })
+    await store.setStatus(run.id, 'running')
+    await expect(store.reserveInference(run.id, 'b', { tokens: 20 })).resolves.toEqual({ allowed: false, reason: 'unknownPrice' })
+  })
+
+  it('expires persisted approvals and reuses a tool slot for the same call after resume', async () => {
+    let now = 0
+    const factory = new IDBFactory()
+    const store = createRunLedger(factory, 'approval-expiry', () => now)
+    const run = await store.start({ sessionId: 's', userMessageId: 'u', limits: { toolCalls: 1 } })
+    if (!run) throw new Error('Expected run')
+    await store.linkReply(run.id, 'reply')
+    const action = { tool: 'run_command', toolCallId: 'one', outcome: 'allowed', actionClass: 'unverifiable' } as const
+    expect((await store.reserveTool(run.id, action)).allowed).toBe(true)
+    await expect(store.reserveTool(run.id, action)).resolves.toEqual({ allowed: false, reason: 'duplicate' })
+    await store.recordAdmission(run.id, { ...action, outcome: 'approval-required' })
+    expect((await store.reserveTool(run.id, action, { resumeApproved: true })).allowed).toBe(true)
+    await store.setStatus(run.id, 'waiting', undefined, true)
+    now = 4 * 60 * 60_000
+    const reopened = createRunLedger(factory, 'approval-expiry', () => now)
+    await expect(reopened.resumeRun(['s', 'reply'])).resolves.toEqual({ allowed: false, reason: 'approvalExpired' })
+    await expect(reopened.reserveTool(run.id, action)).resolves.toEqual({ allowed: false, reason: 'approvalExpired' })
+    expect((await store.list())[0].status).toBe('expired')
+  })
+
+  it('admits one confirmed continuation and retains charges and prior tool slots', async () => {
+    let now = 0
+    const store = createRunLedger(new IDBFactory(), 'budget-continuation', () => now)
+    const run = await store.start({ sessionId: 's', userMessageId: 'u', limits: { tokens: 100 } })
+    if (!run) throw new Error('Expected run')
+    await store.reserveTool(run.id, { tool: 'read_file', toolCallId: 'committed', actionClass: 'read', outcome: 'allowed' })
+    await store.reserveInference(run.id, 'first', { tokens: 60, costMicros: 0 })
+    await store.reconcileInference(run.id, 'first', { tokens: 50 })
+    now = 10
+    await store.reserveInference(run.id, 'denied', { tokens: 60, costMicros: 0 })
+    const stopped = await store.get(run.id)
+    const extension = continuationProposal(stopped?.limits, stopped?.budgetStop)
+    if (!extension) throw new Error('Expected extension')
+    now = 100
+    const granted = await Promise.all([
+      store.extendBudget(run.id, extension, 'attempt-1'),
+      store.extendBudget(run.id, extension, 'attempt-2'),
+    ])
+    expect(granted.filter(Boolean)).toHaveLength(1)
+    const resumed = (await store.get(run.id))!
+    expect(resumed.inference).toHaveLength(1)
+    expect(countAdmittedRunCalls(resumed)).toBe(1)
+    expect(getActiveRunElapsed(resumed, 110)).toBe(20)
+    expect(resumed.events.filter(({ kind }) => kind === 'budget-extended')).toHaveLength(1)
+    expect(await store.listAttempts(run.id)).toMatchObject([
+      { id: 'initial', startedAt: 0 }, { startedAt: 100, extension },
+    ])
   })
 
   it('tracks only the current reply segment and does not interrupt approval waits', async () => {

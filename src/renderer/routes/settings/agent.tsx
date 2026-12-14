@@ -2,6 +2,8 @@ import { createFileRoute } from '@tanstack/react-router'
 import { useTranslation } from 'react-i18next'
 import { CopilotMemoriesSection, MemoriesSection, SoulEditor } from '@/components/settings/agent-persona'
 import { SettingSwitchRow, SettingsListItem, SettingsPage, SettingsSection } from '@/components/settings/SettingsLayout'
+import { RunBudgetSettings } from '@/components/settings/RunBudgetSettings'
+import { runHistoryEnabled } from '@/stores/run-history'
 import { useSettingsStore } from '@/stores/settingsStore'
 import { useUIStore } from '@/stores/uiStore'
 import { featureFlags } from '@/utils/feature-flags'
@@ -58,6 +60,10 @@ export function RouteComponent() {
           </SettingsListItem>
         </SettingsSection>
       )}
+
+      {runHistoryEnabled && <SettingsSection title={t('Run budgets')}>
+        <SettingsListItem className="!block"><RunBudgetSettings /></SettingsListItem>
+      </SettingsSection>}
 
       <MemoriesSection />
 

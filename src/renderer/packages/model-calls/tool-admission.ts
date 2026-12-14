@@ -1,4 +1,5 @@
 import { mentionsBlockedSite } from '@shared/blocked-sites'
+import { RunBudgetError } from '@/storage/RunBudget'
 import { requiresCommandApproval } from '@shared/safety-lists'
 import { getEffectiveToolSafetyLists } from './safety-policy-settings'
 import { asSchema, type ToolSet } from 'ai'
@@ -82,7 +83,8 @@ export function createToolAdmission(context: AdmissionContext) {
         const runs = await ledger.list()
         identifiedRun ??= runs.find((candidate) =>
           candidate.sessionId === context.sessionId && candidate.replyId !== undefined &&
-          (context.judge || candidate.replyId === context.replyId) && (context.judge || isRunActive(candidate.status))
+          (context.replyId === undefined ? context.judge : candidate.replyId === context.replyId) &&
+          (context.judge || isRunActive(candidate.status))
         )?.id
         const run = runs.find((candidate) => candidate.id === identifiedRun)
         tainted ||= run?.events.some((event) => event.admission?.taints) ?? false
@@ -124,7 +126,7 @@ export function createToolAdmission(context: AdmissionContext) {
           }
         }
         if (context.judge && actionClass !== 'read') return deny('The Judge has read-only tool access.')
-        if (actionClass === 'unverifiable' && context.autonomous) {
+        if (actionClass === 'unverifiable' && (context.autonomous || run.origin === 'autonomous' || run.origin === 'scheduled')) {
           return deny('Unverifiable tools are unavailable to unattended runs.')
         }
         if (tainted && actionClass === 'unverifiable' && name !== 'browser') {
@@ -144,10 +146,23 @@ export function createToolAdmission(context: AdmissionContext) {
         // Tool implementations with their own preflight pause still record a distinct approval
         // outcome below. Mark a potential external read before invoking it so failure/restart
         // cannot accidentally clear provenance.
+        const reservation = await ledger.reserveTool(run.id, {
+          tool: name.slice(0, 128), toolCallId: options.toolCallId, actionClass, outcome: 'allowed', taints: readsUntrusted,
+        }, { allowFinishedInteractive: context.judge, resumeApproved: approved })
+        if (!reservation.allowed) {
+          const error = new RunBudgetError(reservation.reason)
+          await record('denied', error.message)
+          throw error
+        }
         tainted ||= readsUntrusted
-        await record('allowed', undefined, readsUntrusted)
+        const deadline = reservation.remainingMs === undefined ? undefined : AbortSignal.timeout(reservation.remainingMs)
+        const abortSignal = deadline && options.abortSignal ? AbortSignal.any([deadline, options.abortSignal]) : deadline ?? options.abortSignal
         try {
-          const result = await execute(validation.value, options)
+          const result = await execute(validation.value, { ...options, abortSignal })
+          if (deadline?.aborted) {
+            await ledger.checkBudget(run.id)
+            deadline.throwIfAborted()
+          }
           let serialized: string | undefined
           try { serialized = JSON.stringify(result) } catch {
             return deny('Tool result could not be serialized. Execution may already have had effects.')
@@ -162,6 +177,7 @@ export function createToolAdmission(context: AdmissionContext) {
           }
           return result
         } catch (error) {
+          if (deadline?.aborted) await ledger.checkBudget(run.id)
           if (error instanceof Error && error.name.endsWith('ApprovalPausedError')) {
             await record('approval-required', 'The tool is waiting for explicit approval.')
           } else {

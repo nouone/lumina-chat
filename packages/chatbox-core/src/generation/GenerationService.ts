@@ -1,6 +1,7 @@
 import { subscriptionProviderId } from '@shared/oauth/chatgpt-subscription-shared'
 import { type AttachmentPolicy, withRequestAttachmentState } from '@shared/context/attachments'
-import type { ChatStreamOptions, ModelInterface, ModelStreamPart } from '@shared/models/types'
+import { readBudgetedText } from '@shared/models/budgeted-text'
+import type { ChatInferenceBudget, ChatStreamOptions, ModelInterface, ModelStreamPart } from '@shared/models/types'
 import type {
   AgentModeLockReason,
   AgentModeValue,
@@ -293,6 +294,8 @@ export interface GenerationCompactionPort {
 }
 
 export interface GenerationHostPort {
+  createInferenceBudget?(sessionId: string, replyId: string, settings: SessionSettings, globalSettings: Settings): Promise<ChatInferenceBudget | undefined>
+  resumeTrackedRun?(sessionId: string, replyId: string): Promise<boolean>
   getConfig(): Promise<Config>
   getKnowledgeBase(sessionId: string): Pick<KnowledgeBase, 'id' | 'name'> | undefined
   getWebBrowsing(sessionId: string, provider: ModelProvider | undefined, settings?: SessionSettings): boolean
@@ -682,6 +685,8 @@ export class GenerationService<TContext> {
           // A separate naming model uses its own defaults. The session's options
           // only apply when classification falls back to the conversation model.
           providerOptions: suggestionModel === model ? reasoningProviderOptions : undefined,
+          inferenceBudget: await host.createInferenceBudget?.(sessionId, generationMessageId,
+            suggestionModel === model || !namingModel ? settings : { ...settings, provider: namingModel.provider as SessionSettings['provider'], modelId: namingModel.model }, globalSettings),
         })
 
         if (controller.signal.aborted) {
@@ -753,6 +758,7 @@ export class GenerationService<TContext> {
       }
 
       const chatOptions = { ...prepared.chatOptions }
+      chatOptions.inferenceBudget = await host.createInferenceBudget?.(sessionId, generationMessageId, settings, globalSettings)
       let segmentStartedAt = startedAt
       // When the current segment has produced no output yet, the steered user
       // belongs before it — anchored at the target's predecessor.
@@ -1379,6 +1385,7 @@ export class GenerationService<TContext> {
     const part = findToolCallPart(message, toolCallId)
     if (!part || part.state !== 'paused') return
     if (!(await this.isCurrentToolTarget(sessionId, message))) return
+    if (host.resumeTrackedRun && !(await host.resumeTrackedRun(sessionId, messageId))) return
 
     const isApproval = isApprovalPauseReason(part.pauseReason)
     const approvalTarget = getApprovalTrackingTarget(part)
@@ -1724,6 +1731,7 @@ export class GenerationService<TContext> {
     userMessage: Message
     signal: AbortSignal
     providerOptions?: SessionSettings['providerOptions']
+    inferenceBudget?: ChatInferenceBudget
   }): Promise<AgentModeSuggestionDecision> {
     const userPrompt = describeUserMessageForAgentModeDecision(options.userMessage)
     // The reason is user-facing UI text: it must follow the language the user
@@ -1738,16 +1746,10 @@ export class GenerationService<TContext> {
       : [{ role: 'user', content: `${systemPrompt}\n\n${userPrompt}` }]
 
     try {
-      const result = await options.model.chat(promptMessages, {
-        sessionId: options.sessionId,
-        signal: options.signal,
-        providerOptions: options.providerOptions,
-      })
-      const text = getMessageText({
-        id: 'agent-mode-decision',
-        role: 'assistant',
-        contentParts: result.contentParts,
-      })
+      const request = { sessionId: options.sessionId, signal: options.signal, providerOptions: options.providerOptions }
+      const text = options.inferenceBudget
+        ? await readBudgetedText(options.model, promptMessages, { ...request, inferenceBudget: options.inferenceBudget })
+        : getMessageText({ id: 'agent-mode-decision', role: 'assistant', contentParts: (await options.model.chat(promptMessages, request)).contentParts })
       return parseAgentModeSuggestionDecision(text) ?? { suggest: false }
     } catch (error) {
       if (options.signal.aborted) return { suggest: false }

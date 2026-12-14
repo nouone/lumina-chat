@@ -1,3 +1,4 @@
+import { readBudgetedText } from '@shared/models/budgeted-text'
 import { isExpectedGenerationError } from '@shared/models/error-classification'
 import type { Language, Message, ModelProvider, SessionSettings, Settings } from '@shared/types'
 import { createModel } from '@/adapters'
@@ -6,6 +7,7 @@ import { generateText } from '@/packages/model-calls'
 import { convertToModelMessages } from '@/packages/model-calls/message-utils'
 import * as promptFormat from '@/packages/prompts'
 import * as settingActions from '@/stores/settingActions'
+import { createRelatedRunInferenceBudget } from '@/stores/run-inference-budget'
 import { settingsStore } from '@/stores/settingsStore'
 import { reportError } from '@/utils/sentry'
 
@@ -124,6 +126,8 @@ export interface StreamingSummaryOptions extends SummaryGeneratorOptions {
   sessionId: string
   onStreamUpdate?: (text: string) => void
   abortSignal?: AbortSignal
+  budgetReplyId?: string
+  budgetUserMessageId?: string
 }
 
 export async function generateSummaryWithStream(options: StreamingSummaryOptions): Promise<SummaryResult> {
@@ -145,6 +149,16 @@ export async function generateSummaryWithStream(options: StreamingSummaryOptions
     const promptMessages = promptFormat.summarizeConversation(messages, languageName, options.prompt)
     const coreMessages = await convertToModelMessages(promptMessages, { modelSupportVision: model.isSupportVision() })
 
+    const budget = settings.provider && settings.modelId
+      ? await createRelatedRunInferenceBudget(sessionId, settings.provider, settings.modelId, globalSettings.providers?.[settings.provider]?.apiHost, {
+          replyId: options.budgetReplyId,
+          userMessageIds: options.budgetUserMessageId ? [options.budgetUserMessageId] : undefined,
+        })
+      : undefined
+    if (budget) {
+      const summary = await readBudgetedText(model, coreMessages, { sessionId, signal: options.abortSignal, inferenceBudget: budget }, onStreamUpdate)
+      return { success: true, summary: summary.replace(/<think>.*?<\/think>/gs, '').trim() }
+    }
     const result = await model.chat(coreMessages, {
       sessionId,
       signal: options.abortSignal,

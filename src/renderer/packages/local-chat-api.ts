@@ -481,6 +481,8 @@ export async function handleLocalChatCall(call: LocalChatCall): Promise<LocalCha
           const { upsertExecutorJudgePart } = await import('@/packages/executor-judge/judge-parts')
           const base = {
             sessionId: chatId,
+            replyId: target.id,
+            allowWorkspaceTools: target.contentParts.some((part) => part.type === 'tool-call'),
             taskText,
             executorText,
             onPartUpdate: (update: import('./executor-judge/judge-session').JudgePartUpdate) =>

@@ -49,6 +49,8 @@ import {
 import { enrichModelsFromRegistry } from '@/packages/model-registry/enrich'
 import { createToolAdmission } from '@/packages/model-calls/tool-admission'
 import { buildJudgeToolset } from './judge-tools'
+import { initializeRunLedger, runHistoryEnabled } from '@/stores/run-history'
+import { createRunInferenceBudget } from '@/stores/run-inference-budget'
 import { classifyRunCommandReadOnly } from './command-policy'
 
 export type { ExecutorJudgeMode }
@@ -92,6 +94,7 @@ export interface JudgePartUpdate {
 
 export interface JudgeReviewRequest {
   sessionId: string
+  replyId?: string
   /** The user task text the Executor was working on. */
   taskText: string
   /** The Executor work product to review (an existing assistant reply). */
@@ -357,6 +360,12 @@ export class JudgeSessionController {
     })
   }
 
+  private budgetReplyId?: string
+
+  cancelExpiredReview(replyId: string) {
+    if (this.budgetReplyId === replyId) this.cancel()
+  }
+
   private async runOnce(
     request: JudgeReviewRequest,
     mode: ExecutorJudgeMode,
@@ -376,9 +385,31 @@ export class JudgeSessionController {
       request.onPartUpdate({ runId, mode, maxCycles, ...update })
     }
 
-    const deps = this.depsOverride ?? defaultDeps(this.sessionSettings, request.sessionId)
-    const [executor, judge] = await Promise.all([deps.createExecutor(), deps.createJudge()])
-    const judgeTools = request.allowWorkspaceTools === false ? undefined : await deps.buildJudgeTools?.()
+    const deps = this.depsOverride ?? defaultDeps(this.sessionSettings, request.sessionId, request.replyId)
+    const setup = await (async () => {
+      try {
+        const [executor, judge] = await Promise.all([deps.createExecutor(), deps.createJudge()])
+        const judgeTools = request.allowWorkspaceTools === false ? undefined : await deps.buildJudgeTools?.()
+        const ledger = !this.depsOverride && request.replyId && runHistoryEnabled ? await initializeRunLedger() : undefined
+        const linked = ledger && request.replyId ? await ledger.findByReply(request.sessionId, request.replyId) : undefined
+        if (linked?.budgetStop) return undefined
+        const tracked = linked?.status === 'completed' ? linked : undefined
+        if (tracked && (!ledger || !(await ledger.beginReview(tracked.id)))) return undefined
+        if (linked && !tracked && (mode !== 'manual' || Object.keys(linked.limits ?? {}).length > 0)) return undefined
+        return { executor, judge, judgeTools, ledger, tracked }
+      } catch (error) {
+        this.busy = false
+        this.abort = null
+        throw error
+      }
+    })()
+    if (!setup) {
+      this.busy = false
+      this.abort = null
+      return null
+    }
+    const { executor, judge, judgeTools, ledger, tracked } = setup
+    this.budgetReplyId = tracked?.replyId
     emit({
       status: 'running',
       cycle: 1,
@@ -388,6 +419,7 @@ export class JudgeSessionController {
 
     const gate = options.gated
       ? async (_cycle: number, issues: string[]) => {
+          if (tracked) await ledger?.setStatus(tracked.id, 'waiting', undefined, true)
           emit({ status: 'awaiting_approval', cycle: lastCycle || 1, issues })
           // Pause holds the gate both before and after a decision arrives, so
           // an approve() issued while paused still waits for resume().
@@ -401,6 +433,8 @@ export class JudgeSessionController {
           const decision = await new Promise<'continue' | 'stop'>((resolve) => this.gateResolvers.push(resolve))
           await waitForResume()
           if (controller.signal.aborted) return 'stop'
+          if (decision === 'continue' && tracked?.replyId && ledger &&
+            !(await ledger.resumeRun([request.sessionId, tracked.replyId])).allowed) return 'stop'
           emit({ status: 'running', cycle: lastCycle || 1 })
           return decision
         }
@@ -411,6 +445,13 @@ export class JudgeSessionController {
     const ports: EjPorts = {
       executor,
       judge: judge.model,
+      inferenceBudget: tracked?.replyId ? async (role) => {
+        const selection = role === 'judge' ? resolveJudgeSelection(this.sessionSettings) : this.sessionSettings
+        const { provider, modelId } = selection
+        if (!request.replyId || !provider || !modelId) return
+        const globalSettings = settingsStore.getState().getSettings()
+        return createRunInferenceBudget(request.sessionId, request.replyId, provider, modelId, globalSettings.providers?.[provider]?.apiHost)
+      } : undefined,
       // Judge-only reasoning parameters; the Executor's chatStream keeps its
       // own empty options, so the roles' reasoning settings stay independent.
       ...(judge.providerOptions ? { judgeProviderOptions: judge.providerOptions } : {}),
@@ -474,6 +515,8 @@ export class JudgeSessionController {
       this.gateResolvers = []
       this.pausedResolvers = []
       this.paused = false
+      this.budgetReplyId = undefined
+      if (tracked) await ledger?.setStatus(tracked.id, 'completed')
       // The run's engine-side conversation is temporary: drop it now that no
       // request can extend it. Detached - a slow or refused deletion must not
       // hold up the review result - and deleteRunConversation never rejects.
@@ -581,7 +624,7 @@ function mapStopStatus(status: string): JudgePartUpdate['status'] {
 }
 
 /** Default runtime: session model as Executor; configured Judge; read-only Judge tools. */
-function defaultDeps(sessionSettings: SessionSettings, sessionId: string): JudgeRuntimeDeps {
+function defaultDeps(sessionSettings: SessionSettings, sessionId: string, replyId?: string): JudgeRuntimeDeps {
   return {
     createExecutor: async () => {
       const provider = sessionSettings.provider ?? ''
@@ -600,7 +643,7 @@ function defaultDeps(sessionSettings: SessionSettings, sessionId: string): Judge
         ...(reasoning.providerOptions ? { providerOptions: reasoning.providerOptions } : {}),
       }
     },
-    buildJudgeTools: async () => buildDefaultJudgeToolset(sessionSettings.workingDirectories, sessionId),
+    buildJudgeTools: async () => buildDefaultJudgeToolset(sessionSettings.workingDirectories, sessionId, replyId),
     deleteRunConversation: async (sessionId, label) => {
       // Dynamic: keeps the store/platform chain out of unit tests that inject
       // their own seams, and out of any bundle path that never reviews.
@@ -628,7 +671,7 @@ function defaultDeps(sessionSettings: SessionSettings, sessionId: string): Judge
  * Exported for direct testing of the workspace-inheritance wiring: the Judge
  * boundary roots ARE the Executor session's granted working directories.
  */
-export function buildDefaultJudgeToolset(workingDirectories?: string[], sessionId?: string): ToolSet | undefined {
+export function buildDefaultJudgeToolset(workingDirectories?: string[], sessionId?: string, replyId?: string): ToolSet | undefined {
   if (!platform?.sandboxPtcExec || !platform.sandboxPtcAttach) return undefined
   // Inherit the Executor's authorized working directories: the boundary roots
   // ARE the session's granted directories. Empty means no workspace is
@@ -637,7 +680,7 @@ export function buildDefaultJudgeToolset(workingDirectories?: string[], sessionI
   // instead of probing the filesystem for them.
   const boundary = { roots: workingDirectories ?? [] }
   const built = buildFilesystemTools({ boundary })
-  const admission = createToolAdmission({ sessionId, judge: true, autonomous: true })
+  const admission = createToolAdmission({ sessionId, replyId, judge: true, autonomous: true })
   const ptc = buildJudgeToolset({
     context: {
       exec: (params) => platform.sandboxPtcExec!(params),
@@ -666,6 +709,10 @@ export function buildDefaultJudgeToolset(workingDirectories?: string[], sessionI
 // --- Per-session registry ---
 
 const controllers = new Map<string, JudgeSessionController>()
+
+export function cancelTrackedJudgeReview(sessionId: string, replyId: string): void {
+  controllers.get(sessionId)?.cancelExpiredReview(replyId)
+}
 
 export function getJudgeSessionController(sessionId: string): JudgeSessionController {
   let controller = controllers.get(sessionId)

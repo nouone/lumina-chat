@@ -2,12 +2,17 @@ import type { BlockedBrowserRequest } from '@shared/browser-origin'
 import type { ToolAdmissionDecision } from '@shared/tool-admission'
 import type { Message } from '@shared/types'
 
-export type RunStatus = 'running' | 'waiting' | 'completed' | 'failed' | 'canceled' | 'interrupted'
-export type RunEventKind = RunStatus | 'reply-linked' | 'browser-request-blocked' | 'tool-admission'
+import { continuationProposal, isUsageAmount, RUN_APPROVAL_EXPIRY_MS, sumInference, UNATTENDED_RUN_LIMITS,
+  type BudgetExtension, type InferenceAmount, type InferenceMeter, type InferenceReservation, type RunBudgetDecision, type RunBudgetLimits, type RunBudgetStop, type RunOrigin } from './RunBudget'
+
+export type RunStatus = 'running' | 'waiting' | 'completed' | 'failed' | 'canceled' | 'interrupted' | 'budget-exhausted' | 'expired'
+export type RunEventKind = RunStatus | 'reply-linked' | 'browser-request-blocked' | 'tool-admission' | 'inference-reserved' | 'inference-reconciled' | 'budget-extended'
 export interface RunEvent {
   sequence: number
   at: number
   kind: RunEventKind
+  requestId?: string
+  attempt?: { id: string; extension: BudgetExtension }
   blockedRequest?: BlockedBrowserRequest
   admission?: ToolAdmissionDecision
 }
@@ -24,7 +29,20 @@ export interface Run {
   startedAt: number
   finishedAt?: number
   usage?: Message['usage']
+  origin?: RunOrigin
+  limits?: RunBudgetLimits
+  budgetStop?: RunBudgetStop
+  approvalExpiresAt?: number
+  approvalTimeoutMs?: number
+  inference?: InferenceReservation[]
   events: RunEvent[]
+}
+
+interface RunAttempt {
+  runId: string
+  id: string
+  startedAt: number
+  extension?: BudgetExtension
 }
 
 export function isRunActive(status: RunStatus) {
@@ -35,9 +53,10 @@ export function getActiveRunElapsed(run: Run, at: number): number {
   let elapsed = 0
   let activeSince: number | undefined = run.startedAt
   for (const event of run.events) {
+    if (event.at < run.startedAt) continue
     if (event.kind === 'running') {
       activeSince ??= event.at
-    } else if (event.kind === 'waiting') {
+    } else if (['waiting', 'completed', 'failed', 'canceled', 'interrupted', 'budget-exhausted', 'expired'].includes(event.kind)) {
       if (activeSince !== undefined) elapsed += Math.max(0, event.at - activeSince)
       activeSince = undefined
     }
@@ -52,29 +71,45 @@ export function countAdmittedRunCalls(run: Run): number {
 export function createRunLedger(factory: IDBFactory, name = 'lumina-run-ledger', now = Date.now) {
   let opening: Promise<IDBDatabase> | undefined
   const listeners = new Set<() => void>()
+  const approvalListeners = new Set<() => void>()
 
   function open() {
     opening ??= new Promise<IDBDatabase>((resolve, reject) => {
-      const request = factory.open(name, 1)
+      const request = factory.open(name, 2)
       request.onupgradeneeded = () => {
         // A separate database means existing session databases require no rewrite.
-        const store = request.result.createObjectStore('runs', { keyPath: 'id' })
-        store.createIndex('reply', ['sessionId', 'replyId'], { unique: true })
+        if (!request.result.objectStoreNames.contains('runs')) {
+          const runs = request.result.createObjectStore('runs', { keyPath: 'id' })
+          runs.createIndex('reply', ['sessionId', 'replyId'], { unique: true })
+        }
+        const attempts = request.result.createObjectStore('attempts', { keyPath: ['runId', 'id'] })
+        attempts.createIndex('run', 'runId')
       }
       request.onerror = () => reject(request.error)
-      request.onsuccess = () => resolve(request.result)
+      request.onsuccess = () => {
+        const db = request.result
+        db.onversionchange = () => {
+          db.close()
+          opening = undefined
+        }
+        resolve(db)
+      }
     })
     return opening
   }
 
-  async function transact<T>(mode: IDBTransactionMode, work: (store: IDBObjectStore, done: (value: T) => void) => void) {
+  async function transact<T>(
+    mode: IDBTransactionMode,
+    work: (store: IDBObjectStore, done: (value: T) => void, attempts?: IDBObjectStore) => void,
+    withAttempts = false
+  ) {
     const db = await open()
     return new Promise<T>((resolve, reject) => {
-      const transaction = db.transaction('runs', mode)
+      const transaction = db.transaction(withAttempts ? ['runs', 'attempts'] : 'runs', mode)
       let result: T
       transaction.oncomplete = () => resolve(result)
       transaction.onabort = () => reject(transaction.error ?? new Error('Run ledger transaction aborted'))
-      work(transaction.objectStore('runs'), (value) => { result = value })
+      work(transaction.objectStore('runs'), (value) => { result = value }, withAttempts ? transaction.objectStore('attempts') : undefined)
     })
   }
 
@@ -82,18 +117,27 @@ export function createRunLedger(factory: IDBFactory, name = 'lumina-run-ledger',
     run.events.push({ sequence: (run.events.at(-1)?.sequence ?? 0) + 1, at, kind })
   }
 
-  async function start(input: Pick<Run, 'sessionId' | 'userMessageId' | 'copilotId'>) {
+  async function start(input: Pick<Run, 'sessionId' | 'userMessageId' | 'copilotId' | 'origin' | 'limits' | 'approvalTimeoutMs'>) {
+    if (input.approvalTimeoutMs !== undefined && (!isUsageAmount(input.approvalTimeoutMs) || input.approvalTimeoutMs > 2 ** 31 - 1)) {
+      throw new Error('Invalid approval timeout.')
+    }
+    for (const limit of Object.values(input.limits ?? {})) {
+      if (!isUsageAmount(limit)) throw new Error('Invalid run budget limit.')
+    }
+    const origin = input.origin ?? 'interactive'
+    const limits = { ...(origin === 'interactive' ? {} : UNATTENDED_RUN_LIMITS), ...input.limits }
     const id = JSON.stringify([input.sessionId, input.userMessageId])
-    const created = await transact<Run | undefined>('readwrite', (store, done) => {
+    const created = await transact<Run | undefined>('readwrite', (store, done, attempts) => {
       const request = store.get(id)
       request.onsuccess = () => {
         if (request.result) return done(undefined)
-        const run: Run = { ...input, id, status: 'running', startedAt: now(), events: [] }
+        const run: Run = { ...input, id, origin, limits, status: 'running', startedAt: now(), events: [] }
         append(run, 'running', run.startedAt)
         store.add(run)
+        attempts!.add({ runId: id, id: 'initial', startedAt: run.startedAt } satisfies RunAttempt)
         done(run)
       }
-    })
+    }, true)
     if (created) listeners.forEach((listener) => listener())
     return created
   }
@@ -112,16 +156,84 @@ export function createRunLedger(factory: IDBFactory, name = 'lumina-run-ledger',
       }
     })
     if (changed) listeners.forEach((listener) => listener())
+    return changed
   }
 
-  function setStatus(key: string | [string, string], status: RunStatus, usage?: Run['usage']) {
-    return update(key, (run) => {
+  function stop(run: Run, reason: RunBudgetStop, at: number) {
+    run.budgetStop = reason
+    run.status = reason === 'approvalExpired' ? 'expired' : 'budget-exhausted'
+    run.finishedAt = at
+    append(run, run.status, at)
+  }
+
+  function check(run: Run, at: number): RunBudgetDecision {
+    if (!isRunActive(run.status)) return { allowed: false, reason: run.budgetStop ?? 'inactive' }
+    if (run.status === 'waiting' && run.approvalExpiresAt !== undefined && at >= run.approvalExpiresAt) {
+      stop(run, 'approvalExpired', at)
+      return { allowed: false, reason: 'approvalExpired' }
+    }
+    const limit = run.limits?.activeMs
+    if (limit === undefined) return { allowed: true }
+    const remainingMs = limit - getActiveRunElapsed(run, at)
+    if (remainingMs <= 0) {
+      stop(run, 'activeMs', at)
+      return { allowed: false, reason: 'activeMs' }
+    }
+    return { allowed: true, remainingMs }
+  }
+
+  async function authorize(
+    key: string | [string, string],
+    use: (run: Run, at: number) => RunBudgetStop | 'duplicate' | void,
+    allowFinishedInteractive = false,
+    mutates = true
+  ): Promise<RunBudgetDecision> {
+    let changed = false
+    let approvalChanged = false
+    const decision = await transact<RunBudgetDecision>('readwrite', (store, done) => {
+      const request = typeof key === 'string' ? store.get(key) : store.index('reply').get(key)
+      request.onsuccess = () => {
+        const run = request.result as Run | undefined
+        if (!run) return done({ allowed: false, reason: 'inactive' })
+        const at = now()
+        const previousStatus = run.status
+        const canUseFinished = allowFinishedInteractive && run.status === 'completed' && Object.keys(run.limits ?? {}).length === 0
+        const available = canUseFinished ? { allowed: true } as const : check(run, at)
+        if (!available.allowed) {
+          if (run.status !== previousStatus) {
+            changed = true
+            approvalChanged = previousStatus === 'waiting'
+            store.put(run)
+          }
+          return done(available)
+        }
+        const reason = use(run, at)
+        if (reason && reason !== 'duplicate') stop(run, reason, at)
+        if (reason !== 'duplicate' && (mutates || reason)) {
+          changed = true
+          approvalChanged = previousStatus === 'waiting' && run.status !== previousStatus
+          store.put(run)
+        }
+        done(reason ? { allowed: false, reason } : available)
+      }
+    })
+    if (changed) listeners.forEach((listener) => listener())
+    if (approvalChanged) approvalListeners.forEach((listener) => listener())
+    return decision
+  }
+
+  async function setStatus(key: string | [string, string], status: RunStatus, usage?: Run['usage'], waitingForApproval = false) {
+    let approvalChanged = false
+    const changed = await update(key, (run) => {
       if (run.status === status) return
+      approvalChanged = run.status === 'waiting' || status === 'waiting'
       run.status = status
+      run.approvalExpiresAt = status === 'waiting' && waitingForApproval ? now() + (run.approvalTimeoutMs ?? RUN_APPROVAL_EXPIRY_MS) : undefined
       run.usage = usage ?? run.usage
       if (!isRunActive(status)) run.finishedAt = now()
       return status
     })
+    if (changed && approvalChanged) approvalListeners.forEach((listener) => listener())
   }
 
   async function list() {
@@ -134,6 +246,129 @@ export function createRunLedger(factory: IDBFactory, name = 'lumina-run-ledger',
   return {
     start,
     list,
+    get(id: string) {
+      return transact<Run | undefined>('readonly', (store, done) => {
+        const request = store.get(id)
+        request.onsuccess = () => done(request.result as Run | undefined)
+      })
+    },
+    findByReply(sessionId: string, replyId: string) {
+      return transact<Run | undefined>('readonly', (store, done) => {
+        const request = store.index('reply').get([sessionId, replyId])
+        request.onsuccess = () => done(request.result as Run | undefined)
+      })
+    },
+    checkBudget: (key: string | [string, string]) => authorize(key, () => undefined, false, false),
+    async beginReview(id: string): Promise<boolean> {
+      const accepted = await transact<boolean>('readwrite', (store, done) => {
+        const request = store.get(id)
+        request.onsuccess = () => {
+          const run = request.result as Run | undefined
+          if (!run || run.status !== 'completed') return done(false)
+          run.status = 'running'
+          run.finishedAt = undefined
+          append(run, 'running', now())
+          store.put(run)
+          done(true)
+        }
+      })
+      if (accepted) listeners.forEach((listener) => listener())
+      return accepted
+    },
+    resumeRun(key: [string, string]) {
+      return authorize(key, (run, at) => {
+        if (run.status === 'waiting') {
+          run.status = 'running'
+          run.approvalExpiresAt = undefined
+          append(run, 'running', at)
+        }
+      })
+    },
+    listAttempts(id: string) {
+      return transact<RunAttempt[]>('readonly', (_store, done, attempts) => {
+        const request = attempts!.index('run').getAll(id)
+        request.onsuccess = () => done((request.result as RunAttempt[]).sort((a, b) => a.startedAt - b.startedAt))
+      }, true)
+    },
+    async extendBudget(id: string, extension: BudgetExtension, attemptId: string): Promise<boolean> {
+      const extended = await transact<boolean>('readwrite', (store, done, attempts) => {
+        const request = store.get(id)
+        request.onsuccess = () => {
+          const run = request.result as Run | undefined
+          if (!run || run.status !== 'budget-exhausted') return done(false)
+          const eligible = continuationProposal(run.limits, run.budgetStop)
+          if (!eligible || eligible.dimension !== extension.dimension || eligible.previous !== extension.previous || eligible.next !== extension.next) return done(false)
+          const at = now()
+          run.limits = { ...run.limits, [extension.dimension]: extension.next }
+          run.status = 'running'
+          run.budgetStop = undefined
+          run.finishedAt = undefined
+          append(run, 'budget-extended', at)
+          run.events.at(-1)!.attempt = { id: attemptId, extension }
+          append(run, 'running', at)
+          store.put(run)
+          attempts!.add({ runId: id, id: attemptId, startedAt: at, extension } satisfies RunAttempt)
+          done(true)
+        }
+      }, true)
+      if (extended) listeners.forEach((listener) => listener())
+      return extended
+    },
+    reserveTool(id: string, admission: ToolAdmissionDecision, options: { allowFinishedInteractive?: boolean; resumeApproved?: boolean } = {}) {
+      return authorize(id, (run, at) => {
+        const history = run.events.flatMap((event) => event.admission?.toolCallId === admission.toolCallId ? [event.admission] : [])
+        const admitted = history.find((previous) => previous.outcome === 'allowed')
+        if (admitted && (!options.resumeApproved || admitted.tool !== admission.tool ||
+          history.findLast(({ outcome }) => outcome !== 'approved')?.outcome !== 'approval-required')) return 'duplicate'
+        if (!admitted && run.limits?.toolCalls !== undefined && countAdmittedRunCalls(run) >= run.limits.toolCalls) return 'toolCalls'
+        append(run, 'tool-admission', at)
+        run.events.at(-1)!.admission = admission
+      }, options.allowFinishedInteractive)
+    },
+    reserveInference(key: string | [string, string], id: string, estimate: InferenceAmount, meter?: InferenceMeter) {
+      if (!isUsageAmount(estimate.tokens) || (estimate.costMicros !== undefined && !isUsageAmount(estimate.costMicros))) {
+        throw new Error('Invalid inference reservation.')
+      }
+      return authorize(key, (run, at) => {
+        const reservations = run.inference ??= []
+        if (reservations.some((item) => item.id === id)) return 'duplicate'
+        const totals = sumInference(reservations)
+        if (run.limits?.tokens !== undefined && totals.tokens + estimate.tokens > run.limits.tokens) return 'tokens'
+        if (run.limits?.costMicros !== undefined) {
+          if (estimate.costMicros === undefined) return 'unknownPrice'
+          if (totals.costMicros + estimate.costMicros > run.limits.costMicros) return 'costMicros'
+        }
+        reservations.push({ id, estimate, meter, startedAt: at })
+        append(run, 'inference-reserved', at)
+        run.events.at(-1)!.requestId = id
+      })
+    },
+    async reconcileInference(id: string, requestId: string, reported: Partial<InferenceAmount>, interrupted = false) {
+      await transact<void>('readwrite', (store, done) => {
+        const request = store.get(id)
+        request.onsuccess = () => {
+          const run = request.result as Run | undefined
+          const reservation = run?.inference?.find((item) => item.id === requestId)
+          if (!run || !reservation || reservation.charged) return done()
+          const tokens = isUsageAmount(reported.tokens) ? reported.tokens : undefined
+          const costMicros = isUsageAmount(reported.costMicros) ? reported.costMicros : undefined
+          reservation.charged = { tokens: tokens ?? reservation.estimate.tokens, costMicros: costMicros ?? reservation.estimate.costMicros }
+          reservation.source = interrupted ? 'interrupted'
+            : tokens !== undefined && (costMicros !== undefined || reservation.estimate.costMicros === 0) ? 'provider'
+              : tokens !== undefined || costMicros !== undefined ? 'partial' : 'estimated'
+          const at = now()
+          reservation.finishedAt = interrupted ? undefined : at
+          append(run, 'inference-reconciled', at)
+          run.events.at(-1)!.requestId = requestId
+          const totals = sumInference(run.inference ?? [])
+          if (isRunActive(run.status) && run.limits?.tokens !== undefined && totals.tokens > run.limits.tokens) stop(run, 'tokens', at)
+          if (isRunActive(run.status) && run.limits?.costMicros !== undefined && totals.costMicros > run.limits.costMicros) stop(run, 'costMicros', at)
+          store.put(run)
+          done()
+        }
+      })
+      listeners.forEach((listener) => listener())
+    },
     async recordAdmission(id: string, admission: ToolAdmissionDecision) {
       await transact<void>('readwrite', (store, done) => {
         const request = store.get(id)
@@ -177,6 +412,10 @@ export function createRunLedger(factory: IDBFactory, name = 'lumina-run-ledger',
       if (model) Object.assign(run, model)
       return 'reply-linked'
     }),
+    subscribeApprovalChanges(listener: () => void) {
+      approvalListeners.add(listener)
+      return () => { approvalListeners.delete(listener) }
+    },
     subscribe(listener: () => void) {
       listeners.add(listener)
       return () => { listeners.delete(listener) }

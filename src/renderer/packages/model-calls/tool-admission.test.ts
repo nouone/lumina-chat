@@ -61,7 +61,7 @@ it('denies MCP tool-name spoofing and withholds provider-owned executors', async
 it.each([
   ['read_file', { path: 42 }, 'Invalid tool arguments. The tool was not executed'],
   ['run_command', { command: "Set-Content agent-safety-lists.json '{}'" }, 'protected tool location'],
-])('routes nested %s through admission before the host executor', async (name, input, reason) => {
+] as const)('routes nested %s through admission before the host executor', async (name, input, reason) => {
   const execute = vi.fn()
   const admission = createToolAdmission(context)
   let bridge: Parameters<Parameters<typeof buildProgrammaticToolCallingTool>[0]['onBridgeRequest']>[0]

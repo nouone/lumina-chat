@@ -88,6 +88,8 @@ export interface CompactionSummaryPort {
     prompt?: string
     onStreamUpdate?: (text: string) => void
     abortSignal?: AbortSignal
+    budgetReplyId?: string
+    budgetUserMessageId?: string
   }): Promise<{ success: boolean; summary?: string; error?: Error }>
 }
 
@@ -275,6 +277,8 @@ export class CompactionService {
         prompt: options.prompt?.trim() || globalSettings.compactionPrompt,
         onStreamUpdate: options.onStreamUpdate,
         abortSignal: options.abortSignal,
+        budgetReplyId: request.kind === 'generation' ? request.targetMessageId : undefined,
+        budgetUserMessageId: request.kind === 'automatic' ? request.pendingMessage?.id : undefined,
       })
       if (options.abortSignal?.aborted) {
         return { status: 'cancelled' }

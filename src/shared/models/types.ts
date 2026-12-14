@@ -114,6 +114,15 @@ export type OnResultChangeWithCancel = (data: ResultChange & { cancel?: () => vo
 export type OnResultChange = (data: ResultChange) => void
 export type OnStatusChange = (status: MessageStatus | null) => void
 
+export interface ChatInferenceBudget {
+  signal: AbortSignal
+  defaultMaxOutputTokens?: number
+  disableUnreservedRetries?: boolean
+  reserve(request: ResolvedChatRequest): Promise<void>
+  reconcile(usage: { inputTokens?: number; outputTokens?: number; totalTokens?: number }): Promise<void>
+  close(): Promise<void>
+}
+
 // New types for chatStream() API
 export interface ChatStreamOptions {
   sessionId?: string
@@ -127,6 +136,7 @@ export interface ChatStreamOptions {
   tools?: ToolSet
   providerOptions?: ProviderOptions
   maxSteps?: number
+  inferenceBudget?: ChatInferenceBudget
   prepareStep?: PrepareStepFunction<ToolSet>
   /**
    * Runs after each step's preparation resolves provider-facing messages/tools

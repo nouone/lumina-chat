@@ -322,8 +322,10 @@ export default abstract class AbstractAISDKModel implements ModelInterface {
     const callSettings = this.resolveCallSettings(options)
     const basePrepareStep = options.prepareStep as PrepareStepFunction<T> | undefined
     const onRequestResolved = options.onRequestResolved
+    const budget = options.inferenceBudget
+    if (budget?.defaultMaxOutputTokens !== undefined) callSettings.maxOutputTokens ??= budget.defaultMaxOutputTokens
     const prepareStep: PrepareStepFunction<T> | undefined =
-      basePrepareStep || onRequestResolved
+      basePrepareStep || onRequestResolved || budget
         ? async (stepOptions) => {
             // Each preparation starts from the full transcript so temporary step
             // messages, such as image injections, do not accumulate across steps.
@@ -337,19 +339,21 @@ export default abstract class AbstractAISDKModel implements ModelInterface {
                   Object.entries(allTools).filter(([toolName]) => activeToolNames.has(toolName))
                 ) as T)
               : allTools
-            await onRequestResolved?.({
+            const resolved = {
               callSettings,
               modelMessages: stepMessages,
               tools: effectiveTools,
               stream: this.options.stream !== false,
-            })
+            }
+            await onRequestResolved?.(resolved)
+            await budget?.reserve(resolved)
             return { ...(prepared ?? {}), messages: stepMessages }
           }
         : undefined
 
     const statusQueue = new StatusQueue()
 
-    const model = this.options.model.providerId === subscriptionProviderId
+    const model = this.options.model.providerId === subscriptionProviderId || budget?.disableUnreservedRetries
       ? baseModel
       : createRetryableChatModel(baseModel, (status) => statusQueue.push(status))
 
@@ -362,7 +366,8 @@ export default abstract class AbstractAISDKModel implements ModelInterface {
       tools: options.tools as T | undefined,
       prepareStep,
       experimental_repairToolCall: repairToolCallJson as ToolCallRepairFunction<T>,
-      abortSignal: options.signal,
+      abortSignal: budget && options.signal ? AbortSignal.any([budget.signal, options.signal]) : budget?.signal ?? options.signal,
+      onStepFinish: budget ? ({ usage }) => budget.reconcile(usage) : undefined,
       ...callSettings,
       // Chatbox owns request diagnostics; SDK tracing result promises need a Node consumer.
       telemetry: { isEnabled: false },
@@ -430,7 +435,11 @@ export default abstract class AbstractAISDKModel implements ModelInterface {
       // Consumers may close this generator early (Stop drain, chunk-processing failure).
       // Propagate the closure to the SDK stream, otherwise the prefetched read keeps
       // provider/tool work alive after the message was already finalized.
-      await streamIterator.return?.().catch(() => {})
+      try {
+        await streamIterator.return?.().catch(() => {})
+      } finally {
+        await budget?.close()
+      }
     }
   }
 

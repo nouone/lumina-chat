@@ -6,8 +6,9 @@ import { useTranslation } from 'react-i18next'
 import { getMessageText } from '@shared/utils/message'
 import { rendererApplication } from '@/app/renderer-application'
 import { useSessionPresentation } from '@/hooks/useSessionPresentation'
+import { budgetStopText, continuationProposal, sumInference } from '@/storage/RunBudget'
 import { countAdmittedRunCalls, getActiveRunElapsed, isRunActive, type Run, type RunEventKind, type RunStatus } from '@/storage/RunLedger'
-import { initializeRunLedger } from '@/stores/run-history'
+import { cancelTrackedRun, initializeRunLedger } from '@/stores/run-history'
 
 const labels: Record<RunEventKind, string> = {
   running: 'Running',
@@ -16,9 +17,14 @@ const labels: Record<RunEventKind, string> = {
   failed: 'Failed',
   canceled: 'Canceled',
   interrupted: 'Interrupted',
+  'budget-exhausted': 'Budget exhausted',
+  expired: 'Expired',
   'reply-linked': 'Reply linked',
   'browser-request-blocked': 'Browser request blocked',
   'tool-admission': 'Tool admission',
+  'inference-reserved': 'Inference reserved',
+  'inference-reconciled': 'Inference reconciled',
+  'budget-extended': 'Budget extended',
 }
 
 const styles = {
@@ -28,9 +34,14 @@ const styles = {
   failed: { color: 'red', icon: IconX },
   canceled: { color: 'gray', icon: IconX },
   interrupted: { color: 'orange', icon: IconClockPause },
+  'budget-exhausted': { color: 'orange', icon: IconClockPause },
+  expired: { color: 'gray', icon: IconClockPause },
   'reply-linked': { color: 'gray', icon: IconPointFilled },
   'browser-request-blocked': { color: 'red', icon: IconX },
   'tool-admission': { color: 'blue', icon: IconPointFilled },
+  'inference-reserved': { color: 'gray', icon: IconPointFilled },
+  'inference-reconciled': { color: 'gray', icon: IconPointFilled },
+  'budget-extended': { color: 'blue', icon: IconPointFilled },
 } satisfies Record<RunEventKind, { color: string; icon: typeof IconCheck | null }>
 
 function RunStatusLabel({ state }: { state: RunEventKind }) {
@@ -114,6 +125,9 @@ export function RunHeader({ run, onView }: { run?: Run; onView: (id: string) => 
       <span role="status"><RunStatusLabel state={run.status} /></span>
       <Text size="sm" c="dimmed" aria-hidden>·</Text>
       <Text size="sm" c="dimmed" style={{ fontVariantNumeric: 'tabular-nums' }}>{duration}</Text>
+      {active && <NearestRunLimit run={run} />}
+      {run.budgetStop && <Text size="xs" c="orange">{t(budgetStopText[run.budgetStop])}</Text>}
+      {active && run.replyId && Object.keys(run.limits ?? {}).length > 0 && <CancelRunButton run={run} />}
       {!active && (
         <>
           <Text size="sm" c="dimmed" aria-hidden>·</Text>
@@ -132,6 +146,39 @@ export function ChatRunHeader({ sessionId }: { sessionId: string }) {
   return <RunHeader run={run} onView={navigate} />
 }
 
+function NearestRunLimit({ run }: { run: Run }) {
+  const { t } = useTranslation()
+  const limits = run.limits
+  if (!limits) return null
+  const totals = sumInference(run.inference ?? [])
+  const enabled = [
+    { limit: limits.activeMs, used: getActiveRunElapsed(run, Date.now()), label: t('Active time') },
+    { limit: limits.toolCalls, used: countAdmittedRunCalls(run), label: t('Tool calls') },
+    { limit: limits.tokens, used: totals.tokens, label: t('Tokens') },
+    { limit: limits.costMicros, used: totals.costMicros, label: t('Priced spend') },
+  ].flatMap(({ limit, used, label }) => limit === undefined ? [] : [{ label, fraction: limit === 0 ? 1 : used / limit }])
+    .sort((a, b) => b.fraction - a.fraction)
+  const nearest = enabled[0]
+  if (!nearest) return null
+  return <Text size="xs" c={nearest.fraction >= 0.8 ? 'orange' : 'dimmed'}>
+    {t('{{limit}} {{percent}}%', { limit: nearest.label, percent: Math.round(nearest.fraction * 100) })}
+  </Text>
+}
+
+function CancelRunButton({ run }: { run: Run }) {
+  const { t } = useTranslation()
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState(false)
+  return <Group gap="xs">
+    <Button size="compact-xs" variant="subtle" loading={busy} onClick={() => {
+      setError(false)
+      setBusy(true)
+      void cancelTrackedRun(run).catch(() => setError(true)).finally(() => setBusy(false))
+    }}>{t('Cancel run')}</Button>
+    {error && <Text size="xs" c="red" role="alert">{t('Could not cancel the run.')}</Text>}
+  </Group>
+}
+
 const detailRetentionMs = 90 * 24 * 60 * 60 * 1000
 
 function RunDetail({ run, onOpenChat }: { run: Run; onOpenChat?: (sessionId: string) => void }) {
@@ -139,6 +186,13 @@ function RunDetail({ run, onOpenChat }: { run: Run; onOpenChat?: (sessionId: str
   const { header, isFetching } = useSessionPresentation(run.sessionId)
   const duration = useRunDuration(run)
   const usage = run.usage
+  const totals = sumInference(run.inference ?? [])
+  const limits = run.limits ?? {}
+  const sources = [...new Set(run.inference?.map((request) => request.source ?? 'reserved'))].join(', ')
+  const subscriptionRequests = run.inference?.filter(({ meter }) => meter === 'subscription').length ?? 0
+  const gpuEstimateMs = (run.inference ?? []).reduce((total, request) => total +
+    (request.meter === 'local' && request.startedAt !== undefined && request.finishedAt !== undefined
+      ? Math.max(0, request.finishedAt - request.startedAt) : 0), 0)
   const number = (value: number | undefined) => value === undefined ? '—' : value.toLocaleString()
   const cards = [
     { label: t('Active time'), value: duration },
@@ -161,6 +215,7 @@ function RunDetail({ run, onOpenChat }: { run: Run; onOpenChat?: (sessionId: str
           <RunStatusLabel state={run.status} />
           <Text fw={600}>{header?.name || (isFetching ? t('Loading chat…') : t('Chat unavailable'))}</Text>
         </Group>
+        {isRunActive(run.status) && run.replyId && <CancelRunButton run={run} />}
         {header && onOpenChat && (
           <Button size="compact-sm" variant="subtle" onClick={() => onOpenChat(run.sessionId)}>{t('Open in chat')}</Button>
         )}
@@ -173,7 +228,21 @@ function RunDetail({ run, onOpenChat }: { run: Run; onOpenChat?: (sessionId: str
           </Paper>
         ))}
       </SimpleGrid>
-      <Text size="xs" c="dimmed">{t('No hard task budget for interactive runs.')}</Text>
+      {Object.keys(limits).length === 0 ? (
+        <Text size="xs" c="dimmed">{t('No hard task budget for interactive runs.')}</Text>
+      ) : (
+        <Stack gap={3}>
+          {limits.activeMs !== undefined && <Text size="xs">{t('Active time limit {{seconds}} s', { seconds: limits.activeMs / 1000 })}</Text>}
+          {limits.toolCalls !== undefined && <Text size="xs">{t('Tool calls {{used}} / {{limit}}', { used: countAdmittedRunCalls(run), limit: limits.toolCalls })}</Text>}
+          {limits.tokens !== undefined && <Text size="xs">{t('Tokens {{used}} / {{limit}}', { used: totals.tokens, limit: limits.tokens })}</Text>}
+          {limits.costMicros !== undefined && <Text size="xs">{t('Spend {{used}} / {{limit}} USD', { used: (totals.costMicros / 1e6).toFixed(2), limit: (limits.costMicros / 1e6).toFixed(2) })}</Text>}
+        </Stack>
+      )}
+      {subscriptionRequests > 0 && <Text size="xs">{t('Subscription requests {{count}}', { count: subscriptionRequests })}</Text>}
+      {gpuEstimateMs > 0 && <Text size="xs">{t('GPU reservation estimate {{seconds}} s', { seconds: (gpuEstimateMs / 1000).toFixed(1) })}</Text>}
+      {sources && <Text size="xs" c="dimmed">{t('Inference usage sources {{sources}}', { sources })}</Text>}
+      {run.budgetStop && <Text size="sm" role="status">{t(budgetStopText[run.budgetStop])}</Text>}
+      {run.status === 'budget-exhausted' && <BudgetContinuation key={run.id} run={run} />}
       {run.finishedAt !== undefined && Date.now() - run.finishedAt >= detailRetentionMs ? (
         <Text size="sm">{t('Detailed events are available for 90 days. This is the run summary.')}</Text>
       ) : (
@@ -197,6 +266,45 @@ function RunDetail({ run, onOpenChat }: { run: Run; onOpenChat?: (sessionId: str
       )}
     </>
   )
+}
+
+function BudgetContinuation({ run }: { run: Run }) {
+  const { t } = useTranslation()
+  const [boundary, setBoundary] = useState<'checking' | 'safe' | 'unavailable'>('checking')
+  const [confirm, setConfirm] = useState(false)
+  const [busy, setBusy] = useState(false)
+  const proposal = continuationProposal(run.limits, run.budgetStop)
+  useEffect(() => {
+    if (!proposal) return
+    let current = true
+    void import('@/stores/continue-budgeted-run').then(({ findSafeRunReply }) => findSafeRunReply(run))
+      .then((reply) => { if (current) setBoundary(reply ? 'safe' : 'unavailable') })
+      .catch(() => { if (current) setBoundary('unavailable') })
+    return () => { current = false }
+  }, [run, proposal?.dimension, proposal?.next])
+  if (!proposal) return <Text size="xs">{t('Continuation is unavailable until the provider has a known price.')}</Text>
+  if (boundary === 'checking') return <Text size="xs">{t('Checking the continuation point…')}</Text>
+  if (boundary === 'unavailable') return <Text size="xs">{t('Continuation requires the latest reply and settled tool results. Review this run’s timeline before starting a new turn.')}</Text>
+
+  const { dimension, previous, next } = proposal
+  const scale = dimension === 'activeMs' ? 60_000 : dimension === 'costMicros' ? 1_000_000 : 1
+  const label = { activeMs: t('Minutes'), toolCalls: t('Tool calls'), tokens: t('Tokens'), costMicros: t('USD') }[dimension]
+  return confirm ? (
+    <Paper withBorder p="sm">
+      <Text size="sm">{t('{{unit}} · current limit {{old}} · extension {{extra}} · new limit {{total}}', {
+        unit: label, old: previous / scale, extra: (next - previous) / scale, total: next / scale,
+      })}</Text>
+      <Group mt="xs">
+        <Button size="xs" loading={busy} onClick={() => {
+          setBusy(true)
+          void import('@/stores/continue-budgeted-run').then(({ continueBudgetedRun }) => continueBudgetedRun(run, proposal))
+            .then((continued) => { if (!continued) setBoundary('unavailable') })
+            .catch(() => setBoundary('unavailable')).finally(() => setBusy(false))
+        }}>{t('Confirm and continue')}</Button>
+        <Button size="xs" variant="subtle" disabled={busy} onClick={() => setConfirm(false)}>{t('Cancel')}</Button>
+      </Group>
+    </Paper>
+  ) : <Button size="xs" variant="light" onClick={() => setConfirm(true)}>{t('Continue with more budget')}</Button>
 }
 
 function RunHistoryRow({ run, onSelect }: { run: Run; onSelect: (id: string) => void }) {
@@ -268,7 +376,7 @@ export function RunHistoryContent({
         {t('Status')}{' '}
         <select data-autofocus value={status} onChange={(event) => setStatus(event.target.value as RunStatus | '')}>
           <option value="">{t('All statuses')}</option>
-          {(['running', 'waiting', 'completed', 'failed', 'canceled', 'interrupted'] as const).map((value) => (
+          {(['running', 'waiting', 'completed', 'failed', 'canceled', 'interrupted', 'budget-exhausted', 'expired'] as const).map((value) => (
             <option key={value} value={value}>{t(labels[value])}</option>
           ))}
         </select>

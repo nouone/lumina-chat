@@ -71,7 +71,7 @@ interface PausedExecution {
 /** Normalize a thrown value into the pause payload the protocol carries. */
 function extractPausedInfo(
   error: unknown
-): { name: string; command?: string; workdir?: string; retryOf?: string; justification?: string } | null {
+): { name: string; command?: string; workdir?: string; retryOf?: string; justification?: string; explanation?: string } | null {
   if (error instanceof UserExecApprovalPausedError) {
     return { name: error.name, command: error.command, workdir: error.workdir, explanation: error.explanation }
   }

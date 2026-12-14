@@ -4,6 +4,9 @@ import { countMessageWords } from '@shared/utils/message'
 import { getLogger } from '@/lib/utils'
 import { estimateTokensFromMessages } from '@/packages/token'
 import { rendererApplication } from '@/app/renderer-application'
+import { resolveConfiguredBudget } from '@/storage/RunBudget'
+import { initializeRunLedger, runHistoryEnabled } from '@/stores/run-history'
+import { settingsStore } from '@/settings-runtime'
 import { visitSelectedSessionMessages } from './session-row-scan'
 
 const log = getLogger('chatbox-cli-background-follow-up')
@@ -20,6 +23,7 @@ interface QueuedNotification {
   attempts: number
   deferrals: number
   reservedAssistantMessage?: Message
+  reservedUserMessageId?: string
 }
 
 const queues = new Map<string, QueuedNotification[]>()
@@ -100,6 +104,20 @@ function deliverNotification(
       if (result?.backgroundFollowUpStatus === 'deferred') return 'deferred'
       if (!result?.applied) return 'target-missing'
       queued.reservedAssistantMessage = assistantMessage
+      queued.reservedUserMessageId = userMessage.id
+    }
+    if (runHistoryEnabled && queued.reservedUserMessageId) {
+      const ledger = await initializeRunLedger()
+      const userMessageId = queued.reservedUserMessageId
+      const existing = await ledger.get(JSON.stringify([sessionId, userMessageId]))
+      const globalBudgetSettings = settingsStore.getState().getSettings()
+      const run = existing ?? await ledger.start({
+        sessionId, userMessageId, copilotId: source.header.copilotId, origin: 'autonomous',
+        limits: resolveConfiguredBudget(globalBudgetSettings, 'autonomous', source.header.copilotId),
+        approvalTimeoutMs: globalBudgetSettings.runBudgets?.approvalMinutes === undefined ? undefined : globalBudgetSettings.runBudgets.approvalMinutes * 60_000,
+      })
+      if (!run || (run.status !== 'running' && run.status !== 'waiting')) return 'discard'
+      await ledger.linkReply(run.id, queued.reservedAssistantMessage.id)
     }
     const { _generateWithoutSessionLock } = await import('@/stores/session/generation')
     await _generateWithoutSessionLock(sessionId, queued.reservedAssistantMessage, {

@@ -60,6 +60,7 @@ import {
   trackGenerateEvent,
 } from '@/stores/session/utils'
 import { findSessionMessage } from '@/stores/session/image-cleanup'
+import { createRunInferenceBudget } from '@/stores/run-inference-budget'
 import { initializeRunLedger, observeRunReply, runHistoryEnabled } from '@/stores/run-history'
 import { isSessionOnScreen, markSessionReplyCompleted, markSessionReplyFailed } from '@/stores/sessionActivityStore'
 import * as settingActions from '@/stores/settingActions'
@@ -384,6 +385,18 @@ const dependencies: GenerationServiceDependencies<ModelDependencies> = {
   attachments: attachmentAdapter,
   capabilities: new CurrentPlatformCapabilities(),
   host: {
+    async createInferenceBudget(sessionId, replyId, settings, globalSettings) {
+      const { provider, modelId } = settings
+      if (!provider || !modelId) return
+      return createRunInferenceBudget(sessionId, replyId, provider, modelId, globalSettings.providers?.[provider]?.apiHost)
+    },
+    async resumeTrackedRun(sessionId, replyId) {
+      if (!runHistoryEnabled) return true
+      const ledger = await initializeRunLedger()
+      const run = await ledger.findByReply(sessionId, replyId)
+      if (!run) return true
+      return (await ledger.resumeRun([sessionId, replyId])).allowed
+    },
     getConfig: () => platform.getConfig(),
     getKnowledgeBase: (sessionId) => uiStore.getState().sessionKnowledgeBaseMap[sessionId],
     getWebBrowsing: (sessionId, provider) => getSessionWebBrowsing(sessionId, provider),

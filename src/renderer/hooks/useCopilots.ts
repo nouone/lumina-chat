@@ -1,3 +1,4 @@
+import type { CopilotDetail } from '@shared/types'
 import { useAtomValue } from 'jotai'
 import { useCallback, useMemo } from 'react'
 import {

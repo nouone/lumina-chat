@@ -178,6 +178,7 @@ export interface EjPorts {
   executor: ModelInterface
   /** Judge role: any configured provider/model. */
   judge: ModelInterface
+  inferenceBudget?: (role: 'executor' | 'judge') => Promise<import('@shared/models/types').ChatInferenceBudget | undefined>
   /** Tools offered to the Executor for this run (may include run_program). */
   executorTools?: ToolSet
   /** Read-only Judge toolset built by buildJudgeToolset. */
@@ -721,6 +722,7 @@ export async function runExecutorJudge(options: EjRunOptions): Promise<EjRunReco
           ...(ports.signal ? { signal: ports.signal } : {}),
           ...(ports.executorTools ? { tools: ports.executorTools } : {}),
           providerOptions: {},
+          inferenceBudget: await ports.inferenceBudget?.('executor'),
         })
         executorResult = await drainChatStream(executorStream, ports.signal)
       } catch (err: unknown) {
@@ -773,6 +775,7 @@ export async function runExecutorJudge(options: EjRunOptions): Promise<EjRunReco
           // Judge-only reasoning parameters. The Executor keeps its own
           // (empty) options: the two roles' reasoning settings are independent.
           providerOptions: ports.judgeProviderOptions ?? {},
+          inferenceBudget: await ports.inferenceBudget?.('judge'),
         }),
         judgeActivity
       )

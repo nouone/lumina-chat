@@ -19,7 +19,9 @@ vi.mock('@/app/renderer-application', () => ({ rendererApplication: { sessions: 
 
 const session = vi.hoisted(() => ({ name: 'Current chat' }))
 vi.mock('@/hooks/useSessionPresentation', () => ({ useSessionPresentation: () => ({ header: session, isFetching: false }) }))
-vi.mock('@/stores/run-history', () => ({ initializeRunLedger: vi.fn() }))
+vi.mock('@/stores/run-history', () => ({ initializeRunLedger: vi.fn(), cancelTrackedRun: vi.fn() }))
+const continuation = vi.hoisted(() => ({ findSafeRunReply: vi.fn(), continueBudgetedRun: vi.fn() }))
+vi.mock('@/stores/continue-budgeted-run', () => continuation)
 vi.mock('react-i18next', () => ({
   useTranslation: () => ({
     t: (text: string, values?: Record<string, string>) =>
@@ -147,6 +149,20 @@ it('lists distinct first-line prompts and distinct admission outcomes for the sa
   expect(await screen.findByRole('button', { name: /First prompt.*Current chat.*Completed.*1 denied/ })).toBeTruthy()
   expect(await screen.findByRole('button', { name: /Second prompt.*Current chat.*Completed.*2 approvals/ })).toBeTruthy()
   expect(screen.queryByText('More detail')).toBeNull()
+})
+
+it('shows the exhausted limit, offers confirmation and applies the extension only after confirmation', async () => {
+  const stopped: Run = { ...run, limits: { toolCalls: 100 }, status: 'budget-exhausted', budgetStop: 'toolCalls' }
+  continuation.findSafeRunReply.mockResolvedValue({ id: 'reply' })
+  continuation.continueBudgetedRun.mockResolvedValue(true)
+  render(<MantineProvider><RunHistoryContent runs={[stopped]} selection={stopped.id} onSelect={vi.fn()} /></MantineProvider>)
+  expect(screen.getByText('The run reached its tool-call limit.')).toBeTruthy()
+  fireEvent.click(await screen.findByRole('button', { name: 'Continue with more budget' }))
+  expect(continuation.continueBudgetedRun).not.toHaveBeenCalled()
+  expect(screen.getByText(/current limit 100.*extension 25.*new limit 125/)).toBeTruthy()
+  fireEvent.click(screen.getByRole('button', { name: 'Confirm and continue' }))
+  await act(async () => {})
+  expect(continuation.continueBudgetedRun).toHaveBeenCalledWith(stopped, { dimension: 'toolCalls', previous: 100, next: 125 })
 })
 
 it('pauses the displayed elapsed time during an approval wait', () => {

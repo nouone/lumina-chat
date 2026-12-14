@@ -23,6 +23,7 @@ import { countMessageWords } from '@shared/utils/message'
 import { normalizeErrorForSentry } from '@shared/utils/sentry_policy'
 import { createModel } from '@/adapters'
 import { rendererApplication, sessionRepository } from '@/app/renderer-application'
+import { resolveConfiguredBudget, type RunOrigin } from '@/storage/RunBudget'
 import { initializeRunLedger, observeRunReply, runHistoryEnabled } from '@/stores/run-history'
 import { getLogger } from '@/lib/utils'
 import { runCompactionWithUIState } from '@/packages/context-management'
@@ -301,7 +302,7 @@ export async function removeMessage(sessionId: string, messageId: string, messag
  */
 export async function submitNewUserMessage(
   sessionId: string,
-  params: { newUserMsg: Message; needGenerating: boolean; onUserMessageReady?: () => void }
+  params: { newUserMsg: Message; needGenerating: boolean; onUserMessageReady?: () => void; runOrigin?: RunOrigin }
 ) {
   // The gate runs inside the session lock so it reads the freshest state:
   // lock-free alternative replies can start streaming between a pre-lock
@@ -319,17 +320,22 @@ export async function submitNewUserMessage(
 
 export async function submitNewUserMessageUnlocked(
   sessionId: string,
-  params: { newUserMsg: Message; needGenerating: boolean; onUserMessageReady?: () => void }
+  params: { newUserMsg: Message; needGenerating: boolean; onUserMessageReady?: () => void; runOrigin?: RunOrigin }
 ) {
   if (!runHistoryEnabled) return submitNewUserMessageInternal(sessionId, params)
   const session = await getSessionHeader(sessionId)
   if (!session || !supportsSessionGeneration(session.type)) return
 
   const ledger = await initializeRunLedger()
+  const origin = params.runOrigin ?? 'interactive'
+  const globalBudgetSettings = settingsStore.getState().getSettings()
   const run = await ledger.start({
     sessionId,
     userMessageId: params.newUserMsg.id,
     copilotId: session.copilotId,
+    origin,
+    limits: resolveConfiguredBudget(globalBudgetSettings, origin, session.copilotId),
+    approvalTimeoutMs: globalBudgetSettings.runBudgets?.approvalMinutes === undefined ? undefined : globalBudgetSettings.runBudgets.approvalMinutes * 60_000,
   })
   if (!run) return
 

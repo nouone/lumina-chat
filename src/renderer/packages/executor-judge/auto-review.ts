@@ -165,6 +165,7 @@ export async function maybeAutoReviewAfterGeneration(sessionId: string): Promise
     void controller
       .review({
         sessionId,
+        replyId: target.reply.id,
         taskText: target.taskText,
         executorText: getMessageText(target.reply, true, false),
         allowWorkspaceTools: target.reply.contentParts.some((part) => part.type === 'tool-call'),

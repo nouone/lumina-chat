@@ -143,6 +143,38 @@ describe('model step execution', () => {
     expect(MessageSchema.shape.usage.parse(response.usage)).toMatchObject({ cachedInputTokens: 6, reasoningTokens: 1 })
   })
 
+  it('reserves before provider dispatch and reconciles usage before the next step', async () => {
+    const events: string[] = []
+    const model = new MockLanguageModelV4({
+      doStream: async () => {
+        events.push('dispatch')
+        return {
+          stream: convertArrayToReadableStream<LanguageModelV4StreamPart>([
+            { type: 'stream-start', warnings: [] },
+            { type: 'tool-call', toolCallId: 'read-1', toolName: 'read_file', input: '{}' },
+            { type: 'finish', finishReason: { unified: 'tool-calls', raw: undefined }, usage },
+          ]),
+        }
+      },
+    })
+    const stream = new TestModel(model).chatStream(messages, {
+      tools: { read_file: { inputSchema: jsonSchema({ type: 'object' }), execute: async () => 'read' } },
+      maxSteps: 2,
+      inferenceBudget: {
+        signal: new AbortController().signal,
+        reserve: async () => {
+          events.push('reserve')
+          if (events.length > 1) throw new Error('Token limit reached')
+        },
+        reconcile: async (value) => { events.push(`usage:${value.totalTokens}`) },
+        close: async () => { events.push('close') },
+      },
+    })
+    await expect(async () => { for await (const _ of stream) { /* drain */ } }).rejects.toThrow('Token limit reached')
+    expect(events).toEqual(['reserve', 'dispatch', 'usage:12', 'reserve', 'close'])
+    expect(model.doStreamCalls).toHaveLength(1)
+  })
+
   it('prepares each step from the full transcript and counts tool-loop usage once', async () => {
     let call = 0
     const model = new MockLanguageModelV4({

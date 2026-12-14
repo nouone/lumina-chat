@@ -532,6 +532,13 @@ const DefaultModelSelectionSchema = z
   .optional()
   .catch(undefined)
 
+const RunBudgetLimitsSchema = z.object({
+  activeMs: z.number().int().nonnegative().safe().optional(),
+  toolCalls: z.number().int().nonnegative().safe().optional(),
+  tokens: z.number().int().nonnegative().safe().optional(),
+  costMicros: z.number().int().nonnegative().safe().optional(),
+})
+
 export const SettingsSchema = GlobalSessionSettingsSchema.extend({
   textToSpeech: z
     .object({
@@ -718,6 +725,12 @@ export const SettingsSchema = GlobalSessionSettingsSchema.extend({
   // Global default for the tool-call-limit confirmation. Individual sessions
   // can override it via SessionSettingsSchema.pauseOnToolCallLimit.
   pauseOnToolCallLimit: z.boolean().default(true),
+  runBudgets: z.object({
+    approvalMinutes: z.number().int().min(1).max(1440).optional(),
+    interactive: RunBudgetLimitsSchema.optional(),
+    unattended: RunBudgetLimitsSchema.optional(),
+    copilots: z.record(z.string(), RunBudgetLimitsSchema).optional(),
+  }).optional().catch(undefined),
 
   autoLaunch: z.boolean().default(false),
   // Background mode: when true, closing the main window hides it and keeps the app alive

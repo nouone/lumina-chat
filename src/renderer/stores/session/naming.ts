@@ -6,6 +6,7 @@ import { rendererApplication } from '@/app/renderer-application'
 import { languageNameMap } from '@/i18n/locales'
 import { conversationCacheSync } from '@/packages/conversation-cache'
 import { convertToModelMessages } from '@/packages/model-calls/message-utils'
+import { createRelatedRunInferenceBudget } from '@/stores/run-inference-budget'
 import { settingsService } from '@/settings-runtime'
 import { reportError } from '@/utils/sentry'
 
@@ -19,6 +20,12 @@ const namingService = new SessionNamingService({
   },
   settings: settingsService,
   models: currentModelFactory,
+  async createInferenceBudget(sessionId, messages, settings, global) {
+    if (!settings.provider || !settings.modelId) return
+    return createRelatedRunInferenceBudget(sessionId, settings.provider, settings.modelId, global.providers?.[settings.provider]?.apiHost, {
+      userMessageIds: messages.filter(({ role }) => role === 'user').map(({ id }) => id),
+    })
+  },
   scheduler: {
     schedule(callback, delayMs) {
       const timeout = setTimeout(() => {
