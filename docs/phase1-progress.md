@@ -24,6 +24,12 @@
 - Merged environment and user blocked sites with the read-only defaults, including the seven requested additions. The browser and admission use the effective list. Managed filesystem tools enforce canonical protected paths, and shell, code and nested PTC calls refuse explicit protected references. User command entries force approval even when an otherwise read-only command would skip it.
 - Verified 122 targeted tests across settings, protected paths, shared admission, Windows shell and file execution, and command approvals. The native shell and nested PTC tests verify that an explicit settings-file write is refused. Arbitrary approved code can still compute a protected path at runtime, as tracked under Execution isolation.
 
+## Item 4 — Run History prompt and admission summary
+
+- The list reads each run's exact user message by ID, including older runs, and displays its first line as the title and the live chat name as secondary text. Deleted or unavailable prompts have an explicit fallback. Prompt text stays in the conversation store.
+- Rows show approval and denial totals, counting each tool call once per outcome and including declined approvals in denials.
+- Verified 10 targeted Run History and ledger tests, including distinct prompts in one chat and duplicate admission events.
+
 ## Slice 2 — Shared tool admission
 
 - Shipped behind `VITE_RUN_HISTORY=1`: a shared local tool dispatcher, input/output checks, execution classes, fail-closed unclassified tools, approval enforcement, taint propagation, protected filesystem and command-path checks, and admission outcomes in run history and tool rows.

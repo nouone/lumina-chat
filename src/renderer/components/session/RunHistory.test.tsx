@@ -8,6 +8,15 @@ import { createRunLedger, type Run } from '@/storage/RunLedger'
 import { initializeRunLedger } from '@/stores/run-history'
 import { RunHeader, RunHistoryContent, RunHistoryDialog } from './RunHistory'
 
+const readSessionMessages = vi.hoisted(() => vi.fn(async ({ messageIds }: { messageIds: string[] }) => ({
+  messages: messageIds.map((id) => ({
+    id,
+    role: 'user',
+    contentParts: [{ type: 'text', text: id === 'send1' ? 'First prompt\nMore detail' : 'Second prompt' }],
+  })),
+})))
+vi.mock('@/app/renderer-application', () => ({ rendererApplication: { sessions: { readSessionMessages } } }))
+
 const session = vi.hoisted(() => ({ name: 'Current chat' }))
 vi.mock('@/hooks/useSessionPresentation', () => ({ useSessionPresentation: () => ({ header: session, isFetching: false }) }))
 vi.mock('@/stores/run-history', () => ({ initializeRunLedger: vi.fn() }))
@@ -58,12 +67,12 @@ it('shows no run controls for legacy chats and links the latest run from the hea
   expect(onView).toHaveBeenCalledWith('run1')
 })
 
-it('shows the selected run after a remount and keeps the timeline ordered', () => {
+it('shows the selected run after a remount and keeps the timeline ordered', async () => {
   const onSelect = vi.fn()
   const list = render(
     <MantineProvider><RunHistoryContent runs={[run]} selection="list" onSelect={onSelect} /></MantineProvider>
   )
-  fireEvent.click(screen.getByRole('button', { name: /^Completed/ }))
+  fireEvent.click(await screen.findByRole('button', { name: /First prompt.*Completed/ }))
   expect(onSelect).toHaveBeenCalledWith(run.id)
   list.unmount()
   render(<MantineProvider><RunHistoryContent runs={[run]} selection={run.id} onSelect={onSelect} /></MantineProvider>)
@@ -105,12 +114,13 @@ it('opens a deep link using the same persisted run after a router reload', async
     .toEqual(['Running', 'Completed'])
 })
 
-it('uses the live chat name and shows existing usage and the chat link in detail', () => {
+it('uses the live chat name and shows existing usage and the chat link in detail', async () => {
   const onOpenChat = vi.fn()
   const view = (selection: string) => (
     <MantineProvider><RunHistoryContent runs={[run]} selection={selection} onSelect={vi.fn()} onOpenChat={onOpenChat} /></MantineProvider>
   )
   const { rerender } = render(view('list'))
+  expect(await screen.findByText('First prompt')).toBeTruthy()
   expect(screen.getByText('Current chat')).toBeTruthy()
   expect(screen.queryByText('Untitled')).toBeNull()
   session.name = 'Renamed chat'
@@ -119,6 +129,24 @@ it('uses the live chat name and shows existing usage and the chat link in detail
   expect(screen.getByText('42')).toBeTruthy()
   fireEvent.click(screen.getByRole('button', { name: 'Open in chat' }))
   expect(onOpenChat).toHaveBeenCalledWith(run.sessionId)
+})
+
+it('lists distinct first-line prompts and distinct admission outcomes for the same chat', async () => {
+  const admission = (sequence: number, toolCallId: string, outcome: 'denied' | 'approved'): Run['events'][number] => ({
+    kind: 'tool-admission', sequence, at: 5000, admission: { tool: 'run_command', toolCallId, outcome, actionClass: 'read' },
+  })
+  const first: Run = {
+    ...run,
+    events: [...run.events, admission(4, 'denied', 'denied'), admission(5, 'denied', 'denied')],
+  }
+  const second: Run = {
+    ...run, id: 'run2', userMessageId: 'send2',
+    events: [...run.events, admission(4, 'one', 'approved'), admission(5, 'two', 'approved')],
+  }
+  render(<MantineProvider><RunHistoryContent runs={[first, second]} selection="list" onSelect={vi.fn()} /></MantineProvider>)
+  expect(await screen.findByRole('button', { name: /First prompt.*Current chat.*Completed.*1 denied/ })).toBeTruthy()
+  expect(await screen.findByRole('button', { name: /Second prompt.*Current chat.*Completed.*2 approvals/ })).toBeTruthy()
+  expect(screen.queryByText('More detail')).toBeNull()
 })
 
 it('ticks in minutes and seconds while active', () => {

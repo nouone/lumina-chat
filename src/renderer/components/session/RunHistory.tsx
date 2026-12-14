@@ -3,6 +3,8 @@ import { IconArrowLeft, IconCheck, IconClockPause, IconPointFilled, IconX } from
 import { defaultParseSearch, defaultStringifySearch, useRouter, useRouterState } from '@tanstack/react-router'
 import { useEffect, useState } from 'react'
 import { useTranslation } from 'react-i18next'
+import { getMessageText } from '@shared/utils/message'
+import { rendererApplication } from '@/app/renderer-application'
 import { useSessionPresentation } from '@/hooks/useSessionPresentation'
 import { isRunActive, type Run, type RunEventKind, type RunStatus } from '@/storage/RunLedger'
 import { initializeRunLedger } from '@/stores/run-history'
@@ -197,14 +199,39 @@ function RunDetail({ run, onOpenChat }: { run: Run; onOpenChat?: (sessionId: str
 
 function RunHistoryRow({ run, onSelect }: { run: Run; onSelect: (id: string) => void }) {
   const { t } = useTranslation()
-  const { header, isFetching } = useSessionPresentation(run.sessionId)
+  const { sessionId, userMessageId } = run
+  const { header, isFetching } = useSessionPresentation(sessionId)
+  const [prompt, setPrompt] = useState<string>()
+  useEffect(() => {
+    let current = true
+    void rendererApplication.sessions.readSessionMessages({ sessionId, messageIds: [userMessageId] }).then((source) => {
+      const message = source?.messages.find(({ id, role }) => id === userMessageId && role === 'user')
+      if (current && message) {
+        setPrompt(getMessageText(message, false, false).trim().split(/[\r\n]/, 1)[0].trim())
+      }
+    }).catch(() => {})
+    return () => { current = false }
+  }, [sessionId, userMessageId])
+
+  const denied = new Set<string>()
+  const approved = new Set<string>()
+  for (const { admission } of run.events) {
+    if (admission?.outcome === 'denied' || admission?.outcome === 'approval-denied') denied.add(admission.toolCallId)
+    if (admission?.outcome === 'approved') approved.add(admission.toolCallId)
+  }
   return (
-    <Button variant="default" justify="space-between" h="auto" py="xs" onClick={() => onSelect(run.id)}>
-      <Group gap="xs">
-        <RunStatusLabel state={run.status} />
-        <Text size="sm">{header?.name || (isFetching ? t('Loading chat…') : t('Chat unavailable'))}</Text>
-        <Text size="xs" c="dimmed">{new Date(run.startedAt).toLocaleString()}</Text>
-      </Group>
+    <Button variant="default" justify="flex-start" h="auto" py="xs" onClick={() => onSelect(run.id)}
+      styles={{ label: { width: '100%', minWidth: 0 } }}>
+      <Stack gap={3} w="100%" maw="100%">
+        <Text size="sm" fw={600} truncate>{prompt || t('Prompt unavailable')}</Text>
+        <Text size="xs" c="dimmed" truncate>{header?.name || (isFetching ? t('Loading chat…') : t('Chat unavailable'))}</Text>
+        <Group gap="xs">
+          <RunStatusLabel state={run.status} />
+          {denied.size > 0 && <Text size="xs">{t('· {{count}} denied', { count: denied.size })}</Text>}
+          {approved.size > 0 && <Text size="xs">{(approved.size === 1 ? t('· 1 approval') : t('· {{count}} approvals', { count: approved.size }))}</Text>}
+          <Text size="xs" c="dimmed" ml="auto">{new Date(run.startedAt).toLocaleString()}</Text>
+        </Group>
+      </Stack>
     </Button>
   )
 }
