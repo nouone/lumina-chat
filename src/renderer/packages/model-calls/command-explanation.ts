@@ -1,9 +1,10 @@
-import { validatedToolSchema } from '@shared/validated-tool-schema'
+import type { BasicChatAuxiliaryTool } from '@shared/basic-chat-runs'
 import type { Message, MessageContentToolCallPart, SessionSettings } from '@shared/types'
+import { validatedToolSchema } from '@shared/validated-tool-schema'
 import type { ToolSet } from 'ai'
 import { z } from 'zod'
-import { createModel } from '@/adapters'
 import { languageNameMap } from '@/i18n/locales'
+import { createHostAwareModel } from '@/packages/host-auxiliary-generation'
 import { convertToModelMessages } from '@/packages/model-calls/message-utils'
 import { settingsStore } from '@/stores/settingsStore'
 
@@ -24,38 +25,45 @@ export interface CommandExplanationResult {
   safe: boolean
 }
 
+/** Portable JSON schema; the host validates model input against the same contract. */
+export const COMMAND_ASSESSMENT_TOOL_SCHEMA: BasicChatAuxiliaryTool = {
+  name: COMMAND_ASSESSMENT_TOOL_NAME,
+  description: 'Submit the required safety assessment for the shell command. This is the only valid way to answer.',
+  inputSchema: {
+    type: 'object',
+    properties: {
+      decision: {
+        type: 'string',
+        enum: ['approve', 'review'],
+        description:
+          'Use approve only when the command is clearly safe to run automatically and matches the user request. Otherwise use review.',
+      },
+      summary: {
+        type: 'string',
+        maxLength: 500,
+        description: 'One short sentence explaining what the command does, in the requested language.',
+      },
+      reason: {
+        type: 'string',
+        maxLength: 500,
+        description: 'A few words explaining why it can be approved automatically or needs review.',
+      },
+      riskFlags: {
+        type: 'array',
+        maxItems: COMMAND_RISK_FLAGS.length,
+        items: { type: 'string', enum: [...COMMAND_RISK_FLAGS] },
+        description: 'Use an empty array only for approve. Include every applicable risk for review.',
+      },
+    },
+    required: ['decision', 'summary', 'reason', 'riskFlags'],
+    additionalProperties: false,
+  },
+}
+
 const commandAssessmentTools: ToolSet = {
   [COMMAND_ASSESSMENT_TOOL_NAME]: {
-    description: 'Submit the required safety assessment for the shell command. This is the only valid way to answer.',
-    inputSchema: validatedToolSchema({
-      type: 'object',
-      properties: {
-        decision: {
-          type: 'string',
-          enum: ['approve', 'review'],
-          description:
-            'Use approve only when the command is clearly safe to run automatically and matches the user request. Otherwise use review.',
-        },
-        summary: {
-          type: 'string',
-          maxLength: 500,
-          description: 'One short sentence explaining what the command does, in the requested language.',
-        },
-        reason: {
-          type: 'string',
-          maxLength: 500,
-          description: 'A few words explaining why it can be approved automatically or needs review.',
-        },
-        riskFlags: {
-          type: 'array',
-          maxItems: COMMAND_RISK_FLAGS.length,
-          items: { type: 'string', enum: [...COMMAND_RISK_FLAGS] },
-          description: 'Use an empty array only for approve. Include every applicable risk for review.',
-        },
-      },
-      required: ['decision', 'summary', 'reason', 'riskFlags'],
-      additionalProperties: false,
-    }),
+    description: COMMAND_ASSESSMENT_TOOL_SCHEMA.description,
+    inputSchema: validatedToolSchema(COMMAND_ASSESSMENT_TOOL_SCHEMA.inputSchema),
   },
 }
 
@@ -114,7 +122,11 @@ export async function generateCommandExplanation(
   signal?: AbortSignal
 ): Promise<CommandExplanationResult> {
   throwIfAborted(signal)
-  const model = await createModel(settings)
+  const model = await createHostAwareModel(settings, {
+    purpose: 'commandAssessment',
+    tools: [COMMAND_ASSESSMENT_TOOL_SCHEMA],
+    maxSteps: 1,
+  })
   if (!model.isSupportSystemMessage()) {
     throw new Error('Command safety assessment requires system message support')
   }

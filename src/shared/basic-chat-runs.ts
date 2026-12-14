@@ -5,6 +5,7 @@ export const BASIC_CHAT_RUNS = {
   send: 'basic-chat:send',
   read: 'basic-chat:read',
   cancel: 'basic-chat:cancel',
+  auxiliary: 'basic-chat:auxiliary',
 } as const
 
 export interface BasicChatSelection {
@@ -33,6 +34,34 @@ export interface BasicChatSession {
   runs: BasicChatRun[]
 }
 
+export type BasicChatAuxiliaryPurpose = 'autoTitle' | 'summary' | 'commandAssessment'
+
+export interface BasicChatAuxiliaryTool {
+  name: string
+  description?: string
+  /** Portable JSON schema; the host validates model input against it. */
+  inputSchema: Record<string, unknown>
+}
+
+/** A credential-bearing auxiliary model call (title, summary, command assessment). */
+export interface BasicChatAuxiliaryCommand {
+  /** Stable per-operation identity; when absent the host mints one. Cancel uses it. */
+  operationId?: string
+  purpose: BasicChatAuxiliaryPurpose
+  sessionId?: string
+  /** Explicit provider/model selection; when absent the host resolves its default. */
+  selection?: BasicChatSelection
+  messages: { role: 'system' | 'user' | 'assistant'; content: string }[]
+  tools?: BasicChatAuxiliaryTool[]
+  maxSteps?: number
+}
+
+export interface BasicChatAuxiliaryResult {
+  id: string
+  text: string
+  toolCalls: { toolName: string; args: unknown }[]
+}
+
 export interface BasicChatRead {
   session: BasicChatSession
   revision: number | null
@@ -51,6 +80,4 @@ export const basicChatStorageRequest = 'basic-chat-storage:request'
 export const basicChatStorageResponse = 'basic-chat-storage:response'
 export const basicChatStorageReady = 'basic-chat-storage:ready'
 
-export type BasicChatStorageRequest =
-  | { type: 'inventory' }
-  | { type: 'read'; sessionId: string }
+export type BasicChatStorageRequest = { type: 'inventory' } | { type: 'read'; sessionId: string }

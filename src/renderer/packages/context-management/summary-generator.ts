@@ -1,13 +1,13 @@
 import { readBudgetedText } from '@shared/models/budgeted-text'
 import { isExpectedGenerationError } from '@shared/models/error-classification'
 import type { Language, Message, ModelProvider, SessionSettings, Settings } from '@shared/types'
-import { createModel } from '@/adapters'
 import { languageNameMap } from '@/i18n/locales'
+import { createHostAwareModel } from '@/packages/host-auxiliary-generation'
 import { generateText } from '@/packages/model-calls'
 import { convertToModelMessages } from '@/packages/model-calls/message-utils'
 import * as promptFormat from '@/packages/prompts'
-import * as settingActions from '@/stores/settingActions'
 import { createRelatedRunInferenceBudget } from '@/stores/run-inference-budget'
+import * as settingActions from '@/stores/settingActions'
 import { settingsStore } from '@/stores/settingsStore'
 import { reportError } from '@/utils/sentry'
 
@@ -38,7 +38,7 @@ export async function generateSummary(options: SummaryGeneratorOptions): Promise
   const settings = buildModelSettings(globalSettings, sessionSettings)
 
   try {
-    const model = await createModel(settings)
+    const model = await createHostAwareModel(settings, { purpose: 'summary' })
 
     const promptMessages = promptFormat.summarizeConversation(messages, languageName, options.prompt)
     const result = await generateText(model, promptMessages)
@@ -144,19 +144,31 @@ export async function generateSummaryWithStream(options: StreamingSummaryOptions
   const settings = buildModelSettings(globalSettings, sessionSettings)
 
   try {
-    const model = await createModel(settings)
+    const model = await createHostAwareModel(settings, { purpose: 'summary' })
 
     const promptMessages = promptFormat.summarizeConversation(messages, languageName, options.prompt)
     const coreMessages = await convertToModelMessages(promptMessages, { modelSupportVision: model.isSupportVision() })
 
-    const budget = settings.provider && settings.modelId
-      ? await createRelatedRunInferenceBudget(sessionId, settings.provider, settings.modelId, globalSettings.providers?.[settings.provider]?.apiHost, {
-          replyId: options.budgetReplyId,
-          userMessageIds: options.budgetUserMessageId ? [options.budgetUserMessageId] : undefined,
-        })
-      : undefined
+    const budget =
+      settings.provider && settings.modelId
+        ? await createRelatedRunInferenceBudget(
+            sessionId,
+            settings.provider,
+            settings.modelId,
+            globalSettings.providers?.[settings.provider]?.apiHost,
+            {
+              replyId: options.budgetReplyId,
+              userMessageIds: options.budgetUserMessageId ? [options.budgetUserMessageId] : undefined,
+            }
+          )
+        : undefined
     if (budget) {
-      const summary = await readBudgetedText(model, coreMessages, { sessionId, signal: options.abortSignal, inferenceBudget: budget }, onStreamUpdate)
+      const summary = await readBudgetedText(
+        model,
+        coreMessages,
+        { sessionId, signal: options.abortSignal, inferenceBudget: budget },
+        onStreamUpdate
+      )
       return { success: true, summary: summary.replace(/<think>.*?<\/think>/gs, '').trim() }
     }
     const result = await model.chat(coreMessages, {

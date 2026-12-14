@@ -1,11 +1,20 @@
 import { randomUUID } from 'node:crypto'
 import { createInitialState, processStreamChunk, withSessionGenerationLock } from '@chatbox/core/generation'
-import type { BasicChatRun, BasicChatSelection, BasicChatSession, BasicChatStorage } from '@shared/basic-chat-runs'
+import { validatedToolSchema } from '@chatbox/core/mcp/schema'
+import type {
+  BasicChatAuxiliaryCommand,
+  BasicChatAuxiliaryPurpose,
+  BasicChatAuxiliaryResult,
+  BasicChatRun,
+  BasicChatSelection,
+  BasicChatSession,
+  BasicChatStorage,
+} from '@shared/basic-chat-runs'
 import type { InferenceScheduler } from '@shared/inference/local-scheduler'
 import type { ModelInterface } from '@shared/models/types'
-import { createMessage } from '@shared/types'
+import { createMessage, type MessageContentParts } from '@shared/types'
 import { getMessageText } from '@shared/utils/message'
-import type { ModelMessage } from 'ai'
+import type { ModelMessage, ToolSet } from 'ai'
 import { z } from 'zod'
 
 const readId = z
@@ -34,6 +43,51 @@ const commandSchema = z
     suppressDesktopAutoRead: z.boolean().optional(),
   })
   .strict()
+const auxiliaryCommandSchema = z
+  .object({
+    operationId: readId.optional(),
+    purpose: z.enum(['autoTitle', 'summary', 'commandAssessment']),
+    sessionId: sessionIdSchema.optional(),
+    selection: selectionSchema.optional(),
+    messages: z
+      .array(
+        z.object({
+          role: z.enum(['system', 'user', 'assistant']),
+          content: z.string().max(100_000),
+        })
+      )
+      .min(1)
+      .max(64),
+    tools: z
+      .array(
+        z.object({
+          name: z.string().trim().min(1).max(128),
+          description: z.string().max(2000).optional(),
+          inputSchema: z.record(z.string(), z.unknown()),
+        })
+      )
+      .max(8)
+      .optional(),
+    maxSteps: z.number().int().min(1).max(4).optional(),
+  })
+  .strict()
+
+const auxiliaryPriority: Record<BasicChatAuxiliaryPurpose, 'interactive' | 'scheduled'> = {
+  autoTitle: 'interactive',
+  summary: 'scheduled',
+  commandAssessment: 'interactive',
+}
+
+function buildAuxiliaryTools(tools: NonNullable<BasicChatAuxiliaryCommand['tools']>): ToolSet {
+  const toolset: ToolSet = {}
+  for (const tool of tools) {
+    toolset[tool.name] = {
+      ...(tool.description ? { description: tool.description } : {}),
+      inputSchema: validatedToolSchema(tool.inputSchema),
+    }
+  }
+  return toolset
+}
 
 interface BasicChatProvider {
   model: Pick<ModelInterface, 'chatStream'>
@@ -47,7 +101,10 @@ export class BasicChatRunService {
     private readonly store: BasicChatStorage,
     private readonly scheduler: InferenceScheduler,
     private readonly resolveProvider: (selection: BasicChatSelection) => Promise<BasicChatProvider>,
-    private readonly reportError: (error: unknown) => void
+    private readonly reportError: (error: unknown) => void,
+    private readonly resolveAuxiliarySelection: (
+      purpose: BasicChatAuxiliaryPurpose
+    ) => BasicChatSelection | undefined = () => undefined
   ) {}
 
   async create(raw: unknown): Promise<BasicChatSession> {
@@ -125,6 +182,91 @@ export class BasicChatRunService {
       else reject(error)
     })
     return await admission
+  }
+
+  /**
+   * Runs one credential-bearing auxiliary model call (auto title, context
+   * summary or command assessment) on the main side. The operation takes one
+   * scheduler permit like an admitted run; cancellation propagates to the
+   * transport and the terminal state is this call's result or failure. Model
+   * objects, JS callbacks and tool closures stay in the owning process: only
+   * portable prompt data and JSON tool schemas cross the boundary.
+   */
+  async auxiliary(raw: unknown): Promise<BasicChatAuxiliaryResult> {
+    const command = auxiliaryCommandSchema.parse(raw)
+    const operationId = command.operationId ?? randomUUID()
+    const selection = command.selection ?? this.resolveAuxiliarySelection(command.purpose)
+    if (!selection) throw new Error('No auxiliary model is configured')
+    const provider = await this.resolveProvider(selection)
+    const controller = new AbortController()
+    this.active.set(operationId, controller)
+    let handle: ReturnType<InferenceScheduler['enqueue']> | undefined
+    const cancelQueued = () => {
+      if (handle?.status().state === 'queued') handle.cancel()
+    }
+    try {
+      this.scheduler.registerProvider(selection.provider, { concurrency: provider.concurrency })
+      handle = this.scheduler.enqueue({
+        priority: auxiliaryPriority[command.purpose],
+        providerId: selection.provider,
+        model: selection.modelId,
+        sessionKey: `auxiliary-${operationId}`,
+      })
+      controller.signal.addEventListener('abort', cancelQueued, { once: true })
+      await handle.whenRunning()
+      controller.signal.throwIfAborted()
+      const tools = command.tools?.length ? buildAuxiliaryTools(command.tools) : undefined
+      const stream = provider.model.chatStream(
+        command.messages.map(({ role, content }) => ({ role, content })),
+        {
+          sessionId: command.sessionId,
+          signal: controller.signal,
+          agentMode: false,
+          ...(tools ? { tools, maxSteps: command.maxSteps ?? 1 } : {}),
+        }
+      )
+      let state = createInitialState()
+      const callbacks = {
+        onFileReceived: () => Promise.reject(new Error('Auxiliary chat does not support generated attachments')),
+      }
+      for await (const part of stream) {
+        controller.signal.throwIfAborted()
+        if (part.type === 'error') throw part.error
+        if (part.type === 'finish' && part.finishReason === 'error')
+          throw new Error('Provider reported a failed response')
+        if (
+          part.type !== 'text-start' &&
+          part.type !== 'text-delta' &&
+          part.type !== 'text-end' &&
+          part.type !== 'tool-call' &&
+          part.type !== 'finish'
+        ) {
+          continue
+        }
+        const result = await processStreamChunk(part, state, callbacks)
+        state = result.state
+      }
+      controller.signal.throwIfAborted()
+      const text = state.contentParts
+        .filter((part): part is Extract<MessageContentParts[number], { type: 'text' }> => part.type === 'text')
+        .map((part) => part.text)
+        .join('')
+      const toolCalls = state.contentParts
+        .filter(
+          (part): part is Extract<MessageContentParts[number], { type: 'tool-call' }> => part.type === 'tool-call'
+        )
+        .map((part) => ({ toolName: part.toolName, args: part.args }))
+      return { id: operationId, text, toolCalls }
+    } catch (error) {
+      if (controller.signal.aborted) throw new Error('Auxiliary generation canceled')
+      // Failures reach the caller as safe categories only; detail goes to the host log.
+      this.reportError(error)
+      throw new Error('Auxiliary generation failed')
+    } finally {
+      controller.signal.removeEventListener('abort', cancelQueued)
+      this.active.delete(operationId)
+      handle?.markTerminated()
+    }
   }
 
   private async generate(

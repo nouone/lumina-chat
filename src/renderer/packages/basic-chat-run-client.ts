@@ -1,5 +1,7 @@
 import {
   BASIC_CHAT_RUNS,
+  type BasicChatAuxiliaryCommand,
+  type BasicChatAuxiliaryResult,
   type BasicChatCommand,
   type BasicChatRun,
   type BasicChatSelection,
@@ -22,6 +24,10 @@ export function createBasicChatRunClient(invoke: (channel: string, payload: unkn
     },
     cancel(runId: string): Promise<boolean> {
       return invoke(BASIC_CHAT_RUNS.cancel, runId) as Promise<boolean>
+    },
+    /** A credential-bearing auxiliary call (auto title, summary, command assessment). */
+    auxiliary(command: BasicChatAuxiliaryCommand): Promise<BasicChatAuxiliaryResult> {
+      return invoke(BASIC_CHAT_RUNS.auxiliary, command) as Promise<BasicChatAuxiliaryResult>
     },
   }
 }

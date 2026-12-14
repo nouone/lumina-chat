@@ -1,3 +1,4 @@
+import { BASIC_CHAT_RUNS } from '@shared/basic-chat-runs'
 import type { SessionSettings } from '@shared/types'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
@@ -11,7 +12,16 @@ vi.mock('@/adapters', () => ({
 }))
 
 vi.mock('@/packages/model-calls/message-utils', () => ({
-  convertToModelMessages: vi.fn(async (messages: unknown) => messages),
+  convertToModelMessages: vi.fn(
+    async (messages: Array<{ role: string; contentParts?: Array<{ type: string; text?: string }> }>) =>
+      messages.map((message) => ({
+        role: message.role,
+        content: (message.contentParts ?? [])
+          .filter((part) => part.type === 'text')
+          .map((part) => part.text ?? '')
+          .join(''),
+      }))
+  ),
 }))
 
 vi.mock('@/stores/settingsStore', () => ({
@@ -110,6 +120,48 @@ describe('command safety assessment', () => {
 
     expect(assessment).not.toBeNull()
     expect(assessment && isCommandAssessmentSafe(assessment)).toBe(false)
+  })
+
+  it('routes the assessment through the named main operation when main-host mediation is on', async () => {
+    const invoke = vi.fn(async () => ({
+      id: 'op-1',
+      text: '',
+      toolCalls: [
+        {
+          toolName: 'submit_command_assessment',
+          args: {
+            decision: 'approve',
+            summary: 'Creates a file.',
+            reason: 'Safe and reversible.',
+            riskFlags: [],
+          },
+        },
+      ],
+    }))
+    vi.stubGlobal('window', { electronAPI: { mainInferenceScheduling: true, invoke } })
+    try {
+      await expect(
+        generateCommandExplanation({} as SessionSettings, 'session-1', 'touch /tmp/a', 'create a temporary file')
+      ).resolves.toEqual({
+        explanation: 'Creates a file.\n✅ Safe and reversible.',
+        safe: true,
+      })
+      expect(invoke).toHaveBeenCalledWith(
+        BASIC_CHAT_RUNS.auxiliary,
+        expect.objectContaining({
+          purpose: 'commandAssessment',
+          sessionId: 'session-1',
+          messages: expect.arrayContaining([
+            expect.objectContaining({ role: 'system' }),
+            expect.objectContaining({ role: 'user', content: expect.stringContaining('touch /tmp/a') }),
+          ]),
+          tools: [expect.objectContaining({ name: 'submit_command_assessment' })],
+          maxSteps: 1,
+        })
+      )
+    } finally {
+      vi.unstubAllGlobals()
+    }
   })
 
   it('rejects missing, duplicate, or invalid assessment tool calls', async () => {

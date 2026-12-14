@@ -1,16 +1,27 @@
-import { app } from 'electron'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
+import { app } from 'electron'
 import { getModel } from '../../shared/models'
+import { ApiError, BaseError, NetworkError } from '../../shared/models/errors'
 import type { ModelInterface } from '../../shared/models/types'
+import { assertAllowedNetworkUrl } from '../../shared/network-privacy'
 import { createAfetch } from '../../shared/request/request'
-import type { SessionSettings } from '../../shared/types'
+import type { RemoteConfig, SessionSettings } from '../../shared/types'
 import type { ApiRequestOptions, ModelDependencies } from '../../shared/types/adapters'
-import { desktopSettings, getConfig } from '../store-node'
-import { getOAuthProvider } from '../oauth/registry'
 import { isSubscriptionUrl, subscriptionFetch } from '../chatgpt-subscription-electron'
+import { desktopSessionFetch, mainFetch } from '../main-fetch'
+import { getOAuthProvider } from '../oauth/registry'
+import { desktopSettings, getConfig } from '../store-node'
 import { sentry } from './sentry'
+
+function requestOrigin(url: string): string {
+  try {
+    return new URL(url).origin
+  } catch {
+    return 'unknown'
+  }
+}
 
 export async function createModelDependencies(
   useSettingsOAuth = desktopSettings.protectsCredentials
@@ -55,21 +66,54 @@ export async function createModelDependencies(
       ): Promise<Response> => {
         return afetch(url, init, options)
       },
-      async apiRequest(options: ApiRequestOptions) {
-        if (isSubscriptionUrl(options.url)) {
-          return subscriptionFetch(options.url, {
-            method: options.method,
-            body: options.body,
-            signal: options.signal as AbortSignal | undefined,
+      // Parity with the renderer's utils/request.ts#doRequest: subscription routes
+      // keep the main-owned subscription transport, the proxy branch rides the
+      // Electron session network stack (the same path desktop direct requests use),
+      // and the direct branch uses the default main stack. Both branches share the
+      // retry and HTTP-error behavior below.
+      async apiRequest(options: ApiRequestOptions): Promise<Response> {
+        const { url, method = 'GET', headers, body, signal, retry = 3, useProxy = false } = options
+        if (isSubscriptionUrl(url)) {
+          return subscriptionFetch(url, {
+            method,
+            body,
+            signal: signal as AbortSignal | undefined,
           })
         }
-        const response = await fetch(options.url, {
-          method: options.method || 'GET',
-          headers: options.headers,
-          body: options.body,
-          signal: options.signal as RequestInit['signal'],
-        })
-        return response
+        assertAllowedNetworkUrl(url)
+        const requestHeaders = new Headers(headers)
+        if (!requestHeaders.has('Content-Type')) requestHeaders.set('Content-Type', 'application/json')
+        const transport = useProxy ? desktopSessionFetch : mainFetch
+        let requestError: BaseError | null = null
+        for (let attempt = 0; attempt <= retry; attempt++) {
+          try {
+            const response = await transport(url, {
+              method,
+              headers: requestHeaders,
+              body,
+              signal: signal as RequestInit['signal'],
+            })
+            if (!response.ok) {
+              const responseBody = await response.text().catch(() => null)
+              // Upstream responses are reported as ApiError without retrying; the
+              // renderer's doRequest treats them the same way.
+              throw new ApiError(
+                `Status Code ${response.status}`,
+                responseBody ?? undefined,
+                response.status,
+                undefined,
+                response.headers.get('retry-after') ?? undefined
+              )
+            }
+            return response
+          } catch (error) {
+            if (error instanceof ApiError || (error instanceof Error && error.name === 'AbortError')) throw error
+            requestError =
+              error instanceof BaseError ? error : new NetworkError((error as Error).message, requestOrigin(url))
+            if (attempt < retry) await new Promise((resolve) => setTimeout(resolve, 500))
+          }
+        }
+        throw requestError ?? new Error('Unknown error')
       },
     },
     sentry,
@@ -89,9 +133,11 @@ export async function createModelDependencies(
           },
         }
       : {}),
-    getRemoteConfig: () => {
-      // Main-process remote config, not needed for now
-      throw new Error('Not implemented')
+    getRemoteConfig: (): RemoteConfig => {
+      // Vendor remote config is disabled in Lumina. Mirror the renderer's
+      // packages/remote.ts#getRemoteConfig stub so shared model code sees the
+      // same shape on both hosts without a network round trip.
+      return { setting_chatboxai_first: false } as RemoteConfig
     },
   }
 }

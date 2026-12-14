@@ -1,3 +1,4 @@
+import { BASIC_CHAT_RUNS } from '@shared/basic-chat-runs'
 import type { Message } from '@shared/types'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
@@ -56,5 +57,23 @@ describe('generateSummaryWithStream', () => {
     ).resolves.toMatchObject({ success: true, summary: 'Summary' })
 
     expect(chatMock).toHaveBeenCalledWith(expect.any(Array), expect.objectContaining({ sessionId: 'session-1' }))
+  })
+
+  it('routes the summary through the named main operation when main-host mediation is on', async () => {
+    const invoke = vi.fn(async () => ({ id: 'op-1', text: 'Main-host summary', toolCalls: [] }))
+    vi.stubGlobal('window', { electronAPI: { mainInferenceScheduling: true, invoke } })
+    try {
+      const messages: Message[] = [{ id: 'u1', role: 'user', contentParts: [{ type: 'text', text: 'Conversation' }] }]
+      await expect(
+        generateSummaryWithStream({ sessionId: 'session-9', messages, language: 'en' })
+      ).resolves.toMatchObject({ success: true, summary: 'Main-host summary' })
+      expect(invoke).toHaveBeenCalledWith(
+        BASIC_CHAT_RUNS.auxiliary,
+        expect.objectContaining({ purpose: 'summary', sessionId: 'session-9' })
+      )
+      expect(createModelMock).not.toHaveBeenCalled()
+    } finally {
+      vi.unstubAllGlobals()
+    }
   })
 })

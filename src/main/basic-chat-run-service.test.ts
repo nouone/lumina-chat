@@ -7,13 +7,13 @@ import { MessageChannel } from 'node:worker_threads'
 import { SessionEventBus, SessionService, SessionWriteCoordinator } from '@chatbox/core/application/session'
 import { createChatQueryClient, SessionQueryBridge } from '@chatbox/react'
 import { BASIC_CHAT_RUNS } from '@shared/basic-chat-runs'
+import { BasicChatSessionRows } from '@shared/basic-chat-session-rows'
 import { InferenceScheduler } from '@shared/inference/local-scheduler'
 import type { ChatStreamOptions, ModelStreamPart } from '@shared/models/types'
 import { createMessage } from '@shared/types'
 import type { ModelMessage } from 'ai'
 import { IDBFactory } from 'fake-indexeddb'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { BasicChatSessionRows } from '@shared/basic-chat-session-rows'
 import { CurrentSessionRepository } from '@/adapters/CurrentSessionRepository'
 import { createBasicChatRunClient } from '@/packages/basic-chat-run-client'
 import { IndexedDBSessionMetaStorage } from '@/storage/SessionMetaStorage'
@@ -34,7 +34,10 @@ afterEach(() => {
 
 async function setup(
   chatStream: (prompt: ModelMessage[], options: ChatStreamOptions) => AsyncGenerator<ModelStreamPart>,
-  concurrency = 1
+  concurrency = 1,
+  resolveAuxiliarySelection?: (
+    purpose: 'autoTitle' | 'summary' | 'commandAssessment'
+  ) => { provider: string; modelId: string } | undefined
 ) {
   vi.stubGlobal('indexedDB', new IDBFactory())
   function openRows() {
@@ -58,7 +61,7 @@ async function setup(
   const enqueues = vi.spyOn(scheduler, 'enqueue')
   const resolve = vi.fn(async () => ({ model: { chatStream }, concurrency }))
   const report = vi.fn()
-  const service = new BasicChatRunService(store, scheduler, resolve, report)
+  const service = new BasicChatRunService(store, scheduler, resolve, report, resolveAuxiliarySelection)
   const session = await service.create(selection)
   return { service, session, store, repository, openRows, transcript, hostEvents, scheduler, enqueues, resolve, report }
 }
@@ -70,6 +73,7 @@ function connect(service: BasicChatRunService) {
     [BASIC_CHAT_RUNS.send]: (value: unknown) => service.send(value),
     [BASIC_CHAT_RUNS.read]: (value: unknown) => service.read(value),
     [BASIC_CHAT_RUNS.cancel]: (value: unknown) => service.cancel(value),
+    [BASIC_CHAT_RUNS.auxiliary]: (value: unknown) => service.auxiliary(value),
   }
   port1.on('message', async ({ id, channel, payload }) => {
     try {
@@ -385,6 +389,140 @@ describe('main-host basic chat', () => {
     )
     expect((await service.read(session.id))?.runs).toHaveLength(1)
     expect(resolve).not.toHaveBeenCalled()
+  })
+
+  it('runs an auxiliary operation on one permit and collects streamed text and tool calls', async () => {
+    const provider = vi.fn(async function* (_prompt: ModelMessage[], _options: ChatStreamOptions) {
+      yield text('Draft ')
+      yield text('title')
+      yield {
+        type: 'tool-call',
+        toolCallId: 'call-1',
+        toolName: 'submit_command_assessment',
+        input: { decision: 'approve', riskFlags: [] },
+      } as ModelStreamPart
+      yield { type: 'finish', finishReason: 'stop' } as ModelStreamPart
+    })
+    const resolveAuxiliarySelection = vi.fn(() => selection)
+    const { service, enqueues, resolve, report } = await setup(provider, 1, resolveAuxiliarySelection)
+    const result = await service.auxiliary({
+      purpose: 'commandAssessment',
+      messages: [
+        { role: 'system', content: 'Assess the command.' },
+        { role: 'user', content: 'ls' },
+      ],
+      tools: [
+        {
+          name: 'submit_command_assessment',
+          description: 'Submit the safety assessment.',
+          inputSchema: {
+            type: 'object',
+            properties: { decision: { type: 'string' }, riskFlags: { type: 'array' } },
+            required: ['decision', 'riskFlags'],
+            additionalProperties: false,
+          },
+        },
+      ],
+    })
+    expect(result).toMatchObject({
+      text: 'Draft title',
+      toolCalls: [{ toolName: 'submit_command_assessment', args: { decision: 'approve', riskFlags: [] } }],
+    })
+    expect(result.id).toMatch(/^[0-9a-f-]{36}$/)
+    expect(resolveAuxiliarySelection).toHaveBeenCalledWith('commandAssessment')
+    expect(resolve).toHaveBeenCalledWith(selection)
+    expect(report).not.toHaveBeenCalled()
+    expect(enqueues).toHaveBeenCalledOnce()
+    const spec = enqueues.mock.calls[0][0]
+    expect(spec).toMatchObject({
+      priority: 'interactive',
+      providerId: selection.provider,
+      model: selection.modelId,
+    })
+    expect(spec.sessionKey).toMatch(/^auxiliary-/)
+    expect(enqueues.mock.results[0].value.status().state).toBe('done')
+    const [prompt, streamOptions] = provider.mock.calls[0]
+    expect(prompt).toEqual([
+      { role: 'system', content: 'Assess the command.' },
+      { role: 'user', content: 'ls' },
+    ])
+    expect(streamOptions).toMatchObject({ agentMode: false, maxSteps: 1 })
+    expect(streamOptions.signal).toBeInstanceOf(AbortSignal)
+    expect(streamOptions.tools).toBeDefined()
+  })
+
+  it('honors an explicit auxiliary selection and skips the fallback resolver', async () => {
+    const provider = vi.fn(async function* () {
+      yield await Promise.resolve(text('Summary body'))
+    })
+    const resolveAuxiliarySelection = vi.fn(() => selection)
+    const { service, resolve } = await setup(provider, 1, resolveAuxiliarySelection)
+    const result = await service.auxiliary({
+      purpose: 'summary',
+      selection: { provider: 'other-provider', modelId: 'other-model' },
+      messages: [{ role: 'user', content: 'Summarize this conversation.' }],
+    })
+    expect(result.text).toBe('Summary body')
+    expect(resolveAuxiliarySelection).not.toHaveBeenCalled()
+    expect(resolve).toHaveBeenCalledWith({ provider: 'other-provider', modelId: 'other-model' })
+  })
+
+  it('cancels an in-flight auxiliary operation and releases its permit', async () => {
+    const unwind = gate()
+    const provider = vi.fn(async function* () {
+      yield text('started')
+      await unwind.promise
+      yield text(' more')
+    })
+    const { service, enqueues } = await setup(provider, 1, () => selection)
+    const operationId = randomUUID()
+    const pending = service.auxiliary({
+      operationId,
+      purpose: 'autoTitle',
+      messages: [{ role: 'user', content: 'Name this chat.' }],
+    })
+    await vi.waitFor(() => expect(provider).toHaveBeenCalled())
+    expect(service.cancel(operationId)).toBe(true)
+    unwind.resolve()
+    await expect(pending).rejects.toThrow('Auxiliary generation canceled')
+    expect(enqueues).toHaveBeenCalledOnce()
+    expect(enqueues.mock.results[0].value.status().state).toBe('done')
+    await vi.waitFor(() => expect(service.hasActiveRuns()).toBe(false))
+  })
+
+  it('reports explicit failures for unavailable auxiliary dependencies', async () => {
+    const unconfigured = await setup(async function* () {})
+    await expect(
+      unconfigured.service.auxiliary({
+        purpose: 'summary',
+        messages: [{ role: 'user', content: 'Summarize.' }],
+      })
+    ).rejects.toThrow('No auxiliary model is configured')
+    expect(unconfigured.resolve).not.toHaveBeenCalled()
+    expect(unconfigured.report).not.toHaveBeenCalled()
+
+    const unavailable = await setup(async function* () {})
+    unavailable.resolve.mockRejectedValueOnce(new Error('Model unavailable'))
+    await expect(
+      unavailable.service.auxiliary({
+        purpose: 'autoTitle',
+        selection,
+        messages: [{ role: 'user', content: 'Name this chat.' }],
+      })
+    ).rejects.toThrow('Model unavailable')
+
+    const failing = await setup(async function* () {
+      yield text('partial summary')
+      throw new Error('Provider failed mid-summary')
+    })
+    await expect(
+      failing.service.auxiliary({
+        purpose: 'summary',
+        selection,
+        messages: [{ role: 'user', content: 'Summarize.' }],
+      })
+    ).rejects.toThrow('Auxiliary generation failed')
+    expect(failing.report).toHaveBeenCalledOnce()
   })
 })
 

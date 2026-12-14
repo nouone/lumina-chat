@@ -1,13 +1,14 @@
 import { shouldBackfillThreadName, UNTITLED_SESSION_NAME } from '@chatbox/core'
-import { SessionNamingService, type SessionNameGenerationOptions } from '@chatbox/core/application/session'
+import { type SessionNameGenerationOptions, SessionNamingService } from '@chatbox/core/application/session'
 import type { SessionHeader } from '@chatbox/core/ports'
 import { currentModelFactory } from '@/adapters/CurrentModelFactory'
 import { rendererApplication } from '@/app/renderer-application'
 import { languageNameMap } from '@/i18n/locales'
 import { conversationCacheSync } from '@/packages/conversation-cache'
+import { createHostAwareModel, mainHostAuxiliaryEnabled } from '@/packages/host-auxiliary-generation'
 import { convertToModelMessages } from '@/packages/model-calls/message-utils'
-import { createRelatedRunInferenceBudget } from '@/stores/run-inference-budget'
 import { settingsService } from '@/settings-runtime'
+import { createRelatedRunInferenceBudget } from '@/stores/run-inference-budget'
 import { reportError } from '@/utils/sentry'
 
 const namingService = new SessionNamingService({
@@ -19,12 +20,22 @@ const namingService = new SessionNamingService({
       rendererApplication.sessions.executeStructureCommand(sessionId, operation, onCommitted),
   },
   settings: settingsService,
-  models: currentModelFactory,
+  // Auto-title rides the named main auxiliary operation when desktop main-host
+  // mediation is active; otherwise the current renderer factory builds the model.
+  models: mainHostAuxiliaryEnabled()
+    ? { createModel: (settings) => createHostAwareModel(settings, { purpose: 'autoTitle' }) }
+    : currentModelFactory,
   async createInferenceBudget(sessionId, messages, settings, global) {
     if (!settings.provider || !settings.modelId) return
-    return createRelatedRunInferenceBudget(sessionId, settings.provider, settings.modelId, global.providers?.[settings.provider]?.apiHost, {
-      userMessageIds: messages.filter(({ role }) => role === 'user').map(({ id }) => id),
-    })
+    return createRelatedRunInferenceBudget(
+      sessionId,
+      settings.provider,
+      settings.modelId,
+      global.providers?.[settings.provider]?.apiHost,
+      {
+        userMessageIds: messages.filter(({ role }) => role === 'user').map(({ id }) => id),
+      }
+    )
   },
   scheduler: {
     schedule(callback, delayMs) {
@@ -63,9 +74,7 @@ export async function modifyThreadName(sessionId: string, threadName: string) {
 }
 
 export function syncSessionAutoTitle(sessionId: string, options?: SessionNameGenerationOptions) {
-  const scheduling = options
-    ? namingService.syncAutoTitle(sessionId, options)
-    : namingService.syncAutoTitle(sessionId)
+  const scheduling = options ? namingService.syncAutoTitle(sessionId, options) : namingService.syncAutoTitle(sessionId)
   return scheduling.catch((error: unknown) => {
     reportError(error, { domain: 'ai-generation', operation: 'generate_session_name' })
   })
