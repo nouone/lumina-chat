@@ -67,3 +67,8 @@
 - Staged writes use explicit file synchronization supported by the repository Node types. The checkpoint and Windows sandbox suites passed after the change.
 - Isolated Windows Electron smoke test passed on 2026-12-14 with `VITE_RUN_HISTORY=1`. The renderer dispatched two managed edits and a create through tool admission and the sandbox IPC. After an external process changed one edited file, run rewind restored the other edit byte for byte, removed the created file, and reported the conflict while preserving the external contents. A repeat rewind returned only the same conflict. The harness used a temporary IPC route to call the existing backend. No product code changes or packaging were needed.
 - Next: start Slice 5 by mapping the durable run and tool-attempt states at restart, then test a fake tool at the intent, effect and result boundaries.
+
+## Backlog — Rewind (after v1)
+
+- v1 is whole-run rewind only, available when the run is not active, desktop only.
+- Later if needed: per-edit rewind, "Rewind to here", reverse-diff preview, "Not rewindable" labels for shell side effects.
