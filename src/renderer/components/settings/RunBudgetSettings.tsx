@@ -93,7 +93,7 @@ export function RunBudgetSettings() {
               {editing && (
                 <SimpleGrid cols={{ base: 1, xs: 2 }} mt="sm">
                   {fields.map((field) => limitInput(override, field, t('Inherit run defaults'), true,
-                    (updated) => setSettings({ runBudgets: { ...settings, copilots: { ...settings?.copilots, [copilot.id]: updated } } }))}
+                    (updated) => setSettings({ runBudgets: { ...settings, copilots: { ...settings?.copilots, [copilot.id]: updated } } })))}
                 </SimpleGrid>
               )}
             </Paper>

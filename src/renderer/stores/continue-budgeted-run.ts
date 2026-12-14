@@ -26,9 +26,14 @@ export async function continueBudgetedRun(run: Run, extension: BudgetExtension):
     const reply = await findSafeRunReply(current)
     if (!reply || !(await ledger.extendBudget(run.id, extension, crypto.randomUUID()))) return false
     try {
-      await currentGenerationService.orchestrate(run.sessionId, {
-        ...reply, generating: true, finishReason: undefined, error: undefined, errorCode: undefined, errorExtra: undefined,
-      }, { operationType: 'regenerate', appendToMessage: true, skipAgentModeSuggestion: true })
+      const resumable = {
+        ...reply, finishReason: undefined, error: undefined, errorCode: undefined, errorExtra: undefined,
+      }
+      // Generation rebuilds its prompt from the persisted transcript and omits failed replies.
+      await rendererApplication.sessions.updateMessage(run.sessionId, reply.id, resumable)
+      await currentGenerationService.orchestrate(run.sessionId, { ...resumable, generating: true }, {
+        operationType: 'regenerate', appendToMessage: true, skipAgentModeSuggestion: true,
+      })
     } finally {
       await ledger.interruptIfRunning(run.id)
     }
