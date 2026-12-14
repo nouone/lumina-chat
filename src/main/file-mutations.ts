@@ -54,7 +54,10 @@ async function readEditFile(filePath: string): Promise<string | FileEditError> {
   }
 }
 
-export function editTextFile(request: FileEditRequest): Promise<FileEditResult> {
+export function editTextFile(
+  request: FileEditRequest,
+  commit?: (before: string, after: string) => Promise<void>
+): Promise<FileEditResult> {
   return withFileMutation(request.filePath, async () => {
     try {
       const before = await readEditFile(request.filePath)
@@ -78,7 +81,8 @@ export function editTextFile(request: FileEditRequest): Promise<FileEditResult> 
         if (version(latest) !== currentVersion) {
           return fileEditError('STALE_CONTENT')
         }
-        await writeFile(request.filePath, result.content, 'utf8')
+        if (commit) await commit(before, result.content)
+        else await writeFile(request.filePath, result.content, 'utf8')
       }
       return { ...summary, version: request.dryRun ? currentVersion : version(result.content) }
     } catch {

@@ -248,8 +248,9 @@ export interface Platform extends Storage {
     filePath: string
     content: string
     sessionId?: string
+    checkpoint?: { runId: string; toolCallId: string }
   }): Promise<{ success: boolean; error?: string }>
-  sandboxEdit?(params: FileEditRequest & { sessionId?: string }): Promise<FileEditResult>
+  sandboxEdit?(params: FileEditRequest & { sessionId?: string; checkpoint?: { runId: string; toolCallId: string } }): Promise<FileEditResult>
   sandboxLs?(params: { dirPath: string; sessionId?: string }): Promise<SandboxOperationResult>
   sandboxSearch?(params: {
     pattern: string

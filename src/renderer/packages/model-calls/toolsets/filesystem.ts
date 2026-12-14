@@ -690,13 +690,15 @@ export function buildFilesystemTools(context: FilesystemContext): {
       writeInput.file_path = await remapPhantomHomePathForProvider(writeInput.file_path, context.provider)
       writeInput.file_path = normalizeToolPathForPlatform(writeInput.file_path)
       const alreadyApproved = (toolOptions as typeof toolOptions & { approved?: boolean }).approved
+      const runId = (toolOptions as typeof toolOptions & { checkpointRunId?: string }).checkpointRunId
+      const checkpoint = runId ? { runId, toolCallId: toolOptions.toolCallId } : undefined
       const useSandbox = await shouldUseSandbox(context, writeInput.file_path)
       const rejectedUserGrant =
         useSandbox &&
         isInsideUserWorkingDir(context, writeInput.file_path) &&
         !(await isAcceptedUserWorkingDir(context, writeInput.file_path))
       if (useSandbox && !rejectedUserGrant) {
-        if (isWindowsRenderer()) {
+        if (isWindowsRenderer() || checkpoint) {
           const setup = await ensureSandbox(context)
           if (!setup.success) return { error: setup.error }
           if (!platform.sandboxWrite) return { error: 'Sandbox write is not available on this platform' }
@@ -704,6 +706,7 @@ export function buildFilesystemTools(context: FilesystemContext): {
             filePath: writeInput.file_path,
             content: writeInput.content,
             sessionId: context.sessionId,
+            ...(checkpoint && { checkpoint }),
           })
           return result.success ? { success: true, file_path: writeInput.file_path } : { error: result.error }
         }
@@ -759,13 +762,15 @@ export function buildFilesystemTools(context: FilesystemContext): {
       const validatedInput = validateEditInput(editInput)
       if ('error' in validatedInput) return { error: validatedInput.error }
       const { edits } = validatedInput
+      const runId = (toolOptions as typeof toolOptions & { checkpointRunId?: string }).checkpointRunId
+      const checkpoint = runId ? { runId, toolCallId: toolOptions.toolCallId } : undefined
       const useSandbox = await shouldUseSandbox(context, editInput.file_path)
       const rejectedUserGrant =
         useSandbox &&
         isInsideUserWorkingDir(context, editInput.file_path) &&
         !(await isAcceptedUserWorkingDir(context, editInput.file_path))
       if (useSandbox && !rejectedUserGrant) {
-        if (isWindowsRenderer()) {
+        if (isWindowsRenderer() || checkpoint) {
           const setup = await ensureSandbox(context)
           if (!setup.success) return { error: setup.error }
           if (!platform.sandboxEdit) return { error: 'Sandbox edit is not available on this platform' }
@@ -773,6 +778,7 @@ export function buildFilesystemTools(context: FilesystemContext): {
             filePath: editInput.file_path,
             edits: edits.map((edit) => ({ search: edit.old_text, replace: edit.new_text })),
             sessionId: context.sessionId,
+            ...(checkpoint && { checkpoint }),
             ...(approvalContext.approvalFileVersion ? { expectedVersion: approvalContext.approvalFileVersion } : {}),
           })
           return editToolResult(result, editInput.file_path)

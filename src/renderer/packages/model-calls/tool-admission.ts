@@ -158,7 +158,8 @@ export function createToolAdmission(context: AdmissionContext) {
         const deadline = reservation.remainingMs === undefined ? undefined : AbortSignal.timeout(reservation.remainingMs)
         const abortSignal = deadline && options.abortSignal ? AbortSignal.any([deadline, options.abortSignal]) : deadline ?? options.abortSignal
         try {
-          const result = await execute(validation.value, { ...options, abortSignal })
+          const trackedOptions = { ...options, abortSignal, checkpointRunId: run.id }
+          const result = await execute(validation.value, trackedOptions)
           if (deadline?.aborted) {
             await ledger.checkBudget(run.id)
             deadline.throwIfAborted()

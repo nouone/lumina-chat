@@ -1,4 +1,5 @@
 import { ipcMain } from 'electron'
+import type { CheckpointIdentity } from '../file-checkpoints'
 import type { RawCommandOutputFilter } from '../../shared/command-output-filter'
 import { SANDBOX_EXEC_INLINE_OUTPUT_LIMIT, type SandboxExecLanguage } from '../../shared/sandbox-provider'
 import { createCommandOutputCapturePath } from '../command-output-capture'
@@ -27,6 +28,8 @@ import {
 import { hasSessionArtifacts, persistSandboxArtifact, removeSessionArtifacts } from './persist-artifact'
 import { createSandboxHtmlPreviewUrl } from './preview-server'
 import { bufferToArrayBuffer, readSandboxFileBase64, readSandboxFileBytes } from './read-file-base64'
+
+type FileRunReference = Pick<CheckpointIdentity, 'runId' | 'toolCallId'>
 
 const log = getLogger('sandbox:ipc-handlers')
 
@@ -107,10 +110,10 @@ export function registerSandboxIPCHandlers() {
     }
   )
 
-  ipcMain.handle('sandbox:write', async (_event, params: { filePath: string; content: string; sessionId?: string }) => {
+  ipcMain.handle('sandbox:write', async (_event, params: { filePath: string; content: string; sessionId?: string; checkpoint?: FileRunReference }) => {
     try {
       log.debug(`sandbox:write path=${params.filePath}`)
-      return await writeFile(params.filePath, params.content, params.sessionId)
+      return await writeFile(params.filePath, params.content, params.sessionId, params.checkpoint)
     } catch (error: unknown) {
       const msg = error instanceof Error ? error.message : String(error)
       log.error('sandbox:write failed', msg)
@@ -127,12 +130,14 @@ export function registerSandboxIPCHandlers() {
         search?: string
         replace?: string
         edits?: Array<{ search: string; replace: string }>
+        expectedVersion?: string
         sessionId?: string
+        checkpoint?: FileRunReference
       }
     ) => {
       try {
         log.debug(`sandbox:edit path=${params.filePath}`)
-        return await editFile(params.filePath, params, params.sessionId)
+        return await editFile(params.filePath, params, params.sessionId, params.checkpoint)
       } catch (error: unknown) {
         const msg = error instanceof Error ? error.message : String(error)
         log.error('sandbox:edit failed', msg)

@@ -61,4 +61,5 @@
 
 - Completed the app-private journal engine for staged text writes and run-scoped rewind. It records before-images and expected hashes, resumes interrupted journal entries, and preserves conflicting paths.
 - Verified the checkpoint and file-mutation suites.
-- Next: pass the tracked run and tool IDs through managed sandbox writes and edits, then expose run rewind through the sandbox backend with its existing scope checks.
+- Managed desktop workspace writes and edits carry tracked run and tool IDs into the journal. The sandbox backend rechecks active workspace grants before restoring files. Windows sandbox and admission tests passed.
+- Next: bound journal retention, purge checkpoints on session deletion, and verify interrupted operations and path substitution.

@@ -426,11 +426,11 @@ export default class DesktopPlatform implements Platform {
     return this.ipc.invoke('sandbox:read', params)
   }
 
-  public async sandboxWrite(params: { filePath: string; content: string; sessionId?: string }) {
+  public async sandboxWrite(params: Parameters<NonNullable<Platform['sandboxWrite']>>[0]) {
     return this.ipc.invoke('sandbox:write', params)
   }
 
-  public async sandboxEdit(params: FileEditRequest & { sessionId?: string }): Promise<FileEditResult> {
+  public async sandboxEdit(params: Parameters<NonNullable<Platform['sandboxEdit']>>[0]): Promise<FileEditResult> {
     return this.ipc.invoke('sandbox:edit', params)
   }
 

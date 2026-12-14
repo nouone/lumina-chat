@@ -35,6 +35,7 @@ import {
   normalizeWindowsShellPath,
   readFile,
   resetSandbox,
+  rewindRunFiles,
   resolveWindowsBash,
   resolveWindowsPowerShell,
   searchFiles,
@@ -302,6 +303,27 @@ console.log(JSON.stringify(payload))
       error: 'Invalid path: outside sandbox',
     })
     expect(existsSync(outsidePath)).toBe(false)
+  })
+
+  test('rewinds checkpointed workspace mutations and reports external changes', async () => {
+    const runId = randomUUID()
+    const checkpoint = { runId, toolCallId: 'tool' }
+    const edited = path.join(workDir, 'edited.txt')
+    const conflict = path.join(workDir, 'conflict.txt')
+    const created = path.join(workDir, 'nested', 'created.txt')
+    writeFileSync(edited, 'before')
+    await expect(editFile('edited.txt', { search: 'before', replace: 'after' }, sessionId, checkpoint))
+      .resolves.toMatchObject({ success: true })
+    await expect(writeFile('conflict.txt', 'Lumina', sessionId, checkpoint)).resolves.toEqual({ success: true })
+    await expect(writeFile(path.relative(workDir, created), 'new', sessionId, checkpoint)).resolves.toEqual({ success: true })
+    writeFileSync(conflict, 'external')
+
+    const result = await rewindRunFiles(sessionId, runId)
+    expect(result.restored).toHaveLength(2)
+    expect(result.conflicts).toEqual([realpathSync(conflict)])
+    expect(existsSync(created)).toBe(false)
+    expect(readFileSync(edited, 'utf8')).toBe('before')
+    expect(readFileSync(conflict, 'utf8')).toBe('external')
   })
 
   test('rejects NTFS stream aliases for protected files in a granted directory', async () => {

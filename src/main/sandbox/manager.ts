@@ -49,7 +49,8 @@ import {
   getCommandOutputCaptureRoot,
   MAX_COMMAND_OUTPUT_CAPTURE_BYTES,
 } from '../command-output-capture'
-import { editTextFile, writeTextFile } from '../file-mutations'
+import { editTextFile, withFileMutation, writeTextFile } from '../file-mutations'
+import { FileCheckpoints, type CheckpointIdentity } from '../file-checkpoints'
 import { buildOperationFinishLog, buildOperationStartLog, createOperationId } from '../operation-log'
 import { killProcessTree } from '../process-tree'
 import { getChatboxQaPaths } from '../qa-runtime'
@@ -1561,10 +1562,40 @@ export async function readFile(
   }
 }
 
+const checkpointJournals = new Map<string, FileCheckpoints>()
+
+function getCheckpointJournal(): FileCheckpoints {
+  const directory = path.join(app.getPath('userData'), 'file-checkpoints')
+  let journal = checkpointJournals.get(directory)
+  if (!journal) {
+    journal = new FileCheckpoints(directory)
+    checkpointJournals.set(directory, journal)
+  }
+  return journal
+}
+
+type FileRunReference = Pick<CheckpointIdentity, 'runId' | 'toolCallId'>
+
+function checkpointPathGuard(session: SandboxSession, requested: string) {
+  return async (target: string) => {
+    assertDesktopToolPathAllowed(requested, () => app.getPath('userData'))
+    assertDesktopToolPathAllowed(target, () => app.getPath('userData'))
+    const validation = await validateSessionWritePath(session, requested)
+    return validation.valid && validation.canonicalTarget === target
+  }
+}
+
+export async function rewindRunFiles(sessionId: string, runId: string) {
+  const session = getSession(sessionId)
+  if (!session?.workingDirectory) throw new Error('Sandbox not initialized')
+  return getCheckpointJournal().rewind(sessionId, runId, (target) => checkpointPathGuard(session, target)(target))
+}
+
 export async function writeFile(
   filePath: string,
   content: string,
-  sessionId?: string
+  sessionId?: string,
+  checkpoint?: FileRunReference
 ): Promise<{ success: boolean; error?: string }> {
   const session = getSession(sessionId)
   if (!session?.workingDirectory) {
@@ -1583,6 +1614,16 @@ export async function writeFile(
     if (!validation.valid) {
       return { success: false, error: validation.error }
     }
+    const target = validation.canonicalTarget
+    if (checkpoint && sessionId && target) {
+      const guard = checkpointPathGuard(session, resolved)
+      await withFileMutation(target, async () => {
+        if (!(await guard(target))) throw new Error('Write access denied for checkpoint path')
+        mkdirSync(path.dirname(target), { recursive: true })
+        await getCheckpointJournal().write({ ...checkpoint, sessionId }, target, content, guard)
+      })
+      return { success: true }
+    }
     const parentDir = path.dirname(resolved)
     if (!existsSync(parentDir)) {
       mkdirSync(parentDir, { recursive: true })
@@ -1597,7 +1638,8 @@ export async function writeFile(
 export async function editFile(
   filePath: string,
   input: Omit<FileEditRequest, 'filePath'>,
-  sessionId?: string
+  sessionId?: string,
+  checkpoint?: FileRunReference
 ): Promise<FileEditResult> {
   try {
     const session = getSession(sessionId)
@@ -1612,6 +1654,13 @@ export async function editFile(
     const validation = await validateSessionWritePath(session, resolved)
     if (!validation.valid) {
       return fileEditError('PATH_REJECTED')
+    }
+    const target = validation.canonicalTarget
+    if (checkpoint && sessionId && target) {
+      const guard = checkpointPathGuard(session, resolved)
+      return await editTextFile({ ...input, filePath: target }, (before, after) =>
+        getCheckpointJournal().write({ ...checkpoint, sessionId }, target, after, guard, before)
+      )
     }
     return await editTextFile({ ...input, filePath: resolved })
   } catch {
