@@ -48,3 +48,11 @@
 - The agent browser checks the blocked-site list and origin scope at the shared request boundary, keys runs by tab, limits temporary origins to a single action, blocks unattributed traffic, records blocked origins, and destroys scoped documents at run end. User-supplied one-time origins are captured by the approval UI and do not become model input fields.
 - Verified 493 targeted tests across 19 files and a real isolated Electron smoke test: a tainted script attempted a POST to an unapproved local origin, the destination received zero requests, the ledger recorded the origin denial, and the run-owned tab closed. The managed filesystem and PTC profile reads and the explicit shell profile reference were refused before execution.
 - Deferred to Execution isolation: approved shell and code can compute destinations at runtime, beyond the source-text check. Also deferred are stronger guarantees for opaque scripts and shell commands, same-origin data transfers, and speculative DNS paths outside Electron's request hook. Tools without reviewed semantics or a local executable remain unavailable under the flag. Unsupported external actions stop before dispatch.
+
+## Backlog — Safety hardening
+
+- Safety settings changed outside the UI may only tighten; removals are ignored and flagged.
+- Agent browser and web fetch block localhost and the Local Chat API.
+- Protect the Lumina install folder (`app.asar`) and repo as protected folders.
+- Approval card flags commands mentioning `APPDATA`, `Lumina`, `Wao` or settings.
+- Execution isolation (restricted account or WSL/container) closes the runtime-path gap for approved shell and code.
