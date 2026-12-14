@@ -56,3 +56,9 @@
 - Protect the Lumina install folder (`app.asar`) and repo as protected folders.
 - Approval card flags commands mentioning `APPDATA`, `Lumina`, `Wao` or settings.
 - Execution isolation (restricted account or WSL/container) closes the runtime-path gap for approved shell and code.
+
+## Slice 4 handoff
+
+- Completed the app-private journal engine for staged text writes and run-scoped rewind. It records before-images and expected hashes, resumes interrupted journal entries, and preserves conflicting paths.
+- Verified the checkpoint and file-mutation suites.
+- Next: pass the tracked run and tool IDs through managed sandbox writes and edits, then expose run rewind through the sandbox backend with its existing scope checks.

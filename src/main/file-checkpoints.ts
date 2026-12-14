@@ -1,0 +1,154 @@
+import { createHash, randomUUID } from 'node:crypto'
+import { link, lstat, mkdir, readFile, readdir, realpath, rename, unlink, writeFile } from 'node:fs/promises'
+import path from 'node:path'
+import { MAX_EDIT_FILE_BYTES } from '../shared/file-edits'
+import { readRegularFileBytesBounded } from './bounded-file-read'
+import { withFileMutation } from './file-mutations'
+
+export interface CheckpointIdentity {
+  sessionId: string
+  runId: string
+  toolCallId: string
+}
+
+interface Checkpoint extends CheckpointIdentity {
+  path: string
+  before: string | null
+  after: string
+  state: 'prepared' | 'committed' | 'rewinding' | 'restored'
+}
+
+type ValidatePath = (target: string) => Promise<boolean>
+
+function hash(bytes: Uint8Array): string {
+  return createHash('sha256').update(bytes).digest('hex')
+}
+
+function missing(error: unknown): boolean {
+  return (error as NodeJS.ErrnoException)?.code === 'ENOENT'
+}
+
+async function current(target: string, validate: ValidatePath) {
+  if (!(await validate(target)) || await realpath(path.dirname(target)) !== path.dirname(target)) {
+    throw new Error('Checkpoint path is outside its original scope')
+  }
+  try {
+    const stat = await lstat(target)
+    if (!stat.isFile() || await realpath(target) !== target) throw new Error('Checkpoint path was replaced')
+    const result = await readRegularFileBytesBounded(target, MAX_EDIT_FILE_BYTES)
+    if (!result.success) throw new Error('Checkpoint file is unavailable or too large')
+    return { bytes: result.bytes, mode: stat.mode & 0o777, hash: hash(new Uint8Array(result.bytes)) }
+  } catch (error) {
+    if (missing(error)) return null
+    throw error
+  }
+}
+
+async function atomicWrite(
+  target: string,
+  bytes: string | Uint8Array,
+  mode: number,
+  replace: () => Promise<boolean>
+) {
+  const stage = path.join(path.dirname(target), `.lumina-${randomUUID()}.tmp`)
+  await writeFile(stage, bytes, { flag: 'wx', mode, flush: true })
+  try {
+    if (await replace()) await rename(stage, target)
+    else await link(stage, target)
+  } finally {
+    await unlink(stage).catch((error: unknown) => {
+      if (!missing(error)) throw error
+    })
+  }
+}
+
+export class FileCheckpoints {
+  private sequence = 0
+
+  constructor(private readonly directory: string) {}
+
+  private save(entry: string, checkpoint: Checkpoint) {
+    return atomicWrite(entry, JSON.stringify(checkpoint), 0o600, async () => true)
+  }
+
+  /** The managed writer holds the canonical path's mutation lock. */
+  async write(
+    identity: CheckpointIdentity,
+    target: string,
+    content: string,
+    validate: ValidatePath,
+    expectedText?: string
+  ): Promise<void> {
+    const before = await current(target, validate)
+    if (expectedText !== undefined && before?.bytes.toString('utf8') !== expectedText) {
+      throw new Error('File changed before checkpoint preparation')
+    }
+    const bytes = new TextEncoder().encode(content)
+    if (bytes.length > MAX_EDIT_FILE_BYTES) throw new Error('Checkpoint write exceeds the file size limit')
+    const after = hash(bytes)
+    if (before?.hash === after) return
+    await mkdir(this.directory, { recursive: true, mode: 0o700 })
+    const entry = path.join(this.directory, `${Date.now()}-${String(this.sequence++).padStart(10, '0')}-${randomUUID()}.json`)
+    const checkpoint: Checkpoint = {
+      ...identity,
+      path: target,
+      before: before?.bytes.toString('base64') ?? null,
+      after,
+      state: 'prepared',
+    }
+    await this.save(entry, checkpoint)
+    await atomicWrite(target, bytes, before?.mode ?? 0o666, async () => {
+      if ((await current(target, validate))?.hash !== before?.hash) throw new Error('File changed before write')
+      return before !== null
+    })
+    if ((await current(target, validate))?.hash !== after) throw new Error('File changed during write')
+    await this.save(entry, { ...checkpoint, state: 'committed' })
+  }
+
+  async rewind(sessionId: string, runId: string, validate: ValidatePath) {
+    const restored = new Set<string>()
+    const conflicts = new Set<string>()
+    const entries = await readdir(this.directory).catch((error: unknown) => {
+      if (missing(error)) return []
+      throw error
+    })
+    for (const name of entries.sort().reverse()) {
+      if (!name.endsWith('.json')) continue
+      const entry = path.join(this.directory, name)
+      const checkpoint = JSON.parse(await readFile(entry, 'utf8')) as Checkpoint
+      if (checkpoint.runId !== runId || checkpoint.sessionId !== sessionId || conflicts.has(checkpoint.path)) continue
+      const target = checkpoint.path
+      await withFileMutation(target, async () => {
+        // Re-read after acquiring the lock so concurrent rewinds do not replay an entry.
+        const latest = JSON.parse(await readFile(entry, 'utf8')) as Checkpoint
+        if (latest.state === 'restored') return
+        try {
+          const before = latest.before === null ? null : new Uint8Array(Buffer.from(latest.before, 'base64'))
+          const beforeHash = before === null ? undefined : hash(before)
+          const actual = await current(target, validate)
+          if (latest.state !== 'committed' && actual?.hash === beforeHash) {
+            if (latest.state === 'rewinding') restored.add(target)
+          } else {
+            if (actual?.hash !== latest.after) throw new Error('File changed since checkpoint')
+            await this.save(entry, { ...latest, state: 'rewinding' })
+            const checkUnchanged = async () => {
+              if ((await current(target, validate))?.hash !== latest.after) throw new Error('File changed before rewind')
+              return true
+            }
+            if (before === null) {
+              await checkUnchanged()
+              await unlink(target)
+            } else {
+              await atomicWrite(target, before, actual.mode, checkUnchanged)
+            }
+            restored.add(target)
+          }
+          await this.save(entry, { ...latest, state: 'restored' })
+        } catch {
+          conflicts.add(target)
+        }
+      })
+    }
+    return { restored: [...restored], conflicts: [...conflicts] }
+  }
+}
