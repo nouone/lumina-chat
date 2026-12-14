@@ -21,6 +21,7 @@ import { IndexedDBSessionRowStore } from '@/storage/SessionRowStorage'
 import { SessionTranscriptWindowController } from '../../packages/chatbox-react/src/query/session-transcript-window'
 import { BasicChatRunService } from './basic-chat-run-service'
 import { importBasicChatSnapshots } from './basic-chat-run-store'
+import type { BasicChatPromptPreparation, BasicChatPromptPreparationInput } from './basic-chat-prompt-preparation'
 
 const closeConnections: (() => void)[] = []
 const selection = { provider: 'test-provider', modelId: 'test-model' }
@@ -40,7 +41,8 @@ async function setup(
     params: { prompt: string; images?: { imageUrl: string }[]; num: number; aspectRatio?: string },
     signal?: AbortSignal,
     callback?: (picBase64: string) => void | Promise<void>
-  ) => Promise<string[]> = async () => ['data:image/png;base64,AAAA']
+  ) => Promise<string[]> = async () => ['data:image/png;base64,AAAA'],
+  preparePrompt?: (input: BasicChatPromptPreparationInput) => Promise<BasicChatPromptPreparation>
 ) {
   vi.stubGlobal('indexedDB', new IDBFactory())
   function openRows() {
@@ -64,7 +66,7 @@ async function setup(
   const enqueues = vi.spyOn(scheduler, 'enqueue')
   const resolve = vi.fn(async () => ({ model: { chatStream, paint }, concurrency }))
   const report = vi.fn()
-  const service = new BasicChatRunService(store, scheduler, resolve, report, resolveAuxiliarySelection)
+  const service = new BasicChatRunService(store, scheduler, resolve, report, resolveAuxiliarySelection, preparePrompt)
   const session = await service.create(selection)
   return { service, session, store, repository, openRows, transcript, hostEvents, scheduler, enqueues, resolve, report }
 }
@@ -614,6 +616,103 @@ describe('main-host basic chat', () => {
     const invalid = await setup(async function* () {})
     await expect(invalid.service.imagePaint({ selection, prompt: '   ', num: 1 })).rejects.toThrow()
     expect(invalid.resolve).not.toHaveBeenCalled()
+  })
+
+  it('prepares the prompt through the main prompt dependency and persists the fenced snapshot', async () => {
+    const snapshot = {
+      version: 1,
+      soul: '',
+      memories: [],
+      workspaceInstructions: 'Frozen workspace fixture.',
+      workspaceDirectories: [],
+      capturedAt: 1700000000000,
+      scope: 'chat' as const,
+    }
+    const provider = vi.fn(async function* () {
+      yield await Promise.resolve(text('prepared reply'))
+    })
+    const preparePrompt = vi.fn(async (input: BasicChatPromptPreparationInput) => {
+      await input.persist?.(snapshot)
+      return {
+        promptContextSnapshot: snapshot,
+        memoryScope: { type: 'global' as const },
+        memoryEnabled: true,
+        instructions: 'Frozen workspace fixture.',
+      }
+    })
+    const { service, session, store } = await setup(provider, 1, undefined, undefined, preparePrompt)
+    await service.send(command(session.id))
+    await vi.waitFor(async () => expect((await service.read(session.id))?.runs[0].status).toBe('completed'))
+
+    expect(preparePrompt).toHaveBeenCalledOnce()
+    const input = preparePrompt.mock.calls[0][0]
+    expect(input.session).toEqual({ id: session.id })
+    expect(input.settings).toMatchObject(selection)
+    expect(input.targetMsgIx).toBe(0)
+    expect(input.messages).toHaveLength(1)
+    expect(input.messages[0].role).toBe('user')
+    expect(provider).toHaveBeenCalledWith(
+      [
+        { role: 'system', content: 'Frozen workspace fixture.' },
+        { role: 'user', content: 'Hello' },
+      ],
+      expect.objectContaining({ sessionId: session.id })
+    )
+    const read = await store.read(session.id)
+    expect(read?.settings.sessionPromptContextSnapshot).toEqual(snapshot)
+  })
+
+  it('reuses the persisted frozen snapshot on the next turn and fences stale settings writes', async () => {
+    const snapshot = {
+      version: 1,
+      soul: '',
+      memories: [],
+      workspaceInstructions: 'Frozen workspace fixture.',
+      workspaceDirectories: [],
+      capturedAt: 1700000000000,
+      scope: 'chat' as const,
+    }
+    const inputs: BasicChatPromptPreparationInput[] = []
+    const preparePrompt = async (input: BasicChatPromptPreparationInput) => {
+      inputs.push(input)
+      await input.persist?.(snapshot)
+      return {
+        promptContextSnapshot: snapshot,
+        memoryScope: { type: 'global' as const },
+        memoryEnabled: true,
+        instructions: 'Frozen workspace fixture.',
+      }
+    }
+    const { service, session, store } = await setup(
+      async function* () {
+        yield await Promise.resolve(text('r'))
+      },
+      1,
+      undefined,
+      undefined,
+      preparePrompt
+    )
+    await service.send(command(session.id))
+    await vi.waitFor(async () => expect((await service.read(session.id))?.runs[0].status).toBe('completed'))
+    await service.send({ ...command(session.id), text: 'Again' })
+    await vi.waitFor(async () => expect((await service.read(session.id))?.runs[1].status).toBe('completed'))
+
+    // The second turn's preparation reads the frozen snapshot back as session
+    // settings instead of recapturing persona or workspace state.
+    expect(inputs).toHaveLength(2)
+    expect(inputs[1].settings.sessionPromptContextSnapshot).toEqual(snapshot)
+    expect(inputs[1].targetMsgIx).toBe(2)
+
+    // Late-write fencing: a stale revision is rejected, the current one applies.
+    const read = await store.read(session.id)
+    expect(
+      await store.updateSessionSettings(session.id, { workingDirectories: ['/tmp/one'] }, (read?.revision ?? 0) + 1000)
+    ).toBe(false)
+    expect(await store.updateSessionSettings(session.id, { workingDirectories: ['/tmp/one'] }, read?.revision ?? null)).toBe(
+      true
+    )
+    const updated = await store.read(session.id)
+    expect(updated?.settings.workingDirectories).toEqual(['/tmp/one'])
   })
 })
 

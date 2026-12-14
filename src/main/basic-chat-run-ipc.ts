@@ -1,12 +1,30 @@
 import { BASIC_CHAT_RUNS, basicChatImagePaintProgress } from '@shared/basic-chat-runs'
+import type { KeyValueStoragePort } from '@chatbox/core/ports'
 import { resolveProviderConcurrency } from '@shared/inference/provider-concurrency'
 import { app, ipcMain, type WebContents } from 'electron'
 import { createModel } from './adapters'
+import { BasicChatPromptPreparer, createBasicChatPromptHostRepository } from './basic-chat-prompt-preparation'
 import { BasicChatRunService } from './basic-chat-run-service'
 import { openBasicChatStorage } from './basic-chat-session-storage'
 import { inferenceScheduler, mainInferenceSchedulingEnabled } from './inference-scheduling'
-import { desktopSettings } from './store-node'
+import { desktopSettings, store } from './store-node'
 import { getLogger } from './util'
+import { loadWorkspaceInstructions } from './workspace-instructions'
+
+/**
+ * The main-host memory/persona read path: the same durable keys the renderer
+ * persists through the generic store channel, read directly so off-renderer
+ * runs never depend on renderer storage. Only the renderer's UI mirrors are
+ * renderer-only; the durable values live here.
+ */
+function basicChatMemoryStorage(): Pick<KeyValueStoragePort, 'get' | 'set'> {
+  return {
+    get: async <T>(key: string) => (store.get(key) ?? null) as T | null,
+    set: async <T>(key: string, value: T) => {
+      ;(store.set as (key: string, value: unknown) => void)(key, value)
+    },
+  }
+}
 
 export function registerBasicChatRunHandlers(
   getOwner: () => WebContents | undefined,
@@ -16,6 +34,10 @@ export function registerBasicChatRunHandlers(
   let service: BasicChatRunService | undefined
   let opening: Promise<BasicChatRunService> | undefined
   if (mainInferenceSchedulingEnabled) {
+    const promptPreparer = new BasicChatPromptPreparer({
+      repository: createBasicChatPromptHostRepository(basicChatMemoryStorage()),
+      loadWorkspaceInstructions,
+    })
     function getService() {
       opening ??= openStorage()
         .then((storage) => {
@@ -29,7 +51,20 @@ export function registerBasicChatRunHandlers(
                 concurrency: resolveProviderConcurrency(selection.provider, settings),
               }
             },
-            () => log.error('A main-host basic chat operation failed')
+            () => log.error('A main-host basic chat operation failed'),
+            undefined,
+            // Prompt preparation resolves the global memory state from the
+            // admitted settings revision; credentials stay behind the seam.
+            (input) => {
+              const { settings } = desktopSettings.readForOperation()
+              return promptPreparer.prepare({
+                ...input,
+                globalMemoryState: {
+                  memoryEnabled: settings.memoryEnabled,
+                  memoryStateToken: settings.memoryStateToken,
+                },
+              })
+            }
           )
           return service
         })

@@ -43,6 +43,7 @@ it.skipIf(process.platform === 'linux' && !process.env.DISPLAY)(
                   session: structuredClone(entry.session),
                   revision: entry.revision,
                   messages: structuredClone(entry.messages),
+                  settings: {} as const,
                 }
               }
               async admit(sessionId: string, admittedRun: BasicChatRun, revision: number | null): Promise<void> {

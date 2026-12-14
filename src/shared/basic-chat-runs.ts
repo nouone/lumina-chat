@@ -1,4 +1,4 @@
-import type { Message } from './types'
+import type { Message, SessionSettings } from './types'
 
 export const BASIC_CHAT_RUNS = {
   create: 'basic-chat:create',
@@ -32,6 +32,8 @@ export interface BasicChatRun {
 export interface BasicChatSession {
   id: string
   selection: BasicChatSelection
+  /** Copilot this session was started from, when any; drives its memory defaults. */
+  copilotId?: string
   runs: BasicChatRun[]
 }
 
@@ -96,6 +98,8 @@ export interface BasicChatRead {
   session: BasicChatSession
   revision: number | null
   messages: Message[]
+  /** Authoritative session settings (working directories, frozen snapshot, provider options). */
+  settings: SessionSettings
 }
 
 export interface BasicChatStorage {
@@ -103,6 +107,12 @@ export interface BasicChatStorage {
   read(sessionId: string): Promise<BasicChatRead | undefined>
   admit(sessionId: string, run: BasicChatRun, revision: number | null): Promise<void>
   checkpoint(sessionId: string, run: BasicChatRun): Promise<void>
+  /**
+   * Fenced settings patch for prompt-preparation persistence (frozen snapshot).
+   * Resolves false when the session revision moved since the read, so a late
+   * write never clobbers a newer session state.
+   */
+  updateSessionSettings?(sessionId: string, patch: Partial<SessionSettings>, revision: number | null): Promise<boolean>
 }
 
 export const basicChatStorageArgument = '--lumina-basic-chat-storage'

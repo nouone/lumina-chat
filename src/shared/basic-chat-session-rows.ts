@@ -1,7 +1,11 @@
 import { SessionEventBus, SessionService, SessionWriteCoordinator } from '@chatbox/core/application/session'
-import type { SessionRepositoryPort, SessionRowStorePort } from '@chatbox/core/ports'
+import {
+  SessionWriteConflictError,
+  type SessionRepositoryPort,
+  type SessionRowStorePort,
+} from '@chatbox/core/ports'
 import type { BasicChatRead, BasicChatRun, BasicChatSession, BasicChatStorage } from '@shared/basic-chat-runs'
-import type { Message } from '@shared/types'
+import type { Message, SessionSettings } from '@shared/types'
 
 function replyRow(run: BasicChatRun): Message {
   return {
@@ -49,6 +53,7 @@ export class BasicChatSessionRows implements BasicChatStorage {
         name: 'New Chat',
         type: 'chat',
         settings: session.selection,
+        ...(session.copilotId ? { copilotId: session.copilotId } : {}),
         ...(importing ? { basicChatSnapshotImported: true as const } : {}),
       },
       session.runs.flatMap((run) => [
@@ -88,9 +93,15 @@ export class BasicChatSessionRows implements BasicChatStorage {
       if (user) runs.push({ id: run.id, commandId: run.commandId, status: run.status, user, reply })
     }
     return {
-      session: { id: sessionId, selection: { provider, modelId }, runs },
+      session: {
+        id: sessionId,
+        selection: { provider, modelId },
+        ...(context.header.copilotId ? { copilotId: context.header.copilotId } : {}),
+        runs,
+      },
       revision: context.revision,
       messages: context.candidateMessages,
+      settings: context.header.settings ?? {},
     }
   }
 
@@ -118,6 +129,32 @@ export class BasicChatSessionRows implements BasicChatStorage {
         error: run.reply.error,
       }
     })
+  }
+
+  /** Fenced settings patch: resolves false when the revision moved since the read. */
+  async updateSessionSettings(
+    sessionId: string,
+    patch: Partial<SessionSettings>,
+    revision: number | null
+  ): Promise<boolean> {
+    await this.service.initialize()
+    try {
+      await this.service.writes.executeCommand(
+        sessionId,
+        {
+          type: 'header',
+          updater: (header) => {
+            if (!header) throw new Error('Chat session does not exist')
+            return { ...header, settings: { ...header.settings, ...patch } }
+          },
+        },
+        revision === null ? undefined : { expectedRevision: revision }
+      )
+      return true
+    } catch (error) {
+      if (error instanceof SessionWriteConflictError) return false
+      throw error
+    }
   }
 
   async recover(): Promise<void> {

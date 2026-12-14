@@ -27,12 +27,22 @@ vi.mock('electron', () => ({
   app: { whenReady: () => Promise.resolve() },
 }))
 vi.mock('./adapters', () => ({ createModel }))
-vi.mock('./store-node', () => ({
-  desktopSettings: {
-    read: () => authority.current!.read(),
-    readForOperation: () => authority.current!.readForOperation(),
-  },
-}))
+vi.mock('./store-node', () => {
+  const values = new Map<string, unknown>()
+  return {
+    desktopSettings: {
+      read: () => authority.current!.read(),
+      readForOperation: () => authority.current!.readForOperation(),
+    },
+    // The prompt-preparation memory path reads the durable generic store keys.
+    store: {
+      get: (key: string) => values.get(key),
+      set: (key: string, value: unknown) => {
+        values.set(key, value)
+      },
+    },
+  }
+})
 vi.mock('./util', () => ({ getLogger: () => ({ error: vi.fn() }) }))
 vi.mock('@/stores/settingsStore', () => ({ settingsStore: {} }))
 vi.mock('@/lib/utils', () => ({ getLogger: () => ({ error: vi.fn() }) }))

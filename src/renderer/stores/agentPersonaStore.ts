@@ -20,7 +20,8 @@ import { rendererMemoryService } from './memoryRuntime'
  * its provider prompt cache.
  */
 
-export const AGENT_SOUL_STORAGE_KEY = 'agent-soul'
+export { AGENT_SOUL_STORAGE_KEY } from '@shared/types/agent-persona'
+import { AGENT_SOUL_STORAGE_KEY } from '@shared/types/agent-persona'
 export { AGENT_MEMORIES_STORAGE_KEY, COPILOT_MEMORIES_STORAGE_KEY } from '@chatbox/core/application/memory'
 export { rendererMemoryService } from './memoryRuntime'
 // Whether the one-time automatic local-memory scan has already run on this device.

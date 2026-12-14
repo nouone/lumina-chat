@@ -165,6 +165,13 @@ export function getSnapshotCopilotLifecycleToken(snapshot: SessionPromptContextS
 export const SESSION_PROMPT_CONTEXT_SNAPSHOT_VERSION = 1
 
 /**
+ * Storage key of the durable Soul record ({ content, updatedAt }) in the app
+ * key-value store. Hosts (renderer and main) read this same key when capturing
+ * a prompt-context snapshot.
+ */
+export const AGENT_SOUL_STORAGE_KEY = 'agent-soul'
+
+/**
  * Virtual path exposing the Soul document to file tools (read_file / write_file /
  * edit_file). Backed by app storage, not the filesystem; the explicit scheme avoids
  * colliding with real SOUL.md files in user directories.

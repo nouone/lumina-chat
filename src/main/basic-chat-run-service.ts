@@ -13,10 +13,11 @@ import type {
 } from '@shared/basic-chat-runs'
 import type { InferenceScheduler } from '@shared/inference/local-scheduler'
 import type { ModelInterface } from '@shared/models/types'
-import { createMessage, type MessageContentParts } from '@shared/types'
+import { createMessage, type MessageContentParts, type SessionPromptContextSnapshot } from '@shared/types'
 import { getMessageText } from '@shared/utils/message'
 import type { ModelMessage, ToolSet } from 'ai'
 import { z } from 'zod'
+import type { BasicChatPromptPreparation, BasicChatPromptPreparationInput } from './basic-chat-prompt-preparation'
 
 const readId = z
   .string()
@@ -131,11 +132,28 @@ export class BasicChatRunService {
     private readonly reportError: (error: unknown) => void,
     private readonly resolveAuxiliarySelection: (
       purpose: BasicChatAuxiliaryPurpose
-    ) => BasicChatSelection | undefined = () => undefined
+    ) => BasicChatSelection | undefined = () => undefined,
+    /**
+     * Main prompt dependency at the generation preparation seam. When absent the
+     * run keeps the plain text prompt composition; when present it resolves the
+     * frozen prompt-context snapshot and the instruction section for the turn.
+     */
+    private readonly preparePrompt?: (
+      input: BasicChatPromptPreparationInput
+    ) => Promise<BasicChatPromptPreparation>
   ) {}
 
   async create(raw: unknown): Promise<BasicChatSession> {
-    const session = { id: randomUUID(), selection: selectionSchema.parse(raw), runs: [] }
+    const input = selectionSchema
+      .extend({ copilotId: z.string().trim().min(1).max(256).optional() })
+      .parse(raw)
+    const { copilotId, ...selection } = input
+    const session: BasicChatSession = {
+      id: randomUUID(),
+      selection,
+      ...(copilotId ? { copilotId } : {}),
+      runs: [],
+    }
     await this.store.create(session)
     return session
   }
@@ -167,7 +185,7 @@ export class BasicChatRunService {
     void withSessionGenerationLock(command.sessionId, async () => {
       const read = await this.store.read(command.sessionId)
       if (!read) throw new Error('Chat session does not exist')
-      const { session, revision, messages } = read
+      const { session, revision, messages, settings } = read
       if (session.runs.some((run) => run.commandId === command.commandId)) {
         throw new Error('Chat command was already admitted')
       }
@@ -185,6 +203,23 @@ export class BasicChatRunService {
           suppressDesktopAutoRead: command.suppressDesktopAutoRead,
         },
       }
+      // Prompt preparation seam: resolve the frozen snapshot and the instruction
+      // section from authoritative data before admission. A freshly captured or
+      // reloaded snapshot is deferred until after admission, then written with a
+      // fence on the post-admission revision so a late write never clobbers a
+      // newer session state.
+      let pendingSnapshot: SessionPromptContextSnapshot | undefined
+      const preparation = this.preparePrompt
+        ? await this.preparePrompt({
+            session: { id: session.id, copilotId: session.copilotId },
+            settings: settings ?? {},
+            messages: [...messages, run.user],
+            targetMsgIx: messages.length,
+            persist: (snapshot) => {
+              pendingSnapshot = snapshot
+            },
+          })
+        : undefined
       const prompt: ModelMessage[] = messages.flatMap((message): ModelMessage[] => {
         const status = message.basicChatRun?.status
         if (status && status !== 'completed') return []
@@ -194,7 +229,22 @@ export class BasicChatRunService {
         return []
       })
       prompt.push({ role: 'user', content: command.text })
+      if (preparation?.instructions) {
+        prompt.unshift({ role: 'system', content: preparation.instructions })
+      }
       await this.store.admit(session.id, run, revision)
+      if (pendingSnapshot && this.store.updateSessionSettings) {
+        // Late-write fencing: the snapshot lands only if the session still
+        // matches the state right after admission; a conflict skips the write.
+        const current = await this.store.read(session.id)
+        if (current) {
+          await this.store.updateSessionSettings(
+            session.id,
+            { sessionPromptContextSnapshot: pendingSnapshot },
+            current.revision
+          )
+        }
+      }
       const controller = new AbortController()
       this.active.set(run.id, controller)
       admitted = true
