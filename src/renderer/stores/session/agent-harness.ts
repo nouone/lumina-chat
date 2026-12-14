@@ -297,7 +297,7 @@ export async function prepareAgentGenerationHarness(
     !model.isSupportVision() &&
     promptMsgs.some((message) => message.contentParts.some((part) => part.type === 'image' && !part.ocrResult))
   ) {
-    const ocrResult = getOCRModel(globalSettings, configs, dependencies)
+    const ocrResult = await getOCRModel(globalSettings, configs, dependencies)
     if (!ocrResult) {
       throw ChatboxAIAPIError.fromCodeName('model_not_support_image_2', 'model_not_support_image_2')
     }

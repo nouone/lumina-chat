@@ -122,7 +122,7 @@ describe('host-aware auxiliary generation', () => {
     expect(model.isSupportVision()).toBe(false)
     expect(model.isSupportToolUse()).toBe(true)
     expect(model.isSupportSystemMessage()).toBe(true)
-    expect(model.normalizeCompletedResponse([{ type: 'text', text: 'x', stepIndex: 0 }])).toEqual([
+    expect(model.normalizeCompletedResponse([{ type: 'text', text: 'x', stepIndex: 0 }], 'stop')).toEqual([
       { type: 'text', text: 'x', stepIndex: 0 },
     ])
     await expect(model.paint({ prompt: 'x', num: 1 })).rejects.toThrow('do not paint')

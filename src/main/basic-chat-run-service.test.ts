@@ -6,7 +6,7 @@ import { join } from 'node:path'
 import { MessageChannel } from 'node:worker_threads'
 import { SessionEventBus, SessionService, SessionWriteCoordinator } from '@chatbox/core/application/session'
 import { createChatQueryClient, SessionQueryBridge } from '@chatbox/react'
-import { BASIC_CHAT_RUNS } from '@shared/basic-chat-runs'
+import { BASIC_CHAT_RUNS, type BasicChatAuxiliaryPurpose } from '@shared/basic-chat-runs'
 import { BasicChatSessionRows } from '@shared/basic-chat-session-rows'
 import { InferenceScheduler } from '@shared/inference/local-scheduler'
 import type { ChatStreamOptions, ModelStreamPart } from '@shared/models/types'
@@ -36,7 +36,7 @@ async function setup(
   chatStream: (prompt: ModelMessage[], options: ChatStreamOptions) => AsyncGenerator<ModelStreamPart>,
   concurrency = 1,
   resolveAuxiliarySelection?: (
-    purpose: 'autoTitle' | 'summary' | 'commandAssessment'
+    purpose: BasicChatAuxiliaryPurpose
   ) => { provider: string; modelId: string } | undefined
 ) {
   vi.stubGlobal('indexedDB', new IDBFactory())

@@ -10,7 +10,7 @@ import { createModel } from '../adapters'
 import { sentry } from '../adapters/sentry'
 import { cache } from '../cache'
 import { getDefaultEmbeddingModelString, getDefaultRerankModelString } from '../rag-default-models'
-import { getSettings, store } from '../store-node'
+import { desktopSettings } from '../store-node'
 import { getLogger } from '../util'
 import { getDatabase } from './db'
 
@@ -43,7 +43,7 @@ export async function createEmbeddingProviderFromModelString(modelString: string
 
 function getMergedSettings(providerId: string, modelId: string) {
   try {
-    const globalSettings = getSettings()
+    const globalSettings = desktopSettings.readForOperation().settings
     const providerEntry = Object.entries(globalSettings.providers ?? {}).find(([key, value]) => key === providerId)
     if (!providerEntry) {
       const error = new Error(`provider ${providerId} not set`)
@@ -109,7 +109,8 @@ export async function getEmbeddingProvider(kbId: number) {
         }
 
         const embeddingModel =
-          (rs.rows[0].embedding_model as string | undefined) || getDefaultEmbeddingModelString(getSettings())
+          (rs.rows[0].embedding_model as string | undefined) ||
+          getDefaultEmbeddingModelString(desktopSettings.readForOperation().settings)
         if (!embeddingModel) {
           log.error(`kb:embedding:${kbId} embeddingModel not set`)
           const error = new Error('embeddingModel not set')
@@ -248,7 +249,8 @@ export async function getRerankProvider(kbId: number) {
         }
 
         const rerankModel =
-          (rs.rows[0].rerank_model as string | undefined) || getDefaultRerankModelString(getSettings())
+          (rs.rows[0].rerank_model as string | undefined) ||
+          getDefaultRerankModelString(desktopSettings.readForOperation().settings)
         if (!rerankModel) {
           return null
         }
@@ -268,14 +270,15 @@ export async function getRerankProvider(kbId: number) {
         }
 
         const { providerId, modelId } = parsed
+        const { settings } = desktopSettings.readForOperation()
         const sessionSettings = getMergedSettings(providerId, modelId)
-        const { providerSetting, formattedApiHost } = getProviderSettings(sessionSettings, getSettings())
+        const { providerSetting, formattedApiHost } = getProviderSettings(sessionSettings, settings)
 
         let apiHost = formattedApiHost
         let token = providerSetting.apiKey
         if (providerId === 'chatbox-ai') {
           apiHost = getChatboxAPIOrigin()
-          token = store.get('settings.licenseKey')
+          token = settings.licenseKey
         }
 
         const client = isDashScopeHost(apiHost)

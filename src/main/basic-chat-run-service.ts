@@ -46,14 +46,25 @@ const commandSchema = z
 const auxiliaryCommandSchema = z
   .object({
     operationId: readId.optional(),
-    purpose: z.enum(['autoTitle', 'summary', 'commandAssessment']),
+    purpose: z.enum(['autoTitle', 'summary', 'commandAssessment', 'ocr']),
     sessionId: sessionIdSchema.optional(),
     selection: selectionSchema.optional(),
     messages: z
       .array(
         z.object({
           role: z.enum(['system', 'user', 'assistant']),
-          content: z.string().max(100_000),
+          content: z.union([
+            z.string().max(100_000),
+            z
+              .array(
+                z.union([
+                  z.object({ type: z.literal('text'), text: z.string().max(100_000) }).strict(),
+                  z.object({ type: z.literal('image'), image: z.string().max(10_000_000) }).strict(),
+                ])
+              )
+              .min(1)
+              .max(8),
+          ]),
         })
       )
       .min(1)
@@ -76,6 +87,7 @@ const auxiliaryPriority: Record<BasicChatAuxiliaryPurpose, 'interactive' | 'sche
   autoTitle: 'interactive',
   summary: 'scheduled',
   commandAssessment: 'interactive',
+  ocr: 'interactive',
 }
 
 function buildAuxiliaryTools(tools: NonNullable<BasicChatAuxiliaryCommand['tools']>): ToolSet {
@@ -217,7 +229,9 @@ export class BasicChatRunService {
       controller.signal.throwIfAborted()
       const tools = command.tools?.length ? buildAuxiliaryTools(command.tools) : undefined
       const stream = provider.model.chatStream(
-        command.messages.map(({ role, content }) => ({ role, content })),
+        // Roles and content shapes are already zod-validated; the generic map
+        // result needs the discriminated ModelMessage union as its target type.
+        command.messages.map(({ role, content }): ModelMessage => ({ role, content } as ModelMessage)),
         {
           sessionId: command.sessionId,
           signal: controller.signal,

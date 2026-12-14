@@ -1,6 +1,7 @@
 import {
   BASIC_CHAT_RUNS,
   type BasicChatAuxiliaryCommand,
+  type BasicChatAuxiliaryContentPart,
   type BasicChatAuxiliaryPurpose,
   type BasicChatAuxiliaryResult,
   type BasicChatAuxiliaryTool,
@@ -42,19 +43,32 @@ function cancelAuxiliary(operationId: string): void {
   void desktop.invoke(BASIC_CHAT_RUNS.cancel, operationId).catch(() => {})
 }
 
-/** Flatten ModelMessage content to transportable text; auxiliary prompts are text. */
-function flattenContent(content: ModelMessage['content']): string {
+/**
+ * Map ModelMessage content to the transport shape: plain strings stay strings,
+ * text-only arrays keep the pass-3 joined-text contract, and content carrying
+ * images (OCR) crosses as portable text/image parts.
+ */
+function toTransportContent(
+  content: ModelMessage['content']
+): BasicChatAuxiliaryCommand['messages'][number]['content'] {
   if (typeof content === 'string') return content
-  return content
-    .filter((part): part is { type: 'text'; text: string } => part.type === 'text')
-    .map((part) => part.text)
-    .join('')
+  const parts = content
+    .map((part): BasicChatAuxiliaryContentPart | null => {
+      if (part.type === 'text') return { type: 'text', text: part.text }
+      if (part.type === 'image')
+        return { type: 'image', image: typeof part.image === 'string' ? part.image : String(part.image) }
+      return null
+    })
+    .filter((part): part is BasicChatAuxiliaryContentPart => part !== null)
+  const hasImage = parts.some((part) => part.type === 'image')
+  if (!hasImage) return parts.filter((part) => part.type === 'text').map((part) => part.text).join('')
+  return parts
 }
 
 function toTransportMessages(messages: ModelMessage[]): BasicChatAuxiliaryCommand['messages'] {
   return messages.map((message) => ({
     role: message.role === 'system' ? 'system' : message.role === 'assistant' ? 'assistant' : 'user',
-    content: flattenContent(message.content),
+    content: toTransportContent(message.content),
   }))
 }
 

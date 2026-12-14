@@ -34,7 +34,12 @@ export interface BasicChatSession {
   runs: BasicChatRun[]
 }
 
-export type BasicChatAuxiliaryPurpose = 'autoTitle' | 'summary' | 'commandAssessment'
+export type BasicChatAuxiliaryPurpose = 'autoTitle' | 'summary' | 'commandAssessment' | 'ocr'
+
+/** Portable content part for an auxiliary prompt: text, or image data for OCR. */
+export type BasicChatAuxiliaryContentPart =
+  | { type: 'text'; text: string }
+  | { type: 'image'; image: string }
 
 export interface BasicChatAuxiliaryTool {
   name: string
@@ -51,7 +56,7 @@ export interface BasicChatAuxiliaryCommand {
   sessionId?: string
   /** Explicit provider/model selection; when absent the host resolves its default. */
   selection?: BasicChatSelection
-  messages: { role: 'system' | 'user' | 'assistant'; content: string }[]
+  messages: { role: 'system' | 'user' | 'assistant'; content: string | BasicChatAuxiliaryContentPart[] }[]
   tools?: BasicChatAuxiliaryTool[]
   maxSteps?: number
 }

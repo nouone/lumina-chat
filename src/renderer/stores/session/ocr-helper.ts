@@ -7,17 +7,23 @@ import { getModelSettings } from '@shared/utils/model_settings'
 import type { ModelMessage } from 'ai'
 import pMap from 'p-map'
 import { createModelDependencies } from '@/adapters'
+import { createHostAwareModel, mainHostAuxiliaryEnabled } from '@/packages/host-auxiliary-generation'
 
 /**
  * Resolve the OCR model based on user settings and license key.
  * User-configured OCR model takes priority; Chatbox AI is the fallback.
  * Returns null if no OCR model is available (caller decides how to handle).
+ *
+ * Model construction is host-aware: when the desktop main scheduler is active
+ * the model lives in the main process behind the scheduling gate, otherwise the
+ * existing renderer path constructs it against global settings. Selection and
+ * fallback behavior are identical on both paths.
  */
-export function getOCRModel(
+export async function getOCRModel(
   globalSettings: Settings,
   configs: { uuid: string },
   dependencies: ModelDependencies
-): { model: ModelInterface; providerName: string } | null {
+): Promise<{ model: ModelInterface; providerName: string } | null> {
   const hasUserOcrModel = !!(globalSettings.ocrModel?.provider && globalSettings.ocrModel?.model)
   const hasLicenseKey = !!globalSettings.licenseKey
 
@@ -30,7 +36,7 @@ export function getOCRModel(
     const ocrModelSetting = globalSettings.ocrModel!
     const modelSettings = getModelSettings(globalSettings, ocrModelSetting.provider, ocrModelSetting.model)
     return {
-      model: getModel(modelSettings, globalSettings, configs, dependencies),
+      model: await buildOCRModel(modelSettings, globalSettings, configs, dependencies),
       providerName: ocrModelSetting.provider,
     }
   }
@@ -38,9 +44,21 @@ export function getOCRModel(
   // Fallback to Chatbox AI built-in OCR model
   const modelSettings = getModelSettings(globalSettings, ModelProviderEnum.ChatboxAI, 'chatbox-ocr-1')
   return {
-    model: getModel(modelSettings, globalSettings, configs, dependencies),
+    model: await buildOCRModel(modelSettings, globalSettings, configs, dependencies),
     providerName: 'Chatbox AI',
   }
+}
+
+async function buildOCRModel(
+  modelSettings: ReturnType<typeof getModelSettings>,
+  globalSettings: Settings,
+  configs: { uuid: string },
+  dependencies: ModelDependencies
+): Promise<ModelInterface> {
+  if (mainHostAuxiliaryEnabled()) {
+    return createHostAwareModel(modelSettings, { purpose: 'ocr' })
+  }
+  return getModel(modelSettings, globalSettings, configs, dependencies)
 }
 
 /**

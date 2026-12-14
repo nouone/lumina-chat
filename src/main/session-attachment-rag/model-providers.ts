@@ -8,7 +8,7 @@ import { sentry } from '../adapters/sentry'
 import { cache } from '../cache'
 import { createEmbeddingProviderFromModelString } from '../knowledge-base/model-providers'
 import { getDefaultEmbeddingModelString, getDefaultRerankModelString } from '../rag-default-models'
-import { getSettings, store } from '../store-node'
+import { desktopSettings } from '../store-node'
 import { getLogger } from '../util'
 
 const log = getLogger('session-attachment-rag:model-providers')
@@ -22,13 +22,13 @@ export type SessionAttachmentEmbeddingProviderResolution = {
 }
 
 export function getSessionAttachmentEmbeddingModelString(): string | undefined {
-  const settings = getSettings()
+  const { settings } = desktopSettings.readForOperation()
   const defaultEmbeddingModel = getDefaultEmbeddingModelString(settings)
-  return defaultEmbeddingModel || (store.get('settings.licenseKey') ? SESSION_ATTACHMENT_EMBEDDING_MODEL : undefined)
+  return defaultEmbeddingModel || (settings.licenseKey ? SESSION_ATTACHMENT_EMBEDDING_MODEL : undefined)
 }
 
 export async function getSessionAttachmentEmbeddingProviderWithResolution(): Promise<SessionAttachmentEmbeddingProviderResolution> {
-  const settings = getSettings()
+  const { settings } = desktopSettings.readForOperation()
   const defaultEmbeddingModel = getDefaultEmbeddingModelString(settings)
   const embeddingModel = getSessionAttachmentEmbeddingModelString()
   const source: SessionAttachmentEmbeddingProviderResolution['source'] = defaultEmbeddingModel
@@ -63,7 +63,7 @@ export async function getSessionAttachmentEmbeddingProvider(): Promise<Embedding
 }
 
 export function getDefaultSessionAttachmentRerankModelString(): string | undefined {
-  const rerankModel = getDefaultRerankModelString(getSettings())
+  const rerankModel = getDefaultRerankModelString(desktopSettings.readForOperation().settings)
   log.debug(`[MODEL] Default session attachment rerank model: ${rerankModel ?? 'none'}`)
   return rerankModel
 }
@@ -83,7 +83,7 @@ export async function getSessionAttachmentRerankProvider(modelString?: string | 
         }
 
         const { providerId, modelId } = parsed
-        const settings = getSettings()
+        const { settings } = desktopSettings.readForOperation()
         const { providerSetting, formattedApiHost } = getProviderSettings(
           {
             ...settings,
@@ -97,7 +97,7 @@ export async function getSessionAttachmentRerankProvider(modelString?: string | 
         let token = providerSetting.apiKey
         if (providerId === 'chatbox-ai') {
           apiHost = getChatboxAPIOrigin()
-          token = store.get('settings.licenseKey')
+          token = settings.licenseKey
         }
 
         if (!token) {
