@@ -10,6 +10,7 @@ const {
   sandboxKillMock,
   trackFullAccessBypassMock,
   userExecMock,
+  admissionFlag,
 } = vi.hoisted(() => ({
   cancelUserExecMock: vi.fn(),
   resolveCommandRetryMock: vi.fn(),
@@ -17,7 +18,10 @@ const {
   sandboxKillMock: vi.fn(),
   trackFullAccessBypassMock: vi.fn(),
   userExecMock: vi.fn(),
+  admissionFlag: { enabled: false },
 }))
+
+vi.mock('@/stores/run-history', () => ({ get runHistoryEnabled() { return admissionFlag.enabled } }))
 
 vi.mock('@/analytics/agent-mode', () => ({
   trackAgentModeFullAccessBypass: trackFullAccessBypassMock,
@@ -59,6 +63,7 @@ function createProvider(runCommand: SandboxProvider['runCommand']): SandboxProvi
 
 beforeEach(() => {
   vi.clearAllMocks()
+  admissionFlag.enabled = false
   resolveCommandRetryMock.mockResolvedValue({ valid: true, retryOf: 'tool-failed' })
   resolveUserExecCwdMock.mockImplementation(({ cwd, baseCwd }: { cwd?: string; baseCwd?: string }) => {
     if (!cwd) return baseCwd ?? '/home/user'
@@ -69,6 +74,44 @@ beforeEach(() => {
 })
 
 describe('run_command', () => {
+  test('rejects an explicit protected-profile read before Full Access can spawn it', async () => {
+    admissionFlag.enabled = true
+    const { tool } = buildRunCommandTool({
+      sessionId: 'protected-profile',
+      platform: 'win32',
+      workingDirectories: ['C:/workspace'],
+      approvalMode: 'full_access',
+      requestSmartApproval: vi.fn(),
+    })
+    const execute = tool.execute
+    if (!execute) throw new Error('Expected a command executor')
+    await expect(execute({ command: 'Get-Content "$env:APPDATA\\Wao\\settings.json"' }, {
+      toolCallId: 'protected-read',
+      messages: [],
+    } as never)).rejects.toThrow('protected tool location')
+    expect(userExecMock).not.toHaveBeenCalled()
+  })
+
+  test('requires exact command approval in Full Access before dispatching an unverifiable command', async () => {
+    admissionFlag.enabled = true
+    const { tool } = buildRunCommandTool({
+      sessionId: 'unverifiable',
+      platform: 'win32',
+      workingDirectories: ['C:/workspace'],
+      approvalMode: 'full_access',
+      requestSmartApproval: vi.fn(),
+    })
+    const execute = tool.execute
+    if (!execute) throw new Error('Expected a command executor')
+    const command = 'Set-Content -Path note.txt -Value test'
+    await expect(execute({ command }, { toolCallId: 'explicit-approval', messages: [] } as never)).rejects.toMatchObject({
+      name: 'UserExecApprovalPausedError',
+      command,
+      explanation: "Effects can't be verified; payment and credential protections are best-effort for this action.",
+    })
+    expect(userExecMock).not.toHaveBeenCalled()
+  })
+
   test('runs sandbox-first without asking and advertises only a recorded failure', async () => {
     const requestSmartApproval = vi.fn()
     const provider = createProvider(

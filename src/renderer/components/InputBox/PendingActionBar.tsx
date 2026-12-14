@@ -7,7 +7,9 @@ import {
   listPendingPauseInteractions,
   type PendingPauseInteraction,
 } from '@chatbox/core/message-approval'
-import { Box, Button, Group, Loader, Menu, Spoiler, Text, UnstyledButton } from '@mantine/core'
+import { Box, Button, Group, Loader, Menu, Spoiler, Text, TextInput, UnstyledButton } from '@mantine/core'
+import { browserNetworkOrigin } from '@shared/browser-origin'
+import { setBrowserActionOrigin } from '@/stores/browser-action-origins'
 import { AutomationStateAttr, TestId } from '@shared/automation/testids'
 import type { ImageGenerationApprovalDetails, Message } from '@shared/types'
 import {
@@ -516,6 +518,7 @@ const PendingActionBarContent: FC<PendingActionContentProps> = ({ sessionId, mes
   const showPulse = pulseToken > initialPulseTokenRef.current
 
   // Reading the full explanation pauses the approval countdown.
+  const [extraOrigin, setExtraOrigin] = useState<{ key: string; value: string }>()
   const [expandedExplanationKey, setExpandedExplanationKey] = useState<string | null>(null)
   const isExplanationExpanded = currentKey !== undefined && expandedExplanationKey === currentKey
   const isActing = acting?.interactionKey === currentKey
@@ -538,6 +541,16 @@ const PendingActionBarContent: FC<PendingActionContentProps> = ({ sessionId, mes
     if (acting) return
     if (Date.now() < (armingRef.current?.until ?? 0)) return
     const interactionKey = getInteractionKey(interaction)
+    if (isResolveAction(action) && interaction.kind === 'approval' &&
+        interaction.pauseReason.type === 'app_action_approval' && interaction.pauseReason.details?.type === 'browser_script') {
+      const raw = extraOrigin?.key === interactionKey ? extraOrigin.value.trim() : ''
+      const origin = browserNetworkOrigin(raw)
+      if (raw && raw !== origin) {
+        toastActions.add(t('Enter an exact origin, such as https://example.com.'))
+        return
+      }
+      setBrowserActionOrigin(sessionId, interaction.toolCallId, origin ?? undefined)
+    }
     lastActionRef.current = action
     setActing({ interactionKey, action })
     const request = isResolveAction(action)
@@ -551,6 +564,7 @@ const PendingActionBarContent: FC<PendingActionContentProps> = ({ sessionId, mes
         toastActions.add(t('Failed to apply the action. Please try again.'))
       })
       .finally(() => {
+        setBrowserActionOrigin(sessionId, interaction.toolCallId)
         setActing((currentAction) => (currentAction?.interactionKey === interactionKey ? null : currentAction))
       })
   }
@@ -652,6 +666,13 @@ const PendingActionBarContent: FC<PendingActionContentProps> = ({ sessionId, mes
             })}
           </MutedText>
         )}
+        {current.kind === 'approval' && current.pauseReason.type === 'app_action_approval' &&
+          current.pauseReason.details?.type === 'browser_script' && (
+            <TextInput size="xs" label={t('Add an origin for this action')} placeholder="https://example.com"
+              value={extraOrigin?.key === currentKey ? extraOrigin?.value ?? '' : ''}
+              onChange={(event) => setExtraOrigin({ key: getInteractionKey(current), value: event.currentTarget.value })}
+            />
+          )}
       </Box>
 
       <Group justify={workdir ? 'space-between' : 'flex-end'} wrap="nowrap" gap="sm">

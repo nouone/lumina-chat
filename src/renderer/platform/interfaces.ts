@@ -64,6 +64,7 @@ export interface BuiltInBrowser {
     request: Request,
     options?: { timeoutMs?: number; signal?: AbortSignal }
   ): Promise<BuiltInBrowserResults[Request['kind']]>
+  endRun?(runId: string): Promise<void>
   getTabs(): Promise<BuiltInBrowserTabs>
   onTabsChange(callback: (tabs: BuiltInBrowserTabs) => void): () => void
   /** Opens an empty tab and resolves to its id. */

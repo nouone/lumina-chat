@@ -1,3 +1,4 @@
+import { useToolAdmissionStatus } from '@/hooks/useToolAdmissionStatus'
 import { isApprovalPauseReason } from '@chatbox/core/message-approval'
 import NiceModal from '@ebay/nice-modal-react'
 import { Alert, Box, Button, Code, Collapse, Group, Paper, Stack, Text, Tooltip, UnstyledButton } from '@mantine/core'
@@ -1734,6 +1735,7 @@ const TimelineToolCallStepContent: FC<TimelineToolCallStepProps & { commandResul
   const ptcSuffix = isLoading || isPaused ? ptcOperationSuffix(ptcProgress, t) : undefined
   const displaySummary = ptcSuffix && summary ? `${summary} · ${ptcSuffix}` : summary
 
+  const admission = useToolAdmissionStatus(sessionId, part.toolCallId)
   const hasDetail = isPaused || part.state !== 'call' || isCommandExecutionPart(part)
   // A step unfolded under the summary row of its run: no rail marker of its own,
   // a smaller label and the argument it ran against.
@@ -1778,6 +1780,7 @@ const TimelineToolCallStepContent: FC<TimelineToolCallStepProps & { commandResul
               {displaySummary}
             </Text>
           )}
+          {admission && <Text size="xs" c="chatbox-secondary" title={admission.reason}>{t({ allowed: 'Allowed', denied: 'Denied', 'approval-required': 'Approval required', approved: 'Approved', 'approval-denied': 'Approval denied' }[admission.outcome])}</Text>}
           {isLoading && <ToolCallRunningDots />}
           {showTime && (
             <Text size="xs" c="chatbox-tertiary" lh="20px" className="shrink-0 tabular-nums">

@@ -10,11 +10,21 @@ import type { ElectronIPC } from '@shared/electron-types'
 import { v4 as uuidv4 } from 'uuid'
 import type { BuiltInBrowser, BuiltInBrowserTabControls } from './interfaces'
 
+const observing = new WeakSet<ElectronIPC>()
+
 export class DesktopBuiltInBrowser implements BuiltInBrowser {
   constructor(
     private readonly ipc: ElectronIPC,
     readonly sessionId?: string
-  ) {}
+  ) {
+    if (!observing.has(ipc) && ipc.onBrowserRequestBlocked) {
+      observing.add(ipc)
+      ipc.onBrowserRequestBlocked((event) => {
+        void import('@/stores/run-history').then(({ recordBlockedBrowserRequest }) => recordBlockedBrowserRequest(event))
+          .catch((error: unknown) => console.error('Could not record the blocked browser request', error))
+      })
+    }
+  }
 
   forSession(sessionId: string): BuiltInBrowser {
     return new DesktopBuiltInBrowser(this.ipc, sessionId)
@@ -42,6 +52,10 @@ export class DesktopBuiltInBrowser implements BuiltInBrowser {
     } finally {
       signal?.removeEventListener('abort', onAbort)
     }
+  }
+
+  endRun(runId: string): Promise<void> {
+    return this.invoke(BUILT_IN_BROWSER_CHANNELS.endRun, runId)
   }
 
   getTabs(): Promise<BuiltInBrowserTabs> {

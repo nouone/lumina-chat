@@ -1,3 +1,5 @@
+import { IDBFactory } from 'fake-indexeddb'
+import { createRunLedger } from '@/storage/RunLedger'
 import { beforeEach, describe, expect, test, vi } from 'vitest'
 
 // ── Hoisted mocks (environment + modules) ──────────────────────────────────
@@ -52,6 +54,9 @@ const {
     sessionIds: [] as string[],
   },
 }))
+
+const admissionState = vi.hoisted(() => ({ enabled: false, ledger: vi.fn() }))
+vi.mock('@/stores/run-history', () => ({ get runHistoryEnabled() { return admissionState.enabled }, initializeRunLedger: admissionState.ledger }))
 
 const memoryValues = vi.hoisted(() => new Map<string, unknown>())
 
@@ -271,6 +276,7 @@ const sandboxToolNames = [
 ]
 
 beforeEach(async () => {
+  admissionState.enabled = false
   vi.clearAllMocks()
   builtInBrowser.current = undefined
   builtInBrowser.sessionIds.length = 0
@@ -332,6 +338,31 @@ beforeEach(async () => {
 // ── Tests ──────────────────────────────────────────────────────────────────
 
 describe('buildToolsForSession', () => {
+  test('applies shared admission when building the initial and continued toolsets', async () => {
+    const ledger = createRunLedger(new IDBFactory())
+    const run = await ledger.start({ sessionId: 'gated-session', userMessageId: 'user' })
+    if (!run) throw new Error('Expected a tracked run')
+    await ledger.linkReply(run.id, 'reply')
+    admissionState.enabled = true
+    admissionState.ledger.mockResolvedValue(ledger)
+    const model = createMockModel()
+    const options: BuildToolsOptions = {
+      sessionId: 'gated-session', runReplyId: 'reply', webBrowsing: false, messages: [], agentMode: 'off',
+    }
+    const initial = await buildToolsForSession(model, options)
+    const call = { toolCallId: 'invalid-memory', context: undefined, messages: [] }
+    await expect(initial.tools.save_memory.execute?.({}, call)).rejects.toThrow('Invalid tool arguments')
+    await ledger.setStatus(run.id, 'waiting')
+    const continued = await buildToolsForSession(model, {
+      ...options, pausedMemoryContext: { targetMessage: { id: 'reply', role: 'assistant', contentParts: [{ type: 'tool-call', toolCallId: 'invalid-retry', toolName: 'save_memory', state: 'paused', pauseReason: { type: 'tool_call_limit', maxToolCalls: 1 }, memoryToolContext: { version: 1, enabled: true, scope: { type: 'global' } } }] } },
+    })
+    await expect(continued.tools.save_memory.execute?.({}, { ...call, toolCallId: 'invalid-retry' }))
+      .rejects.toThrow('Invalid tool arguments')
+    const [saved] = await ledger.list()
+    expect(saved.events.flatMap(({ admission }) => admission ? [admission.toolCallId] : []))
+      .toEqual(['invalid-memory', 'invalid-retry'])
+  })
+
   test('agentMode="off" — no skills tools, no sandbox tools in result', async () => {
     const model = createMockModel()
     const options: BuildToolsOptions = {

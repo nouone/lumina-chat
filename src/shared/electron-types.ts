@@ -1,4 +1,5 @@
 import type { LocalChatCall, LocalChatResult } from './local-chat-api'
+import type { BlockedBrowserRequest } from './browser-origin'
 import type { BuiltInBrowserTabs } from './built-in-browser'
 import type { PtcBridgeRequest, PtcBridgeResponseMessage } from './ptc/protocol'
 import type {
@@ -32,6 +33,7 @@ export interface ElectronIPC {
   onNavigate: (callback: (path: string) => void) => () => void
   // Pushed by main when background built-in skill sync completes with updates; the renderer refreshes the skill list and tool cache accordingly
   onSkillsBuiltinUpdated: (callback: () => void) => () => void
+  onBrowserRequestBlocked?: (callback: (event: BlockedBrowserRequest) => void) => () => void
   onBuiltInBrowserTabs: (callback: (tabs: BuiltInBrowserTabs) => void) => () => void
   /** Programmatic Tool Calling: main pushes one bridge request per tool call made inside a running program. */
   onPtcBridgeRequest: (callback: (request: PtcBridgeRequest) => void) => () => void

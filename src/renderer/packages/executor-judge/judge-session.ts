@@ -46,6 +46,7 @@ import {
   type EjRunRecord,
   type EjUsage,
 } from './orchestrator'
+import { createToolAdmission } from '@/packages/model-calls/tool-admission'
 import { buildJudgeToolset } from './judge-tools'
 import { classifyRunCommandReadOnly } from './command-policy'
 
@@ -371,7 +372,7 @@ export class JudgeSessionController {
       request.onPartUpdate({ runId, mode, maxCycles, ...update })
     }
 
-    const deps = this.depsOverride ?? defaultDeps(this.sessionSettings)
+    const deps = this.depsOverride ?? defaultDeps(this.sessionSettings, request.sessionId)
     const [executor, judge] = await Promise.all([deps.createExecutor(), deps.createJudge()])
     const judgeTools = (await deps.buildJudgeTools?.()) ?? undefined
     emit({
@@ -576,7 +577,7 @@ function mapStopStatus(status: string): JudgePartUpdate['status'] {
 }
 
 /** Default runtime: session model as Executor; configured Judge; read-only Judge tools. */
-function defaultDeps(sessionSettings: SessionSettings): JudgeRuntimeDeps {
+function defaultDeps(sessionSettings: SessionSettings, sessionId: string): JudgeRuntimeDeps {
   return {
     createExecutor: async () => {
       const provider = sessionSettings.provider ?? ''
@@ -595,7 +596,7 @@ function defaultDeps(sessionSettings: SessionSettings): JudgeRuntimeDeps {
         ...(reasoning.providerOptions ? { providerOptions: reasoning.providerOptions } : {}),
       }
     },
-    buildJudgeTools: async () => buildDefaultJudgeToolset(sessionSettings.workingDirectories),
+    buildJudgeTools: async () => buildDefaultJudgeToolset(sessionSettings.workingDirectories, sessionId),
     deleteRunConversation: async (sessionId, label) => {
       // Dynamic: keeps the store/platform chain out of unit tests that inject
       // their own seams, and out of any bundle path that never reviews.
@@ -623,7 +624,7 @@ function defaultDeps(sessionSettings: SessionSettings): JudgeRuntimeDeps {
  * Exported for direct testing of the workspace-inheritance wiring: the Judge
  * boundary roots ARE the Executor session's granted working directories.
  */
-export function buildDefaultJudgeToolset(workingDirectories?: string[]): ToolSet | undefined {
+export function buildDefaultJudgeToolset(workingDirectories?: string[], sessionId?: string): ToolSet | undefined {
   if (!platform?.sandboxPtcExec || !platform.sandboxPtcAttach) return undefined
   // Inherit the Executor's authorized working directories: the boundary roots
   // ARE the session's granted directories. Empty means no workspace is
@@ -632,6 +633,7 @@ export function buildDefaultJudgeToolset(workingDirectories?: string[]): ToolSet
   // instead of probing the filesystem for them.
   const boundary = { roots: workingDirectories ?? [] }
   const built = buildFilesystemTools({ boundary })
+  const admission = createToolAdmission({ sessionId, judge: true, autonomous: true })
   const ptc = buildJudgeToolset({
     context: {
       exec: (params) => platform.sandboxPtcExec!(params),
@@ -647,11 +649,14 @@ export function buildDefaultJudgeToolset(workingDirectories?: string[]): ToolSet
     // are simply not part of the surface: PTC bridges exactly read_file,
     // search_files and run_command, and run_command stays unregistered so every
     // attempt lands on the fail-closed Judge denial stub.
-    tools: { read_file: built.judgeReadFile, search_files: built.tools.search_files },
+    tools: {
+      ...(built.judgeReadFile ? { read_file: admission.wrap('read_file', built.judgeReadFile) } : {}),
+      search_files: admission.wrap('search_files', built.tools.search_files),
+    },
     classifyRunCommand: classifyRunCommandReadOnly,
     workspaceRoots: boundary.roots,
   })
-  return ptc.tools
+  return admission.tools(ptc.tools)
 }
 
 // --- Per-session registry ---

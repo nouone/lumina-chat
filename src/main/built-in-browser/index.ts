@@ -70,6 +70,10 @@ export function registerBuiltInBrowserHandlers(): void {
   ipcMain.handle(BUILT_IN_BROWSER_CHANNELS.request, (event, sessionId: string, call: BuiltInBrowserCall) =>
     usablePagesOf(event, sessionId).request(hostOf(event), event.sender.id, call)
   )
+  ipcMain.handle(BUILT_IN_BROWSER_CHANNELS.endRun, (event, sessionId: string, runId: string) => {
+    validate(event, sessionId)
+    owners.get(event.sender.id)?.get(resolve(event, sessionId))?.endRun(runId)
+  })
   ipcMain.handle(BUILT_IN_BROWSER_CHANNELS.cancel, (event, sessionId: string, requestId: string) => {
     validate(event, sessionId)
     owners.get(event.sender.id)?.get(resolve(event, sessionId))?.cancel(event.sender.id, requestId)

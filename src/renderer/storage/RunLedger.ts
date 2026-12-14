@@ -1,11 +1,15 @@
+import type { BlockedBrowserRequest } from '@shared/browser-origin'
+import type { ToolAdmissionDecision } from '@shared/tool-admission'
 import type { Message } from '@shared/types'
 
 export type RunStatus = 'running' | 'waiting' | 'completed' | 'failed' | 'canceled' | 'interrupted'
-export type RunEventKind = RunStatus | 'reply-linked'
+export type RunEventKind = RunStatus | 'reply-linked' | 'browser-request-blocked' | 'tool-admission'
 export interface RunEvent {
   sequence: number
   at: number
   kind: RunEventKind
+  blockedRequest?: BlockedBrowserRequest
+  admission?: ToolAdmissionDecision
 }
 export interface Run {
   id: string
@@ -112,6 +116,36 @@ export function createRunLedger(factory: IDBFactory, name = 'lumina-run-ledger',
   return {
     start,
     list,
+    async recordAdmission(id: string, admission: ToolAdmissionDecision) {
+      await transact<void>('readwrite', (store, done) => {
+        const request = store.get(id)
+        request.onsuccess = () => {
+          const run = request.result as Run | undefined
+          if (run) {
+            append(run, 'tool-admission', now())
+            run.events[run.events.length - 1].admission = admission
+            store.put(run)
+          }
+          done()
+        }
+      })
+      listeners.forEach((listener) => listener())
+    },
+    async recordBlockedRequest(blockedRequest: BlockedBrowserRequest) {
+      await transact<void>('readwrite', (store, done) => {
+        const request = store.get(blockedRequest.runId)
+        request.onsuccess = () => {
+          const run = request.result as Run | undefined
+          if (run) {
+            append(run, 'browser-request-blocked', now())
+            run.events[run.events.length - 1].blockedRequest = blockedRequest
+            store.put(run)
+          }
+          done()
+        }
+      })
+      listeners.forEach((listener) => listener())
+    },
     setStatus,
     interruptIfRunning: (id: string) => update(id, (run) => {
       if (run.status !== 'running') return

@@ -208,6 +208,7 @@ export const BrowserUploadApprovalDetailsSchema = z.object({
 export const AppActionApprovalDetailsSchema = z.discriminatedUnion('type', [
   ImageGenerationApprovalDetailsSchema,
   BrowserUploadApprovalDetailsSchema,
+  z.object({ type: z.literal('browser_script'), runId: z.string(), pageOrigin: z.string(), userOrigins: z.array(z.string()).max(32) }),
 ])
 
 /**

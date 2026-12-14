@@ -73,6 +73,7 @@ import { registerOAuthHandlers } from './oauth'
 import * as proxy from './proxy'
 import { getMainRuntimePolicy } from './qa-runtime'
 import { getQaWindowPlacementMode, resolveQaWindowBounds } from './qa-window'
+import { assertDesktopToolPathAllowed } from './tool-protected-paths'
 import { checkFsSearchBoundary } from './fs-search-boundary'
 import { runRipgrepSearch } from './ripgrep-search'
 import { cleanupSandboxResources, registerSandboxHandlers } from './sandbox'
@@ -260,6 +261,11 @@ function getLinuxRuntimeFlags(): LinuxRuntimeFlags {
 // - Disable GPU only in constrained environments (CI/container/headless) or when explicitly requested.
 // - Keep GPU enabled on normal Linux desktops for better rendering performance.
 // - Use /tmp instead of /dev/shm only in CI/container environments.
+if (process.env.VITE_RUN_HISTORY === '1') {
+  app.commandLine.appendSwitch('dns-prefetch-disable')
+  app.commandLine.appendSwitch('disable-preconnect')
+}
+
 // Must run before app.whenReady().
 if (process.platform === 'linux' && !IS_HARMONY_BUILD) {
   const linuxRuntimeFlags = getLinuxRuntimeFlags()
@@ -1157,6 +1163,7 @@ function truncateFsLine(line: string) {
 ipcMain.handle('fs:read', async (_event, params: { filePath: string; offset?: number; limit?: number }) => {
   try {
     const resolved = path.resolve(params.filePath)
+    assertDesktopToolPathAllowed(resolved, () => app.getPath('userData'))
     const stat = await fs.promises.stat(resolved)
     if (!stat.isFile()) {
       return { success: false, error: 'Path is not a file' }
@@ -1189,6 +1196,7 @@ ipcMain.handle('fs:read', async (_event, params: { filePath: string; offset?: nu
 ipcMain.handle('fs:read-image', async (_event, params: { filePath: string }) => {
   try {
     const resolved = path.resolve(params.filePath)
+    assertDesktopToolPathAllowed(resolved, () => app.getPath('userData'))
     const result = await readRegularFileBytesBounded(resolved, VIEW_IMAGE_MAX_READ_BYTES)
     if (!result.success && result.reason === 'not-regular-file') {
       return { success: false, error: 'Path is not a file' }
@@ -1209,6 +1217,7 @@ ipcMain.handle('workspace:read-instructions', async (_event, directories: string
 ipcMain.handle('fs:list', async (_event, params: { dirPath: string }) => {
   try {
     const resolved = path.resolve(params.dirPath)
+    assertDesktopToolPathAllowed(resolved, () => app.getPath('userData'), true)
     const entries = await fs.promises.readdir(resolved, { withFileTypes: true })
     const rows = await Promise.all(
       entries.slice(0, FS_LIST_MAX_ENTRIES).map(async (entry) => {
@@ -1239,6 +1248,11 @@ ipcMain.handle(
       const boundary = checkFsSearchBoundary(params.dirPath, params.boundaryRoots)
       if (!boundary.ok) return { success: false, error: boundary.error }
     }
+    try {
+      assertDesktopToolPathAllowed(params.dirPath, () => app.getPath('userData'), true)
+    } catch (error) {
+      return { success: false, error: String(error) }
+    }
     return runRipgrepSearch({
       root: params.dirPath,
       pattern: params.pattern,
@@ -1251,6 +1265,7 @@ ipcMain.handle(
 ipcMain.handle('fs:write', async (_event, params: { filePath: string; content: string }) => {
   try {
     const resolved = path.resolve(params.filePath)
+    assertDesktopToolPathAllowed(resolved, () => app.getPath('userData'))
     await writeTextFile(resolved, params.content)
     return { success: true }
   } catch (error) {
@@ -1258,7 +1273,10 @@ ipcMain.handle('fs:write', async (_event, params: { filePath: string; content: s
   }
 })
 
-ipcMain.handle('fs:edit', async (_event, params: FileEditRequest) => editTextFile(params))
+ipcMain.handle('fs:edit', async (_event, params: FileEditRequest) => {
+  assertDesktopToolPathAllowed(params.filePath, () => app.getPath('userData'))
+  return editTextFile(params)
+})
 
 ipcMain.handle('parseUrl', async (event, url: string) => {
   // const result = await readability(url, { maxLength: 1000 })

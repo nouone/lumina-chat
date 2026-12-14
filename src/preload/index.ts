@@ -94,6 +94,7 @@ const electronHandler: ElectronIPC = {
     }
   },
   onSkillsBuiltinUpdated: createListener('skills:builtin-updated'),
+  onBrowserRequestBlocked: createListener('built-in-browser:blocked-request'),
   onBuiltInBrowserTabs: createListener('built-in-browser:tabs'),
   onPtcBridgeRequest: createListener('sandbox:ptc-bridge-request'),
   sendPtcBridgeResponse: (message) => {

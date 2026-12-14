@@ -1,0 +1,12 @@
+export const UNVERIFIABLE_EFFECTS_WARNING =
+  "Effects can't be verified; payment and credential protections are best-effort for this action."
+
+export function mentionsProtectedToolResource(source: string): boolean {
+  const normalized = source.toLowerCase().replaceAll('\\', '/')
+  return /(?:appdata\/roaming|%appdata%|\$env:appdata|\$\{?appdata\}?)\s*\/\s*(?:wao|lumina chat|xyz\.chatboxapp\.ce)(?=$|[^\w.])/.test(normalized)
+    || /(?:^|[^\w.])(?:\.ssh|\.gnupg|\.aws|\.azure|\.kube|\.netrc|\.npmrc|\.git-credentials|credential manager|credentials? store)(?=$|[^\w.])/.test(normalized)
+}
+
+export function mentionsForbiddenToolEffect(source: string): boolean {
+  return /(?:credential\.password|set-mppreference|\/payments?\/(?:send|confirm)|\/transfer\/(?:send|confirm)|change[-_ ]?password|(?:card|bank|passport)[-_ ]?number)/i.test(source)
+}

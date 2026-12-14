@@ -1,0 +1,174 @@
+import { asSchema, type ToolSet } from 'ai'
+import { parseChatboxCliInput } from '@/packages/chatbox-cli/parser'
+import { isRunActive } from '@/storage/RunLedger'
+import { initializeRunLedger, runHistoryEnabled } from '@/stores/run-history'
+import { classifyRunCommandReadOnly } from '@/packages/executor-judge/command-policy'
+import { UserExecApprovalPausedError } from '@/packages/user-exec-approval'
+import type { ToolActionClass, ToolAdmissionDecision } from '@shared/tool-admission'
+import type { Message } from '@shared/types'
+import { mentionsForbiddenToolEffect, mentionsProtectedToolResource, UNVERIFIABLE_EFFECTS_WARNING } from '@shared/unverifiable-tool-policy'
+import { validatedToolSchema } from '@shared/validated-tool-schema'
+
+const READ_TOOLS = new Set([
+  'read_file', 'search_files', 'list_files', 'search_file', 'search_uploaded_files', 'read_uploaded_file',
+  'web_search', 'parse_link', 'knowledge_base', 'list_session_attachments', 'query_session_attachment',
+  'read_session_attachment_parents', 'load_skill', 'view_image', 'run_program',
+])
+const WRITE_TOOLS = new Set(['write_file', 'edit_file', 'save_memory', 'create_download'])
+const UNVERIFIABLE_TOOLS = new Set(['run_command', 'code_execution', 'user_exec'])
+const EXTERNAL_TOOLS = new Set(['forget_memory', 'delete_memory', 'install_skill', 'chatbox_cli'])
+
+type AdmissionContext = {
+  sessionId?: string
+  replyId?: string
+  source?: readonly Message[]
+  autonomous?: boolean
+  judge?: boolean
+}
+
+function classify(name: string, args: Record<string, unknown>): ToolActionClass | undefined {
+  if (name === 'chatbox_cli') {
+    try {
+      const [domain, action] = parseChatboxCliInput(args as Parameters<typeof parseChatboxCliInput>[0]).argv.map((value) => value.toLowerCase())
+      if (domain === 'image' && action === 'generate') return 'irreversible-external'
+      if (domain === 'image' && ['status', 'history', 'models'].includes(action)) return 'read'
+      if (['help', '--help', '-h', 'capabilities', 'version', 'status', 'whoami', 'quota', 'usage'].includes(domain)) return 'read'
+      if (domain === 'account' && [undefined, 'status', 'license', 'quota'].includes(action)) return 'read'
+      if (domain === 'settings' && ['list', 'get'].includes(action)) return 'read'
+      if (domain === 'chats' && ['list', 'search', 'read'].includes(action)) return 'read'
+      return
+    } catch {
+      return
+    }
+  }
+  if (name === 'browser') {
+    if (args.command === 'run') return 'unverifiable'
+    if (args.command === 'upload') return 'irreversible-external'
+    return 'read'
+  }
+  if (name === 'run_command' && typeof args.command === 'string' && classifyRunCommandReadOnly(args.command).allowed) return 'read'
+  if (UNVERIFIABLE_TOOLS.has(name)) return 'unverifiable'
+  if (EXTERNAL_TOOLS.has(name)) return 'irreversible-external'
+  if (WRITE_TOOLS.has(name)) return 'reversible-write'
+  if (READ_TOOLS.has(name)) return 'read'
+}
+
+function toolRecord(value: unknown): Record<string, unknown> {
+  return value && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : {}
+}
+
+async function validateToolValue(schema: ToolSet[string]['inputSchema'], value: unknown) {
+  const contract = asSchema(schema)
+  if (contract.validate) return contract.validate(value)
+  const json = await contract.jsonSchema
+  return validatedToolSchema({ ...json }).validate?.(value)
+}
+
+export function createToolAdmission(context: AdmissionContext) {
+  const guarded = new WeakSet<object>()
+  let identifiedRun: string | undefined
+  let tainted = context.source?.some((message) => message.files?.length || message.links?.length) ?? false
+
+  function wrap(name: string, tool: ToolSet[string], unclassified = false): ToolSet[string] {
+    if (!runHistoryEnabled || guarded.has(tool) || !tool.execute) return tool
+    const execute = tool.execute
+    const wrapped: ToolSet[string] = {
+      ...tool,
+      async execute(input, options) {
+        const ledger = await initializeRunLedger()
+        const runs = await ledger.list()
+        identifiedRun ??= runs.find((candidate) =>
+          candidate.sessionId === context.sessionId && candidate.replyId !== undefined &&
+          (context.judge || candidate.replyId === context.replyId) && (context.judge || isRunActive(candidate.status))
+        )?.id
+        const run = runs.find((candidate) => candidate.id === identifiedRun)
+        tainted ||= run?.events.some((event) => event.admission?.taints) ?? false
+
+        let actionClass: ToolActionClass = 'unverifiable'
+        const record = async (outcome: ToolAdmissionDecision['outcome'], reason?: string, taints?: boolean) => {
+          if (identifiedRun) await ledger.recordAdmission(identifiedRun, {
+            tool: name.slice(0, 128), toolCallId: options.toolCallId, actionClass, outcome, reason, taints,
+          })
+        }
+        const deny = async (reason: string) => {
+          await record('denied', reason)
+          throw new Error(reason)
+        }
+        if (!run || (!context.judge && !isRunActive(run.status))) return deny('This tool requires a tracked active run.')
+        if (unclassified) return deny('This remote tool has no reviewed action policy.')
+        const validation = await validateToolValue(tool.inputSchema, input).catch(() => undefined)
+        if (!validation?.success) return deny('Invalid tool arguments. The tool was not executed.')
+
+        const args = toolRecord(validation.value)
+        const classified = classify(name, args)
+        if (!classified) return deny('This tool has no reviewed action policy.')
+        actionClass = classified
+        const approved = (options as typeof options & { approved?: boolean }).approved === true
+        const command = args.command ?? args.code
+        if ((actionClass === 'unverifiable' || name === 'run_command') && name !== 'browser') {
+          if (typeof command !== 'string' || mentionsProtectedToolResource(command) || mentionsForbiddenToolEffect(command)) {
+            return deny('The command references a protected resource or prohibited action.')
+          }
+        }
+        if (context.judge && actionClass !== 'read') return deny('The Judge has read-only tool access.')
+        if (actionClass === 'unverifiable' && context.autonomous) {
+          return deny('Unverifiable tools are unavailable to unattended runs.')
+        }
+        if (tainted && actionClass === 'unverifiable' && name !== 'browser') {
+          return deny('This command cannot verify outbound destinations after reading untrusted content.')
+        }
+        // The current browser upload and external tool contracts do not bind the ultimate destination.
+        // A file picker or opaque CLI argument cannot stand in for an approved network destination.
+        if (actionClass === 'irreversible-external' && !((name === 'chatbox_cli' && !tainted) || (name === 'browser' && args.command === 'upload'))) {
+          return deny('This action has no deterministically verified destination and approval contract.')
+        }
+        if (actionClass === 'unverifiable' && ['code_execution', 'user_exec'].includes(name) && !approved) {
+          await record('approval-required', 'Explicit approval is required for this command.')
+          throw new UserExecApprovalPausedError(options.toolCallId, String(command), UNVERIFIABLE_EFFECTS_WARNING)
+        }
+        const readsUntrusted = actionClass === 'read' && name !== 'run_program'
+        if (approved) await record('approved')
+        // Tool implementations with their own preflight pause still record a distinct approval
+        // outcome below. Mark a potential external read before invoking it so failure/restart
+        // cannot accidentally clear provenance.
+        tainted ||= readsUntrusted
+        await record('allowed', undefined, readsUntrusted)
+        try {
+          const result = await execute(validation.value, options)
+          let serialized: string | undefined
+          try { serialized = JSON.stringify(result) } catch {
+            return deny('Tool result could not be serialized. Execution may already have had effects.')
+          }
+          if (serialized !== undefined && serialized.length > 2_000_000) {
+            return deny('Tool result exceeded the allowed size. Execution may already have had effects.')
+          }
+          if ('outputSchema' in tool && tool.outputSchema) {
+            const output = await validateToolValue(tool.outputSchema, result)
+            if (!output?.success) return deny('Invalid tool result. Execution may already have had effects.')
+            return output.value
+          }
+          return result
+        } catch (error) {
+          if (error instanceof Error && error.name.endsWith('ApprovalPausedError')) {
+            await record('approval-required', 'The tool is waiting for explicit approval.')
+          } else {
+            await record('denied', 'The executor refused or failed. Check the tool result for details.')
+          }
+          throw error
+        }
+      },
+    }
+    guarded.add(wrapped)
+    return wrapped
+  }
+
+  return {
+    wrap,
+    tools(tools: ToolSet, unclassified = false): ToolSet {
+      if (!runHistoryEnabled) return tools
+      return Object.fromEntries(Object.entries(tools).flatMap(([name, tool]) =>
+        tool.execute ? [[name, wrap(name, tool, unclassified)]] : []
+      ))
+    },
+  }
+}

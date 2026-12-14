@@ -15,11 +15,12 @@ import { PassThrough } from 'node:stream'
 import { afterEach, describe, expect, test, vi } from 'vitest'
 import { SANDBOX_EXEC_ERROR_CODES } from '../../shared/sandbox-provider'
 
-const { logger } = vi.hoisted(() => ({
+const { logger, profile } = vi.hoisted(() => ({
+  profile: { path: '' },
   logger: { info: vi.fn(), debug: vi.fn(), warn: vi.fn(), error: vi.fn() },
 }))
 
-vi.mock('electron', () => ({ app: { isPackaged: false } }))
+vi.mock('electron', () => ({ app: { isPackaged: false, getPath: () => profile.path } }))
 vi.mock('../util', () => ({
   getLogger: () => logger,
 }))
@@ -32,6 +33,7 @@ import {
   initSandbox,
   killRunningCommand,
   normalizeWindowsShellPath,
+  readFile,
   resetSandbox,
   resetWindowsPowerShellResolutionCache,
   resolveWindowsBash,
@@ -572,6 +574,30 @@ describe('validateWritePath with user-granted directories', () => {
 
 describe('native Windows writes to user-granted directories', () => {
   afterEach(() => setPlatform(originalPlatform))
+
+  test('rejects the managed read used by the PTC filesystem bridge before starting a worker', async () => {
+    setPlatform('win32')
+    const root = mkdtempSync(path.join(process.cwd(), '.tmp-phase1-read-'))
+    const workDir = path.join(root, 'sandbox')
+    profile.path = path.join(root, 'Wao')
+    mkdirSync(workDir)
+    mkdirSync(profile.path)
+    const sessionId = 'protected-ptc-read'
+    try {
+      await initSandbox(workDir, sessionId)
+      vi.stubEnv('VITE_RUN_HISTORY', '1')
+      vi.mocked(spawn).mockClear()
+      await expect(readFile(profile.path, sessionId)).resolves.toEqual({
+        success: false,
+        error: 'Access to an application profile or credential location is denied.',
+      })
+      expect(spawn).not.toHaveBeenCalled()
+    } finally {
+      vi.unstubAllEnvs()
+      await resetSandbox(sessionId)
+      rmSync(root, { recursive: true, force: true })
+    }
+  })
 
   test('preserves the sandbox-only error when no user directory grant exists', async () => {
     setPlatform('win32')

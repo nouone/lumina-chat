@@ -1,3 +1,4 @@
+import type { BlockedBrowserRequest } from '@shared/browser-origin'
 import type { Message } from '@shared/types'
 import platform from '@/platform'
 import { createRunLedger } from '@/storage/RunLedger'
@@ -22,6 +23,12 @@ export async function initializeRunLedger() {
   return store
 }
 
+export async function recordBlockedBrowserRequest(event: BlockedBrowserRequest) {
+  if (!runHistoryEnabled) return
+  const store = await initializeRunLedger()
+  await store.recordBlockedRequest(event)
+}
+
 export async function observeRunReply(sessionId: string, message: Message) {
   if (!runHistoryEnabled || message.generating) return
   const store = await initializeRunLedger()
@@ -33,4 +40,8 @@ export async function observeRunReply(sessionId: string, message: Message) {
         ? 'waiting'
         : 'completed'
   await store.setStatus([sessionId, message.id], status, message.usage)
+  if (status !== 'waiting') {
+    const run = (await store.list()).find((candidate) => candidate.sessionId === sessionId && candidate.replyId === message.id)
+    if (run) await platform.builtInBrowser?.forSession(sessionId).endRun?.(run.id)
+  }
 }

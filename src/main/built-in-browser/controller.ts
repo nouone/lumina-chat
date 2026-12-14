@@ -23,10 +23,16 @@ import {
   type BuiltInBrowserViewRequest,
   EMPTY_BUILT_IN_BROWSER_STATE,
 } from '@shared/built-in-browser'
-import { BrowserWindow, type NativeImage, type Session, session, type WebContents, WebContentsView } from 'electron'
+import path from 'node:path'
+import { app, BrowserWindow, type NativeImage, type Session, session, type WebContents, WebContentsView } from 'electron'
 import { extractReadableContent } from './extract'
 import { DebuggerUnavailableError, PageDebugger } from './page-debugger'
 import { type DownloadLocation, downloadLocationOf, isOwnDirectory, routeDownload } from './page-downloads'
+import { assertDesktopToolPathAllowed } from '../tool-protected-paths'
+import { browserNetworkOrigin, type BlockedBrowserRequest } from '@shared/browser-origin'
+import { isBlockedVendorUrl } from '@shared/network-privacy'
+import { createBrowserActionOriginPolicy } from './action-origin-policy'
+import { createBrowserSitePolicy, installBrowserRequestBlock } from './site-policy'
 import { PageOperation, type PageRefusal, pageToActOn, ReadTimeoutError } from './page-operation'
 import { type PageOutcomeTarget, PendingOutcomes } from './page-outcomes'
 import { PageRun, reportFailedRequest } from './page-run'
@@ -38,6 +44,10 @@ import { normalizeBrowserUrl } from './url'
 
 /** Persistent profile of the built-in browser; sign-ins made in the sidebar are kept here. */
 export const BUILT_IN_BROWSER_PARTITION = 'persist:chatbox-built-in-browser'
+
+const isBlockedBrowserUrl = createBrowserSitePolicy(process.env.LUMINA_BROWSER_BLOCKED_DOMAINS)
+
+const browserActions = createBrowserActionOriginPolicy((url) => isBlockedVendorUrl(url) || isBlockedBrowserUrl(url), true)
 
 const MAX_HTML_CHARS = 3_000_000
 const SNAPSHOT_DEFAULT_CHARS = 12_000
@@ -141,7 +151,8 @@ export class BuiltInBrowserController {
     /** Called whenever {@link getState} may have changed. */
     private readonly onStateChange?: () => void,
     /** Where the pages report what ends after their results; a queue of this page's own by default. */
-    private readonly outcomeTarget: PageOutcomeTarget = { outcomes: new PendingOutcomes() }
+    private readonly outcomeTarget: PageOutcomeTarget = { outcomes: new PendingOutcomes() },
+    private readonly reportBlockedRequest?: (request: BlockedBrowserRequest) => void
   ) {}
 
   /** The page now belongs to `sessionId`, such as when a draft conversation is saved. */
@@ -160,6 +171,10 @@ export class BuiltInBrowserController {
     }
   }
 
+  ownsRunTab(runId: string): boolean {
+    return Boolean(this.view && browserActions.ownsTab(this.view.webContents.id, runId))
+  }
+
   getSession(): Session {
     if (BuiltInBrowserController.configuredSession) return BuiltInBrowserController.configuredSession
     const ses = session.fromPartition(BUILT_IN_BROWSER_PARTITION)
@@ -169,6 +184,14 @@ export class BuiltInBrowserController {
     ses.setPermissionCheckHandler(() => false)
     ses.on('will-download', (event, item, contents) => routeDownload(event, item, contents))
     // A response's status is known once its headers arrive; a script can act on it before the body ends.
+    if (process.env.VITE_RUN_HISTORY === '1') {
+      installBrowserRequestBlock(ses.webRequest, browserActions.deny)
+      ses.webRequest.onHeadersReceived((details, reply) => {
+        const headers = Object.fromEntries(Object.entries(details.responseHeaders ?? {})
+          .filter(([name]) => name.toLowerCase() !== 'x-dns-prefetch-control'))
+        reply({ responseHeaders: { ...headers, 'X-DNS-Prefetch-Control': ['off'] } })
+      })
+    }
     ses.webRequest.onResponseStarted((details) => {
       if (details.statusCode < 400) return
       reportFailedRequest(details.webContentsId, {
@@ -483,8 +506,15 @@ export class BuiltInBrowserController {
         lastNavigation ? { lastNavigation } : {}
       )
     }
+    if (process.env.VITE_RUN_HISTORY === '1' && isBlockedBrowserUrl(contents.getURL())) {
+      return refuse({ code: 'blocked_site', message: 'Scripts are forbidden on this site.' })
+    }
     const ref = pageToActOn(page, call.page, 'running a script')
     if ('code' in ref) return refuse(ref)
+    if (process.env.VITE_RUN_HISTORY === '1' &&
+      (!call.originScope?.runId || call.originScope.pageOrigin !== browserNetworkOrigin(ref.url))) {
+      return refuse({ code: 'origin_approval_required', message: 'Approve the script for the current page origin first.' })
+    }
     const syntaxError = scriptSyntaxError(call.code)
     if (syntaxError) return refuse({ code: 'syntax_error', message: syntaxError })
     const capture = call.download ? await page.downloads.start(this.downloadLocation()) : null
@@ -521,11 +551,29 @@ export class BuiltInBrowserController {
     }
 
     const document = page.document
-    // Registered before the page receives the script, so navigations it starts count as the agent's.
+    const approval = process.env.VITE_RUN_HISTORY === '1' ? call.originScope : undefined
+    let scope: ReturnType<typeof browserActions.startAction> | undefined
+    if (approval) {
+      try {
+        scope = browserActions.startAction({
+          ...approval,
+          webContentsId: contents.id,
+          currentUrl: contents.getURL(),
+          report: (event) => this.reportBlockedRequest?.(event),
+        })
+      } catch (error) {
+        if (capture) page.downloads.release(capture)
+        return refuse({ code: 'origin_approval_required', message: error instanceof Error ? error.message : 'The origin scope could not be set.' })
+      }
+    }
+    // Register before sending the script so page navigations are attributed to it.
     const running = page.startScript(operation.id)
     operation.touch()
     const pageRun = new PageRun(contents, operation.id, call.code, ref.url)
-    void pageRun.outcome.then((result) => page.finishScript(running, result))
+    void pageRun.outcome.then((result) => {
+      scope?.endAction()
+      page.finishScript(running, result)
+    })
 
     const aborted = new Promise<null>((resolve) => {
       if (signal.aborted) resolve(null)
@@ -579,12 +627,26 @@ export class BuiltInBrowserController {
     if (refused) return refused
     // Files the conversation's runs downloaded are its own, like those of its working directory,
     // while their folder is the real one in Chatbox data.
+    const approval = process.env.VITE_RUN_HISTORY === '1' ? call.originScope : undefined
+    if (process.env.VITE_RUN_HISTORY === '1') {
+      const origin = browserNetworkOrigin(contents.getURL())
+      if (!origin || !approval?.runId || approval.pageOrigin !== origin || !approval.userOrigins.includes(origin) || isBlockedBrowserUrl(origin)) {
+        return this.uploadPage(operation, { operationId: operation.id, status: 'not_started', code: 'file_unavailable',
+          message: 'Upload denied. The destination must be an allowed user-supplied origin.' })
+      }
+      try {
+        for (const file of call.files) assertDesktopToolPathAllowed(path.resolve(call.baseDirectory ?? '.', file), () => app.getPath('userData'))
+      } catch {
+        return this.uploadPage(operation, { operationId: operation.id, status: 'not_started', code: 'file_unavailable',
+          message: 'Upload denied. A file is in a protected location.' })
+      }
+    }
     const { allowedRoots } = call
-    const downloads = allowedRoots && this.sessionId ? this.downloadLocation() : null
+    const downloads = !approval && allowedRoots && this.sessionId ? this.downloadLocation() : null
     const inspected = await inspectUploadFiles(
       allowedRoots && downloads && (await isOwnDirectory(downloads))
         ? { ...call, allowedRoots: [...allowedRoots, downloads.directory] }
-        : call
+        : approval ? { ...call, allowedRoots: [] } : call
     )
     if ('code' in inspected) {
       return this.uploadPage(operation, { operationId: operation.id, status: 'not_started', ...inspected })
@@ -594,6 +656,8 @@ export class BuiltInBrowserController {
     const changed = refuseFor()
     if (changed) return changed
 
+    const scope = approval && browserActions.startAction({ ...approval, webContentsId: contents.id,
+      currentUrl: contents.getURL(), report: (event) => this.reportBlockedRequest?.(event) })
     const files = inspected.files
     const document = page.document
     const running = page.startScript(operation.id)
@@ -607,7 +671,7 @@ export class BuiltInBrowserController {
         isSameDocument: () => page.document === document && !page.loading,
         onTouch: () => operation.touch(),
       }
-    ).then(
+    ).finally(() => scope?.endAction()).then(
       (outcome): BuiltInBrowserUploadResult => {
         if (outcome.kind === 'handed') {
           return {
@@ -852,9 +916,17 @@ export class BuiltInBrowserController {
     view.setBounds({ x: 0, y: 0, ...BUILT_IN_BROWSER_DEFAULT_VIEWPORT })
     view.setBackgroundColor('#ffffff')
     const contents = view.webContents
+    if (process.env.VITE_RUN_HISTORY === '1') {
+      const webContentsId = contents.id
+      contents.once('destroyed', () => browserActions.tabDestroyed(webContentsId))
+      contents.on('will-frame-navigate', (event) => {
+        if (browserActions.deny({ url: event.url, webContentsId })) event.preventDefault()
+      })
+    }
     // Sign-in flows often open a popup; keep them in the sidebar so they share the profile.
     const page = new PageTracker(contents, this.outcomeTarget)
     contents.setWindowOpenHandler(({ url }) => {
+      if (process.env.VITE_RUN_HISTORY === '1' && browserActions.deny({ url, webContentsId: contents.id })) return { action: 'deny' }
       page.expectPageNavigation()
       contents.loadURL(url).catch(() => undefined)
       return { action: 'deny' }

@@ -83,10 +83,16 @@ export class SessionPages {
     const controller = new BuiltInBrowserController(this.sessionId, false, () => this.push(), {
       outcomes: this.outcomes,
       tab: id,
+    }, (event) => {
+      if (!this.owner.isDestroyed()) this.owner.send(BUILT_IN_BROWSER_CHANNELS.blockedRequest, event)
     })
     this.tabs.set(id, controller)
     this.push()
     return id
+  }
+
+  endRun(runId: string): void {
+    for (const [id, tab] of this.tabs) if (tab.ownsRunTab(runId)) this.closeTab(id)
   }
 
   closeTab(id: string): void {

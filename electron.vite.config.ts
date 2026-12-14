@@ -165,6 +165,7 @@ export default defineConfig(({ mode }) => {
       define: {
         ...MAIN_WEBSOCKET_DEFINES,
         'process.type': '"browser"',
+        'process.env.VITE_RUN_HISTORY': JSON.stringify(process.env.VITE_RUN_HISTORY || ''),
         'process.env.NODE_ENV': JSON.stringify(process.env.NODE_ENV || 'development'),
         'process.env.CHATBOX_BUILD_TARGET': JSON.stringify(process.env.CHATBOX_BUILD_TARGET || 'unknown'),
         'process.env.CHATBOX_BUILD_PLATFORM': JSON.stringify(process.env.CHATBOX_BUILD_PLATFORM || 'unknown'),

@@ -1,6 +1,7 @@
 import type { ChildProcess } from 'node:child_process'
 import { spawn, spawnSync } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
+import { assertDesktopToolPathAllowed } from '../tool-protected-paths'
 import { existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync, statSync } from 'node:fs'
 import {
   copyFile as fsCopyFile,
@@ -1521,6 +1522,9 @@ export async function readFile(
   options?: { offset?: number; limit?: number }
 ): Promise<SandboxReadResult> {
   try {
+    const workdir = getSession(sessionId)?.workingDirectory
+    if (process.env.VITE_RUN_HISTORY === '1' && !workdir) return { success: false, error: 'Sandbox not initialized' }
+    if (workdir) assertDesktopToolPathAllowed(path.resolve(workdir, normalizeWindowsShellPath(filePath)), () => app.getPath('userData'))
     const startLine = Math.max(1, Math.floor(options?.offset ?? 1))
     const limit = Math.min(
       SANDBOX_READ_MAX_LINES,
@@ -1570,6 +1574,7 @@ export async function writeFile(
     const resolved = path.isAbsolute(normalizedPath)
       ? path.resolve(normalizedPath)
       : path.resolve(session.workingDirectory, normalizedPath)
+    assertDesktopToolPathAllowed(resolved, () => app.getPath('userData'))
     const validation = await validateSessionWritePath(session, resolved)
     if (!validation.valid) {
       return { success: false, error: validation.error }
@@ -1599,6 +1604,7 @@ export async function editFile(
     const resolved = path.isAbsolute(normalizedPath)
       ? path.resolve(normalizedPath)
       : path.resolve(session.workingDirectory, normalizedPath)
+    assertDesktopToolPathAllowed(resolved, () => app.getPath('userData'))
     const validation = await validateSessionWritePath(session, resolved)
     if (!validation.valid) {
       return fileEditError('PATH_REJECTED')
@@ -1611,6 +1617,9 @@ export async function editFile(
 
 export async function listDir(dirPath: string, sessionId?: string): Promise<SandboxOperationResult> {
   try {
+    const workdir = getSession(sessionId)?.workingDirectory
+    if (process.env.VITE_RUN_HISTORY === '1' && !workdir) return { success: false, error: 'Sandbox not initialized' }
+    if (workdir) assertDesktopToolPathAllowed(path.resolve(workdir, dirPath), () => app.getPath('userData'), true)
     const result = await execCode({
       language: 'node',
       sessionId,
@@ -1653,6 +1662,7 @@ export async function searchFiles(
   }
 
   const root = path.resolve(session.workingDirectory, dirPath ?? '.')
+  assertDesktopToolPathAllowed(root, () => app.getPath('userData'), true)
   return await runRipgrepSearch(
     { root, pattern, regex: options?.regex, include: options?.include },
     {
@@ -1689,6 +1699,7 @@ export async function findFiles(
     return { success: false, error: 'Sandbox not initialized' }
   }
 
+  assertDesktopToolPathAllowed(path.resolve(session.workingDirectory, dirPath), () => app.getPath('userData'), true)
   return await runRipgrepFileList(
     { root: session.workingDirectory, path: dirPath, pattern },
     {

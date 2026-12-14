@@ -14,6 +14,8 @@ const labels: Record<RunEventKind, string> = {
   canceled: 'Canceled',
   interrupted: 'Interrupted',
   'reply-linked': 'Reply linked',
+  'browser-request-blocked': 'Browser request blocked',
+  'tool-admission': 'Tool admission',
 }
 
 export function useRuns(enabled = true) {
@@ -117,7 +119,11 @@ export function RunHistoryContent({
               <ol style={{ paddingInlineStart: TIMELINE_DETAIL_INDENT }}>
                 {run.events.map((event) => (
                   <li key={event.sequence}>
-                    <Text size="sm">{t(labels[event.kind])} · {new Date(event.at).toLocaleTimeString()}</Text>
+                    <Text size="sm">
+                      {t(labels[event.kind])} · {new Date(event.at).toLocaleTimeString()}
+                      {event.admission && <> · {event.admission.tool} · {event.admission.outcome} {event.admission.reason}</>}
+                      {event.blockedRequest && <> · {event.blockedRequest.method} {event.blockedRequest.origin} · {event.blockedRequest.reason}</>}
+                    </Text>
                   </li>
                 ))}
               </ol>

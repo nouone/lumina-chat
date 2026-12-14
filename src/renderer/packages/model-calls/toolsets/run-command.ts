@@ -8,6 +8,9 @@ import {
   type RawCommandOutputFilter,
   readCommandOutputFilterSummary,
 } from '@shared/command-output-filter'
+import { classifyRunCommandReadOnly } from '@/packages/executor-judge/command-policy'
+import { runHistoryEnabled } from '@/stores/run-history'
+import { mentionsForbiddenToolEffect, mentionsProtectedToolResource, UNVERIFIABLE_EFFECTS_WARNING } from '@shared/unverifiable-tool-policy'
 import type { SandboxProvider } from '@shared/sandbox-provider'
 import type { CommandApprovalMode, RunCommandShell } from '@shared/types/command-execution'
 import type { UserExecApprovalSource } from '@shared/types/user-exec'
@@ -297,6 +300,16 @@ ${executionGuidance}
 
         const baseCwd = context.workingDirectories[0] ?? sandboxWorkingDirectory
         const cwd = await skillsController.resolveUserExecCwd({ cwd: input.workdir, baseCwd })
+        const admittedRead = runHistoryEnabled && classifyRunCommandReadOnly(input.command, cwd).allowed
+        if (runHistoryEnabled) {
+          if (mentionsProtectedToolResource(input.command) || (cwd && mentionsProtectedToolResource(cwd))) {
+            throw new Error('Access to a protected tool location was denied.')
+          }
+          if (mentionsForbiddenToolEffect(input.command)) throw new Error('The command references a prohibited action.')
+          if (!admittedRead && (!alreadyApproved || approvalContext.approvalWorkdir !== cwd)) {
+            throw new UserExecApprovalPausedError(toolOptions.toolCallId, input.command, UNVERIFIABLE_EFFECTS_WARNING, undefined, cwd)
+          }
+        }
         let retryOf: string | undefined
         let retryResolutionError: string | undefined
         if (escalationRequested && !fullAccess) {
@@ -376,6 +389,7 @@ ${executionGuidance}
 
         let approvalSource: UserExecApprovalSource
         if (approvalMatchesCwd) approvalSource = 'user'
+        else if (admittedRead) approvalSource = 'whitelist'
         else if (fullAccess) approvalSource = 'full_access'
         else if (context.approvalMode === 'always_ask') {
           throw new UserExecApprovalPausedError(toolOptions.toolCallId, input.command, undefined, undefined, cwd)

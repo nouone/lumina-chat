@@ -84,6 +84,8 @@ subscribeSkillsChanged(resetSkillsCache)
 
 export interface BuildToolsOptions {
   sessionId?: string
+  runReplyId?: string
+  runSourceMessages?: Message[]
   webBrowsing: boolean
   knowledgeBase?: Pick<KnowledgeBase, 'id' | 'name'>
   messages: Message[]
@@ -337,11 +339,15 @@ function getSessionAttachmentRagIds(messages: Message[]): number[] {
  * - 'off': No skill or code execution tools
  * - 'on': Full suite — skills + code execution
  */
+import { createToolAdmission } from '@/packages/model-calls/tool-admission'
+
 export async function buildToolsForSession(
   model: ModelInterface,
   options: BuildToolsOptions
 ): Promise<BuildToolsResult> {
   const { webBrowsing, knowledgeBase, messages, agentMode, codeExecution, commandExecution } = options
+  const admission = createToolAdmission({ sessionId: options.sessionId, replyId: options.runReplyId,
+    source: options.runSourceMessages, autonomous: options.sessionSettings?.executorJudge?.mode === 'autonomous' })
   const agentToolContractVersion = options.agentToolContractVersion ?? 1
   const legacyCommandTools = agentToolContractVersion === 1
   const commandApprovalMode = resolveCommandApprovalMode(options.sessionSettings ?? {})
@@ -446,7 +452,7 @@ When you create a Git commit that includes code changes, append this exact trail
 
   // MCP tools: agent mode only, requires model support
   if (includeAgentTools) {
-    tools = { ...mcpController.getAvailableTools() }
+    tools = admission.tools(mcpController.getAvailableTools(), true)
   }
 
   // Web search: works independently of agent mode
@@ -572,6 +578,9 @@ When you create a Git commit that includes code changes, append this exact trail
     includeAgentTools && browserSessionId
       ? getBuiltInBrowserToolSet(platform.builtInBrowser?.forSession(browserSessionId), {
           hasParseLink: includeParseLinkTool,
+          runReplyId: options.runReplyId,
+          runSourceMessages: options.runSourceMessages,
+          autonomous: options.sessionSettings?.executorJudge?.mode === 'autonomous',
           imageResults,
           fileAccess: {
             sessionId: codeExecution?.sessionId,
@@ -612,7 +621,11 @@ When you create a Git commit that includes code changes, append this exact trail
     if (ptcReadFile && tools.search_files && tools.run_command) {
       const ptcToolSet = buildProgrammaticToolCallingTool({
         sessionId: options.sessionId ?? codeExecution?.sessionId,
-        tools: { read_file: ptcReadFile, search_files: tools.search_files, run_command: tools.run_command },
+        tools: {
+          read_file: admission.wrap('read_file', ptcReadFile),
+          search_files: admission.wrap('search_files', tools.search_files),
+          run_command: admission.wrap('run_command', tools.run_command),
+        },
         exec: (params) => platform.sandboxPtcExec!(params),
         attach: (params) => platform.sandboxPtcAttach!(params),
         ...(platform.sandboxPtcCancel ? { cancel: (cancelParams) => platform.sandboxPtcCancel!(cancelParams) } : {}),
@@ -698,7 +711,7 @@ When you create a Git commit that includes code changes, append this exact trail
     instructions = buildToolUseCommunicationInstruction() + instructions
   }
 
-  return { tools, instructions, ...(prepareStepMessages ? { prepareStepMessages } : {}) }
+  return { tools: admission.tools(tools), instructions, ...(prepareStepMessages ? { prepareStepMessages } : {}) }
 }
 
 /**

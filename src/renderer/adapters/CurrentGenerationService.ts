@@ -224,6 +224,8 @@ async function buildToolsForPausedToolCall(
 
   const { tools } = await buildToolsForSession(model, {
     sessionId: session.id,
+    runReplyId: targetMessage.id,
+    runSourceMessages: messagesBeforeTarget,
     webBrowsing,
     knowledgeBase,
     messages: promptMessages,
@@ -441,13 +443,23 @@ export const currentGenerationService = {
   ) => runGenerationWork(() => generationService.disableToolCallLimitPauseAndContinue(...args)),
   stopPausedToolCall: (...args: Parameters<typeof generationService.stopPausedToolCall>) =>
     runGenerationWork(async () => {
+      const [sessionId, messageId, toolCallId] = args
+      if (runHistoryEnabled) {
+        const ledger = await initializeRunLedger()
+        const run = (await ledger.list()).find((entry) => entry.sessionId === sessionId && entry.replyId === messageId && entry.status === 'waiting')
+        const previous = run?.events.findLast((entry) => entry.admission?.toolCallId === toolCallId)?.admission
+        if (run && previous) await ledger.recordAdmission(run.id, {
+          ...previous, outcome: 'approval-denied', reason: 'The approval was declined or expired.',
+        })
+      }
       await generationService.stopPausedToolCall(...args)
       if (runHistoryEnabled) {
-        const [sessionId, messageId] = args
         const message = await findSessionMessage(sessionId, messageId)
         if (message && !message.contentParts.some((part) => part.type === 'tool-call' && part.state === 'paused')) {
           const store = await initializeRunLedger()
           await store.setStatus([sessionId, messageId], 'canceled')
+          const run = (await store.list()).find((entry) => entry.sessionId === sessionId && entry.replyId === messageId)
+          if (run) await platform.builtInBrowser?.forSession(sessionId).endRun?.(run.id)
         }
       }
     }),

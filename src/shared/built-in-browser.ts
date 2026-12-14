@@ -10,6 +10,8 @@
 
 export const BUILT_IN_BROWSER_CHANNELS = {
   request: 'built-in-browser:request',
+  blockedRequest: 'built-in-browser:blocked-request',
+  endRun: 'built-in-browser:end-run',
   cancel: 'built-in-browser:cancel',
   navigate: 'built-in-browser:navigate',
   goBack: 'built-in-browser:go-back',
@@ -57,7 +59,13 @@ export type BuiltInBrowserRequest =
   | ({ kind: 'screenshot'; url?: string } & BuiltInBrowserTabTarget)
   | ({ kind: 'snapshot'; url?: string } & BuiltInBrowserTabTarget & BuiltInBrowserSnapshotRequest)
   /** With `download`, files the run downloads are saved to the conversation's download folder. */
-  | { kind: 'run'; page: string; code: string; download?: boolean }
+  | {
+      kind: 'run'
+      page: string
+      code: string
+      download?: boolean
+      originScope?: { runId: string; pageOrigin: string; userOrigins: string[]; actionOrigins: string[] }
+    }
   | ({ kind: 'upload' } & BuiltInBrowserUploadRequest)
 
 export type BuiltInBrowserRequestKind = BuiltInBrowserRequest['kind']
@@ -96,6 +104,7 @@ export const BUILT_IN_BROWSER_MAX_UPLOAD_FILE_BYTES = 100 * 1024 * 1024
 export const BUILT_IN_BROWSER_MAX_DOWNLOAD_BYTES = 500 * 1024 * 1024
 
 export interface BuiltInBrowserUploadRequest {
+  originScope?: { runId: string; pageOrigin: string; userOrigins: string[]; actionOrigins: string[] }
   page: string
   /** CSS selector of a file input, a label or container holding one, or a control that opens a file picker. */
   target: string
@@ -147,6 +156,8 @@ export type BuiltInBrowserRunErrorCode =
   | 'page_changed'
   | 'no_page'
   | 'syntax_error'
+  | 'blocked_site'
+  | 'origin_approval_required'
   /** An earlier script on this page has not finished yet. */
   | 'busy'
   | 'timeout'

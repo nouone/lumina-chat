@@ -6,8 +6,10 @@ import {
   type BuiltInBrowserDownload,
   type BuiltInBrowserPageEvents,
   type BuiltInBrowserPageView,
+  type BuiltInBrowserRequest,
   type BuiltInBrowserRunPage,
   type BuiltInBrowserUploadFile,
+  type BuiltInBrowserUploadRequest,
   builtInBrowserCommandOf,
 } from '@shared/built-in-browser'
 import type { SandboxProvider } from '@shared/sandbox-provider'
@@ -15,6 +17,11 @@ import { TASK_SANDBOX_EXTRA_WRITE_PATHS } from '@shared/task-sandbox'
 import { VIEW_IMAGE_MAX_NORMALIZED_LENGTH } from '@shared/tools/view-image-batch'
 import type { AppActionApprovalDetails } from '@shared/types'
 import { formatFileSize } from '@shared/utils'
+import { browserNetworkOrigin } from '@shared/browser-origin'
+import type { Message } from '@shared/types'
+import { takeBrowserActionOrigin } from '@/stores/browser-action-origins'
+import { initializeRunLedger, runHistoryEnabled } from '@/stores/run-history'
+import { mentionsForbiddenToolEffect, mentionsProtectedToolResource, UNVERIFIABLE_EFFECTS_WARNING } from '@shared/unverifiable-tool-policy'
 import { validatedToolSchema } from '@shared/validated-tool-schema'
 import type { ToolSet } from 'ai'
 import { trackAgentModeFullAccessBypass } from '@/analytics/agent-mode'
@@ -64,6 +71,7 @@ type ToolCallOptions = {
   toolCallId: string
   approved?: boolean
   approvalDetails?: AppActionApprovalDetails
+  originScope?: BuiltInBrowserUploadRequest['originScope']
 }
 
 const USER_INTERACTED_NOTE =
@@ -275,7 +283,17 @@ async function readPage(builtInBrowser: BuiltInBrowser, input: BrowserToolInput,
   }
 }
 
-async function runScript(builtInBrowser: BuiltInBrowser, input: BrowserToolInput, signal?: AbortSignal) {
+function originsFromUserText(text: string) {
+  return [...new Set((text.match(/(?:https?|wss?):\/\/[^\s<>"'`]+/gi) ?? [])
+    .map((url) => browserNetworkOrigin(url)).filter((origin): origin is string => Boolean(origin)))].slice(0, 32)
+}
+
+async function runScript(
+  builtInBrowser: BuiltInBrowser,
+  input: BrowserToolInput,
+  signal?: AbortSignal,
+  originScope?: Extract<BuiltInBrowserRequest, { kind: 'run' }>['originScope']
+) {
   if (!input.page || !input.code) {
     return { status: 'not_started', error: 'The run command needs page, from the latest browser result, and code.' }
   }
@@ -283,7 +301,7 @@ async function runScript(builtInBrowser: BuiltInBrowser, input: BrowserToolInput
   let page: BuiltInBrowserRunPage
   try {
     page = await builtInBrowser.request(
-      { kind: 'run', page: input.page, code: input.code, ...(input.download ? { download: true } : {}) },
+      { kind: 'run', page: input.page, code: input.code, ...(originScope ? { originScope } : {}), ...(input.download ? { download: true } : {}) },
       { timeoutMs: input.timeoutMs ?? DEFAULT_RUN_TIMEOUT_MS, signal }
     )
   } catch (error) {
@@ -343,6 +361,7 @@ async function uploadFiles(
         files,
         ...(workingDirectory ? { baseDirectory: workingDirectory } : {}),
         allowedRoots: roots,
+        ...(options.originScope ? { originScope: options.originScope } : {}),
         ...(approvedVersion ? { approvedVersion } : {}),
       },
       { timeoutMs: UPLOAD_TIMEOUT_MS, signal }
@@ -352,7 +371,7 @@ async function uploadFiles(
   const downloadEvents = [...(page.downloads ?? [])]
   const pending = page.upload
   if (pending.code === 'approval_required' && pending.files && pending.approvalVersion) {
-    if (fileAccess?.fullAccess) {
+    if (fileAccess?.fullAccess && !options.originScope) {
       trackAgentModeFullAccessBypass({ tool: 'browser_upload' })
     } else {
       // Approval binds to these files; files that differ when the approved call runs are asked about again.
@@ -360,7 +379,7 @@ async function uploadFiles(
         options.toolCallId,
         'browser.upload',
         `Upload to ${siteOf(page.url)}`,
-        describeUpload(page.url, files, pending.files),
+        options.originScope ? `${describeUpload(page.url, files, pending.files)}\n\nTarget control: ${input.target}` : describeUpload(page.url, files, pending.files),
         { type: 'browser_upload', version: pending.approvalVersion }
       )
       if (!approved) return { status: 'not_started', error: 'Upload denied by user.', ...pageEvents(page) }
@@ -392,10 +411,31 @@ async function uploadFiles(
  */
 export function getBuiltInBrowserToolSet(
   builtInBrowser: BuiltInBrowser | undefined,
-  options: { hasParseLink: boolean; imageResults?: ImageToolResults; fileAccess?: BrowserFileAccess }
+  options: {
+    hasParseLink: boolean
+    imageResults?: ImageToolResults
+    fileAccess?: BrowserFileAccess
+    runReplyId?: string
+    runSourceMessages?: Message[]
+    autonomous?: boolean
+  }
 ): { tools: ToolSet } | null {
   if (!builtInBrowser) return null
   const { imageResults, fileAccess } = options
+  async function getScope(page: string): Promise<BuiltInBrowserUploadRequest['originScope']> {
+    if (!builtInBrowser) return
+    const ledger = await initializeRunLedger()
+    const run = (await ledger.list()).find((candidate) => candidate.sessionId === builtInBrowser.sessionId &&
+      candidate.replyId === options.runReplyId && !candidate.finishedAt)
+    if (!run || !options.runReplyId) return
+    const tab = (await builtInBrowser.getTabs()).tabs.find(({ id }) => id === page.split('.', 1)[0])
+    const pageOrigin = tab && !tab.loading && browserNetworkOrigin(tab.url)
+    if (!pageOrigin) return
+    const text = options.runSourceMessages?.find((message) => message.id === run.userMessageId && message.role === 'user')
+      ?.contentParts.flatMap((part) => part.type === 'text' ? [part.text] : []).join('\n') ?? ''
+    const userOrigins = originsFromUserText(text)
+    return { runId: run.id, pageOrigin, userOrigins, actionOrigins: [] }
+  }
   const commands: BuiltInBrowserCommand[] = imageResults
     ? ['read', 'snapshot', 'run', 'upload', 'screenshot']
     : ['read', 'snapshot', 'run', 'upload']
@@ -474,11 +514,53 @@ export function getBuiltInBrowserToolSet(
     execute: async (rawInput, toolOptions) => {
       const { abortSignal, toolCallId, messages } = toolOptions
       const input = rawInput as BrowserToolInput
-      if (input.command === 'run') return runScript(builtInBrowser, input, abortSignal)
+      if (input.command === 'run') {
+        if (!runHistoryEnabled) return runScript(builtInBrowser, input, abortSignal)
+        if (options.autonomous) return { error: 'Browser scripts are unavailable to unattended runs.' }
+        if (!input.page || !input.code) return { error: 'A current page and script are required.' }
+        if (mentionsProtectedToolResource(input.code) || mentionsForbiddenToolEffect(input.code)) {
+          return { error: 'The script references a protected resource or prohibited action.' }
+        }
+        const sessionId = builtInBrowser.sessionId
+        const ledger = await initializeRunLedger()
+        const run = (await ledger.list()).find((candidate) =>
+          candidate.sessionId === sessionId && candidate.replyId === options.runReplyId && !candidate.finishedAt
+        )
+        if (!sessionId || !options.runReplyId || !run) return { error: 'Browser script requires an active tracked run.' }
+        const tabId = input.page.split('.', 1)[0]
+        const tab = (await builtInBrowser.getTabs()).tabs.find(({ id }) => id === tabId)
+        const pageOrigin = tab && browserNetworkOrigin(tab.url)
+        if (!pageOrigin || tab.loading) return { error: 'Read the current browser page before running a script.' }
+        const userText = options.runSourceMessages?.find((message) =>
+          message.id === run.userMessageId && message.role === 'user'
+        )?.contentParts.flatMap((part) => part.type === 'text' ? [part.text] : []).join('\n') ?? ''
+        const userOrigins = [...new Set((userText.match(/(?:https?|wss?):\/\/[^\s<>"'`]+/gi) ?? [])
+          .map((url) => browserNetworkOrigin(url)).filter((origin): origin is string => Boolean(origin)))].slice(0, 32)
+        const approval = toolOptions as typeof toolOptions & Pick<ToolCallOptions, 'approved' | 'approvalDetails'>
+        const details = approval.approvalDetails
+        if (!approval.approved || details?.type !== 'browser_script' || details.runId !== run.id || details.pageOrigin !== pageOrigin) {
+          await requestAppActionApproval(toolCallId, 'browser.script', 'Approve browser script',
+            `${UNVERIFIABLE_EFFECTS_WARNING}\n\nAllowed origins: ${[...new Set([pageOrigin, ...userOrigins])].join(', ')}\n\n${input.code}`,
+            { type: 'browser_script', runId: run.id, pageOrigin, userOrigins }
+          )
+          return { error: 'Browser script approval required.' }
+        }
+        const extra = takeBrowserActionOrigin(sessionId, toolCallId)
+        return runScript(builtInBrowser, input, abortSignal, {
+          runId: run.id,
+          pageOrigin,
+          userOrigins: details.userOrigins.filter((origin) => userOrigins.includes(origin)),
+          actionOrigins: extra ? [extra] : [],
+        })
+      }
       if (input.command === 'upload') {
         const { approved, approvalDetails } = toolOptions as typeof toolOptions &
           Pick<ToolCallOptions, 'approved' | 'approvalDetails'>
-        return uploadFiles(builtInBrowser, input, fileAccess, { abortSignal, toolCallId, approved, approvalDetails })
+        const originScope = runHistoryEnabled && input.page ? await getScope(input.page) : undefined
+        if (runHistoryEnabled && (!originScope || !originScope.userOrigins.includes(originScope.pageOrigin))) {
+          return { error: 'Upload denied. Specify the exact destination origin in your own message.' }
+        }
+        return uploadFiles(builtInBrowser, input, fileAccess, { abortSignal, toolCallId, approved, approvalDetails, originScope })
       }
       if (input.command === 'snapshot') return snapshotPage(builtInBrowser, input, abortSignal)
       if (input.command !== 'screenshot') return readPage(builtInBrowser, input, abortSignal)

@@ -341,6 +341,8 @@ export async function prepareAgentGenerationHarness(
     prepareStepMessages,
   } = await buildToolsForSession(model, {
     sessionId: session.id,
+    runReplyId: messages[targetMsgIx]?.id,
+    runSourceMessages: allMessages,
     webBrowsing,
     knowledgeBase,
     messages: promptMsgs,
