@@ -21,7 +21,7 @@ export function RunBudgetSettings() {
   const [editingCopilot, setEditingCopilot] = useState<string>()
 
   function limitInput(limits: RunBudgetLimits | undefined, field: (typeof fields)[number], placeholder: string, labeled: boolean, commit: (updated: RunBudgetLimits) => void) {    const current = limits?.[field.key]
-    return <NumberInput aria-label={labeled ? undefined : t(field.label)} label={labeled ? t(field.label) : undefined}
+    return <NumberInput aria-label={labeled ? undefined : t(field.label) ?? undefined} label={labeled ? t(field.label) : undefined}
       value={current === undefined ? '' : current / field.scale} placeholder={placeholder}
       min={0} max={field.max} decimalScale={field.decimals} clampBehavior="strict" allowNegative={false}
       onChange={(value) => {
@@ -99,7 +99,7 @@ export function RunBudgetSettings() {
             </Paper>
           )
         })}
-        <Select placeholder={t('Add Copilot override')} allowDeselect={false}
+        <Select placeholder={t('Add Copilot override') ?? undefined} allowDeselect={false}
           data={copilots.filter((copilot) => settings?.copilots?.[copilot.id] === undefined)
             .map((copilot) => ({ label: copilot.name || t('Unnamed Copilot'), value: copilot.id }))}
           onChange={(value) => {
