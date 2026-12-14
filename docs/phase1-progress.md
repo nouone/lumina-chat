@@ -128,3 +128,9 @@ Per the design doc's runtime-placement coupling table and implementation-order r
 - Verified: renderer-free disconnect/reconnect integration test (client disconnects mid-stream, run completes, new client reconstructs identical state from durable storage, one scheduler acquisition/release, no duplicates) and a contention test proving the shared permit limit holds in both directions. 37 test files / 549 tests passing, no regressions.
 - Explicitly open, not yet attempted: full app-level acceptance (destroy/reopen the Electron window mid-run, verify HTTP and phone clients see the same state), deferred because it needs storage ownership (7b) and provider/prompt plumbing (7c) migrated further first, per the slice-7 design.
 - Next: scope 7b (durable storage and settings ownership) in detail.
+
+## Slice 7c handoff: Provider dependencies and prompt preparation
+
+- Four passes shipped, each behind `LUMINA_MAIN_BASIC_CHAT=1`: main-owned authenticated discovery (provider listing and credential/config resolution on the main host), main-host connection testing, generation/transport behind a host-safe model transport, and prompt/RAG/media dependencies (attachments, RAG, memory, workspace and Copilot defaults behind a dependency interface), with protected vision/engine implementations left outside the migration.
+- `rendererCredentialConsumersReady` stays false for now: production activation of the main-host provider path is a separate decision, pending slice 7's full integration gate (7j).
+- Next: 7d (compaction).
