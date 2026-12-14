@@ -30,8 +30,12 @@ export async function recordBlockedBrowserRequest(event: BlockedBrowserRequest) 
 }
 
 export async function observeRunReply(sessionId: string, message: Message) {
-  if (!runHistoryEnabled || message.generating) return
+  if (!runHistoryEnabled) return
   const store = await initializeRunLedger()
+  if (message.generating) {
+    await store.setStatus([sessionId, message.id], 'running')
+    return
+  }
   const status = message.finishReason === 'canceled'
     ? 'canceled'
     : message.error || message.errorCode !== undefined || message.finishReason === 'error'

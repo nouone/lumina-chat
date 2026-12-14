@@ -1,6 +1,6 @@
 import { IDBFactory } from 'fake-indexeddb'
 import { describe, expect, it } from 'vitest'
-import { createRunLedger } from './RunLedger'
+import { countAdmittedRunCalls, createRunLedger, getActiveRunElapsed } from './RunLedger'
 
 describe('Run ledger', () => {
   it('opens beside existing session data without adding legacy runs', async () => {
@@ -42,6 +42,31 @@ describe('Run ledger', () => {
       [1, 'running'], [2, 'reply-linked'], [3, 'waiting'], [4, run.status],
     ])
     expect(await b.start(send)).toBeUndefined()
+  })
+
+  it('replays active time and call usage after an approval wait and database reopen', async () => {
+    const factory = new IDBFactory()
+    let time = 100
+    const store = createRunLedger(factory, 'budget-time', () => time)
+    const run = await store.start({ sessionId: 's', userMessageId: 'u' })
+    if (!run) throw new Error('Expected run')
+    await store.linkReply(run.id, 'reply')
+    const admission = { tool: 'run_command', toolCallId: 'one', outcome: 'allowed', actionClass: 'unverifiable' } as const
+    await store.recordAdmission(run.id, admission)
+    time = 110
+    await store.setStatus(run.id, 'waiting')
+    time = 1000
+    const reopened = createRunLedger(factory, 'budget-time', () => time)
+    const [waiting] = await reopened.list()
+    expect(getActiveRunElapsed(waiting, time)).toBe(10)
+    await reopened.setStatus(['s', 'reply'], 'running')
+    await reopened.recordAdmission(run.id, admission)
+    await reopened.recordAdmission(run.id, { ...admission, toolCallId: 'nested' })
+    time = 1015
+    await reopened.setStatus(run.id, 'completed')
+    const [completed] = await reopened.list()
+    expect(getActiveRunElapsed(completed, time + 100)).toBe(25)
+    expect(countAdmittedRunCalls(completed)).toBe(2)
   })
 
   it('tracks only the current reply segment and does not interrupt approval waits', async () => {

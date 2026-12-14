@@ -149,6 +149,25 @@ it('lists distinct first-line prompts and distinct admission outcomes for the sa
   expect(screen.queryByText('More detail')).toBeNull()
 })
 
+it('pauses the displayed elapsed time during an approval wait', () => {
+  vi.useFakeTimers()
+  const startedAt = Date.now() - 8000
+  const waiting: Run = {
+    ...run,
+    startedAt,
+    finishedAt: undefined,
+    status: 'waiting',
+    events: [
+      { kind: 'running', sequence: 1, at: startedAt },
+      { kind: 'waiting', sequence: 2, at: startedAt + 5000 },
+    ],
+  }
+  render(<MantineProvider><RunHeader run={waiting} onView={vi.fn()} /></MantineProvider>)
+  expect(screen.getByText('0:05')).toBeTruthy()
+  act(() => vi.advanceTimersByTime(1000))
+  expect(screen.getByText('0:05')).toBeTruthy()
+})
+
 it('ticks in minutes and seconds while active', () => {
   vi.useFakeTimers()
   const startedAt = Date.now() - 8000

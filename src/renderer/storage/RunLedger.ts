@@ -31,6 +31,24 @@ export function isRunActive(status: RunStatus) {
   return status === 'running' || status === 'waiting'
 }
 
+export function getActiveRunElapsed(run: Run, at: number): number {
+  let elapsed = 0
+  let activeSince: number | undefined = run.startedAt
+  for (const event of run.events) {
+    if (event.kind === 'running') {
+      activeSince ??= event.at
+    } else if (event.kind === 'waiting') {
+      if (activeSince !== undefined) elapsed += Math.max(0, event.at - activeSince)
+      activeSince = undefined
+    }
+  }
+  return elapsed + (activeSince === undefined ? 0 : Math.max(0, (run.finishedAt ?? at) - activeSince))
+}
+
+export function countAdmittedRunCalls(run: Run): number {
+  return new Set(run.events.flatMap(({ admission }) => admission?.outcome === 'allowed' ? [admission.toolCallId] : [])).size
+}
+
 export function createRunLedger(factory: IDBFactory, name = 'lumina-run-ledger', now = Date.now) {
   let opening: Promise<IDBDatabase> | undefined
   const listeners = new Set<() => void>()

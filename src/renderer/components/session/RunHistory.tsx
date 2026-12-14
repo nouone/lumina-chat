@@ -6,7 +6,7 @@ import { useTranslation } from 'react-i18next'
 import { getMessageText } from '@shared/utils/message'
 import { rendererApplication } from '@/app/renderer-application'
 import { useSessionPresentation } from '@/hooks/useSessionPresentation'
-import { isRunActive, type Run, type RunEventKind, type RunStatus } from '@/storage/RunLedger'
+import { countAdmittedRunCalls, getActiveRunElapsed, isRunActive, type Run, type RunEventKind, type RunStatus } from '@/storage/RunLedger'
 import { initializeRunLedger } from '@/stores/run-history'
 
 const labels: Record<RunEventKind, string> = {
@@ -51,7 +51,7 @@ function RunStatusLabel({ state }: { state: RunEventKind }) {
 
 function useRunDuration(run?: Run) {
   const [now, setNow] = useState(Date.now)
-  const active = run !== undefined && isRunActive(run.status)
+  const active = run?.status === 'running'
   useEffect(() => {
     if (!active) return
     setNow(Date.now())
@@ -59,8 +59,8 @@ function useRunDuration(run?: Run) {
     return () => clearInterval(timer)
   }, [active, run?.id])
   if (!run) return ''
-  const seconds = Math.max(0, Math.floor(((run.finishedAt ?? now) - run.startedAt) / 1000))
-  return active || seconds >= 60
+  const seconds = Math.floor(getActiveRunElapsed(run, now) / 1000)
+  return isRunActive(run.status) || seconds >= 60
     ? `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, '0')}`
     : `${seconds}s`
 }
@@ -141,7 +141,8 @@ function RunDetail({ run, onOpenChat }: { run: Run; onOpenChat?: (sessionId: str
   const usage = run.usage
   const number = (value: number | undefined) => value === undefined ? '—' : value.toLocaleString()
   const cards = [
-    { label: t('Duration'), value: duration },
+    { label: t('Active time'), value: duration },
+    { label: t('Admitted tool calls'), value: countAdmittedRunCalls(run).toLocaleString() },
     { label: t('Model'), value: run.model ?? t('Unavailable') },
     { label: t('Started'), value: new Date(run.startedAt).toLocaleString() },
   ]
@@ -172,6 +173,7 @@ function RunDetail({ run, onOpenChat }: { run: Run; onOpenChat?: (sessionId: str
           </Paper>
         ))}
       </SimpleGrid>
+      <Text size="xs" c="dimmed">{t('No hard task budget for interactive runs.')}</Text>
       {run.finishedAt !== undefined && Date.now() - run.finishedAt >= detailRetentionMs ? (
         <Text size="sm">{t('Detailed events are available for 90 days. This is the run summary.')}</Text>
       ) : (

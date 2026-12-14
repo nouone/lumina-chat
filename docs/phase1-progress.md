@@ -30,6 +30,13 @@
 - Rows show approval and denial totals, counting each tool call once per outcome and including declined approvals in denials.
 - Verified 10 targeted Run History and ledger tests, including distinct prompts in one chat and duplicate admission events.
 
+## Item 5 — Run budgets (slice 3 in progress)
+
+- Completed interactive usage accounting. The ledger records the transition back to running before a resumed call dispatches. Run History reconstructs active time from persisted pause and resume events, counts distinct admitted tool calls, and identifies interactive runs as uncapped.
+- Verified 19 targeted tests across the ledger, Run History and send lifecycle, including a reopened database, approval wait exclusion and resumed-call deduplication.
+- This checkpoint touches RunLedger.ts, RunLedger.test.ts, run-history.ts, CurrentGenerationService.ts, RunHistory.tsx, and RunHistory.test.tsx. The next step is an atomic reservation and reconciliation API in RunLedger, wired before every tool and inference dispatch, with fake-clock and fake-provider tests for competing reservations and missing usage. Carry a trusted run origin and priced or unmetered classification into those reservations. Existing submitted turns are interactive even when Judge subsequently reviews them autonomously.
+- Still pending: hard time, call, token and cost limits, per-Copilot overrides, persisted four-hour approval expiry, cancellation and restart reconciliation, budget-stop controls, and linked continuation from a verified safe boundary. The existing approval countdown still uses its legacy 45-second timeout.
+
 ## Slice 2 — Shared tool admission
 
 - Shipped behind `VITE_RUN_HISTORY=1`: a shared local tool dispatcher, input/output checks, execution classes, fail-closed unclassified tools, approval enforcement, taint propagation, protected filesystem and command-path checks, and admission outcomes in run history and tool rows.

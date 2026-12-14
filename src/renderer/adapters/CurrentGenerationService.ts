@@ -132,7 +132,7 @@ const sessions: GenerationSessionPort = {
   updateStreamingCache: (sessionId, message) => updateStreamingCache(sessionId, message),
   async modifyMessage(sessionId, message, refreshCounting, updateOnlyCache) {
     await modifyMessage(sessionId, message, refreshCounting, updateOnlyCache)
-    if (!updateOnlyCache && ['canceled', 'error', 'tool-call-paused'].includes(message.finishReason ?? '')) {
+    if (!updateOnlyCache && (message.generating || ['canceled', 'error', 'tool-call-paused'].includes(message.finishReason ?? ''))) {
       await observeRunReply(sessionId, message)
     }
   },
