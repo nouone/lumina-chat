@@ -30,9 +30,10 @@ const PTC_STUBS: Record<string, unknown> = {
   onPtcBridgeRequest: vi.fn(() => () => {}),
   sandboxPtcBridgeResponse: vi.fn(),
   sandboxPtcBridgeResume: vi.fn(),
+  getPlatform: vi.fn(async () => 'win32'),
 }
 
-function withPtcBridge<T>(run: () => T): T {
+async function withPtcBridge<T>(run: () => T | Promise<T>): Promise<T> {
   const previous = new Map<string, unknown>()
   for (const [name, stub] of Object.entries(PTC_STUBS)) {
     previous.set(name, platformMembers[name])
@@ -157,9 +158,9 @@ describe('default Judge toolset workspace inheritance', () => {
   // Regression: the Judge inherited no workspace anchor, so its read/search
   // tools had no valid base: relative paths failed on a missing session
   // sandbox and absolute-path reads fell back to the application directory.
-  it('inherits the Executor session working directories as the Judge workspace boundary', () => {
-    withPtcBridge(() => {
-      const toolset = buildDefaultJudgeToolset([String.raw`H:\strata\lamina`])
+  it('inherits the Executor session working directories as the Judge workspace boundary', async () => {
+    await withPtcBridge(async () => {
+      const toolset = await buildDefaultJudgeToolset([String.raw`H:\strata\lamina`])
       expect(toolset).toBeDefined()
       const description = (toolset?.run_program as { description?: string } | undefined)?.description ?? ''
       expect(description).toContain(String.raw`H:\strata\lamina`)
@@ -168,9 +169,9 @@ describe('default Judge toolset workspace inheritance', () => {
     })
   })
 
-  it('fails closed when the session grants no working directories', () => {
-    withPtcBridge(() => {
-      const toolset = buildDefaultJudgeToolset([])
+  it('fails closed when the session grants no working directories', async () => {
+    await withPtcBridge(async () => {
+      const toolset = await buildDefaultJudgeToolset([])
       const description = (toolset?.run_program as { description?: string } | undefined)?.description ?? ''
       expect(description).toContain('No workspace roots are authorized')
       expect(description).not.toContain('Authorized workspace roots')

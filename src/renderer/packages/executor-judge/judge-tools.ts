@@ -10,9 +10,10 @@
  * - every in-program call is wrapped in a fail-closed proxy. `read_file` and
  *   `search_files` are safe verbatim. `run_command` is a review capability, so
  *   a command can only pass when a deterministic, conservative command-classifier
- *   proves it read-only; anything unrecognized, unsafe, or a parse failure is
- *   denied with an error string returned INTO the program (never a throw, which
- *   would break the program's own error handling).
+ *   proves it read-only inspection or safe verification usage; anything
+ *   unrecognized, unsafe, or a parse failure is denied with an error string
+ *   returned INTO the program (never a throw, which would break the program's
+ *   own error handling).
  * - the proxy never exposes approval-pause errors to the Judge: an approval
  *   requirement inside a Judge call is a policy denial, not a pause, because a
  *   headless side task cannot carry an interactive approval boundary.
@@ -53,8 +54,8 @@ export interface JudgeToolset {
 }
 
 const DENIED_COMMAND_TEMPLATE =
-  'run_command is unavailable in Judge mode: the command could not be proven read-only. ' +
-  'Use read_file / search_files for inspection, or an explicit read-only command form.'
+  'run_command is unavailable in Judge mode: the command could not be proven read-only or a safe verification command. ' +
+  'Use read_file / search_files for inspection, or an explicit read-only or verification command form.'
 
 function deny(input: unknown, reason?: string): { error: string } {
   const suffix = reason ? ` ${reason}` : ''
@@ -220,7 +221,7 @@ export function buildJudgeToolset(options: JudgeToolsetOptions): JudgeToolset {
   )
   capabilityLines.push(
     provided.run_command
-      ? '- \`run_command\` only accepts commands that can be proven read-only (for example: Get-Content, Select-String, git grep/log/show/diff, git status). Anything else is denied with an error string; the denial does not stop your program.'
+      ? '- \`run_command\` only accepts commands from two tiers: read-only inspection (for example: Get-Content, Select-String, git grep/log/show/diff, git status) and verification (for example: npm test, pnpm run test, npx tsc --noEmit, vitest, jest, eslint). Verification commands may write build artifacts; \`;\` chaining and filter pipelines are allowed. Destructive or unrecognized commands are denied with an error string; the denial does not stop your program.'
       : `${unavailableLine('run_command')} Gather evidence with the read-only tools this toolset provides instead.`
   )
 

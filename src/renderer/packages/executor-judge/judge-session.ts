@@ -42,7 +42,8 @@ import platform from '@/platform'
 import { initializeRunLedger, runHistoryEnabled } from '@/stores/run-history'
 import { createRunInferenceBudget } from '@/stores/run-inference-budget'
 import { settingsStore } from '@/stores/settingsStore'
-import { classifyRunCommandReadOnly } from './command-policy'
+import { classifyJudgeRunCommand } from './command-policy'
+import { buildRunCommandTool } from '@/packages/model-calls/toolsets/run-command'
 import { buildJudgeToolset } from './judge-tools'
 import {
   EJ_MAX_CYCLES_DEFAULT,
@@ -688,10 +689,12 @@ function defaultDeps(sessionSettings: SessionSettings, sessionId: string, replyI
 }
 
 /**
- * Desktop read-only Judge toolset: PTC run_program over read-only file tools.
- * No run_command surface at all, so the read-only guarantee does not depend on
- * the command classifier alone. Returns undefined off desktop or when the PTC
- * bridge is unavailable; the Judge then reviews text-only.
+ * Desktop read-only Judge toolset: PTC run_program over read-only file tools
+ * plus a policy-gated run_command. The Judge executes commands headless with
+ * no interactive approval boundary (Full Access), so every command is gated
+ * by the two-tier Judge command policy instead of an approval pause. Returns
+ * undefined off desktop or when the PTC bridge is unavailable; the Judge then
+ * reviews text-only.
  *
  * Search boundary: file searches are confined at the tool runtime to the
  * session's user-granted working directories (the same workspace the Executor
@@ -705,11 +708,11 @@ function defaultDeps(sessionSettings: SessionSettings, sessionId: string, replyI
  * Exported for direct testing of the workspace-inheritance wiring: the Judge
  * boundary roots ARE the Executor session's granted working directories.
  */
-export function buildDefaultJudgeToolset(
+export async function buildDefaultJudgeToolset(
   workingDirectories?: string[],
   sessionId?: string,
   replyId?: string
-): ToolSet | undefined {
+): Promise<ToolSet | undefined> {
   if (!platform?.sandboxPtcExec || !platform.sandboxPtcAttach) return undefined
   // Inherit the Executor's authorized working directories: the boundary roots
   // ARE the session's granted directories. Empty means no workspace is
@@ -719,6 +722,17 @@ export function buildDefaultJudgeToolset(
   const boundary = { roots: workingDirectories ?? [] }
   const built = buildFilesystemTools({ boundary })
   const admission = createToolAdmission({ sessionId, replyId, judge: true, autonomous: true })
+  // Headless review: no sandbox is started for the Judge, and commands run
+  // directly on the host under the two-tier command policy (read-only
+  // inspection plus verification commands that may write build artifacts).
+  const commandPlatform = (await platform.getPlatform()) ?? 'win32'
+  const runCommand = buildRunCommandTool({
+    sessionId: sessionId ?? 'judge-review',
+    platform: commandPlatform,
+    workingDirectories: boundary.roots,
+    approvalMode: 'full_access',
+    requestSmartApproval: async () => 'full_access',
+  })
   const ptc = buildJudgeToolset({
     context: {
       exec: (params) => platform.sandboxPtcExec!(params),
@@ -732,13 +746,14 @@ export function buildDefaultJudgeToolset(
     // a host-bounded read there (the code-execution toolset it usually delegates
     // to would need a sandbox this read-only toolset must never start). Writes
     // are simply not part of the surface: PTC bridges exactly read_file,
-    // search_files and run_command, and run_command stays unregistered so every
-    // attempt lands on the fail-closed Judge denial stub.
+    // search_files and run_command, and run_command is gated by the two-tier
+    // Judge command policy before it reaches execution.
     tools: {
       ...(built.judgeReadFile ? { read_file: admission.wrap('read_file', built.judgeReadFile) } : {}),
       search_files: admission.wrap('search_files', built.tools.search_files),
+      run_command: admission.wrap('run_command', runCommand.tool),
     },
-    classifyRunCommand: classifyRunCommandReadOnly,
+    classifyRunCommand: classifyJudgeRunCommand,
     workspaceRoots: boundary.roots,
   })
   return admission.tools(ptc.tools)

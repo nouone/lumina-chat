@@ -84,6 +84,55 @@ const GIT_READ_ONLY_SUBCOMMANDS = new Set([
  */
 const GIT_DENIED_FLAGS = ['-D', '--delete', '-m', '--move', '-M']
 
+/**
+ * Tier 2 (verification): commands that may write build artifacts (test
+ * output, typecheck caches, installed dependencies) but cannot edit source
+ * or perform destructive operations. Gated by an executable allow-list and
+ * subcommand shapes; the global syntax rules still apply.
+ */
+const VERIFICATION_EXECUTABLES = new Set([
+  'npm',
+  'pnpm',
+  'yarn',
+  'npx',
+  'vitest',
+  'jest',
+  'mocha',
+  'tsc',
+  'eslint',
+])
+
+const PACKAGE_MANAGER_SUBCOMMANDS = new Set(['test', 'run', 'install', 'ci'])
+
+const NPX_VERIFICATION_TOOLS = new Set(['tsc', 'vitest', 'jest', 'eslint', 'mocha'])
+
+/** Flags that turn a verification command into a long-running watcher. */
+const VERIFICATION_DENIED_FLAGS = ['-w', '--watch']
+
+/** Split one statement on `|` / `||`, dropping empty segments. */
+function splitPipelineSegments(statement: string): string[] {
+  return statement
+    .split(/\s*\|\s*/)
+    .filter((segment) => segment.length > 0)
+    .flatMap((segment) => segment.split(/\s*\|\|\s*/))
+    .filter((segment) => segment.length > 0)
+}
+
+/** Whether a verification executable is used in an allowed shape. */
+function isVerificationUsage(commandName: string, args: string[]): boolean {
+  if (commandName === 'npm' || commandName === 'pnpm' || commandName === 'yarn') {
+    const sub = args[0]?.toLowerCase()
+    if (!sub || !PACKAGE_MANAGER_SUBCOMMANDS.has(sub)) return false
+    // `run` needs a script name from the repo's own package.json.
+    if (sub === 'run' && !args[1]) return false
+  } else if (commandName === 'npx') {
+    const tool = args[0]?.toLowerCase()
+    if (!tool || !NPX_VERIFICATION_TOOLS.has(tool)) return false
+  }
+  // vitest/jest/mocha/tsc/eslint: any arguments, except watcher flags.
+  return !args.some((arg) => VERIFICATION_DENIED_FLAGS.includes(arg.toLowerCase()))
+}
+
 function splitTopLevel(input: string): string[] {
   // Split on `;` outside quotes. Any quote imbalance or a `$(` / `{` is handled
   // by the validators before splitting, so this stays simple.
@@ -200,14 +249,7 @@ export function classifyRunCommandReadOnly(command: string, _workdir?: string): 
   if (!statements.length) return { allowed: false, reason: 'Empty command.' }
 
   for (const statement of statements) {
-    // Split on `||` first, then on single `|`, so `a || b` is not mistaken for
-    // two single-pipe segments. `||` pipelines are denied syntax anyway; this
-    // only affects the error path.
-    const segments = statement
-      .split(/\s*\|\s*/) 
-      .filter((segment) => segment.length > 0)
-      .flatMap((segment) => segment.split(/\s*\|\|\s*/))
-      .filter((segment) => segment.length > 0)
+    const segments = splitPipelineSegments(statement)
     if (!segments.length) return { allowed: false, reason: 'Empty pipeline segment.' }
     let first = true
     for (const segment of segments) {
@@ -234,6 +276,63 @@ export function classifyRunCommandReadOnly(command: string, _workdir?: string): 
         if (gitDenied) return { allowed: false, reason: `Denied: ${gitDenied}.` }
       }
       first = false
+    }
+  }
+  return { allowed: true }
+}
+
+/**
+ * Judge-mode command policy: two tiers, still fail-closed.
+ *
+ * Tier 1 (read-only inspection): identical to `classifyRunCommandReadOnly`.
+ * Tier 2 (verification): package-manager and test/typecheck/lint commands
+ * that may write build artifacts but cannot edit source or run destructive
+ * operations. A command is allowed when every statement segment is a filter,
+ * a read-only command, or a valid verification usage; anything else is
+ * denied. Chaining with `;` and filter pipelines after a verification
+ * command are allowed (`pnpm test; npx tsc --noEmit`).
+ */
+export function classifyJudgeRunCommand(command: string, _workdir?: string): CommandClassification {
+  const denied = assertNoDeniedSyntax(command)
+  if (denied) return { allowed: false, reason: `Denied syntax: ${denied}.` }
+
+  const statements = splitTopLevel(command)
+  if (!statements.length) return { allowed: false, reason: 'Empty command.' }
+
+  for (const statement of statements) {
+    const segments = splitPipelineSegments(statement)
+    if (!segments.length) return { allowed: false, reason: 'Empty pipeline segment.' }
+    let first = true
+    for (const segment of segments) {
+      const analysis = analyzeCommand(segment)
+      if ('error' in analysis) return { allowed: false, reason: `Denied: ${analysis.error}.` }
+      const isFilter = FILTER_CMDLETS.has(analysis.commandName)
+      if (!first && !isFilter) {
+        return { allowed: false, reason: `Pipeline segment "${analysis.commandName}" is not a read-only filter.` }
+      }
+      if (isFilter) continue
+      if (READ_ONLY_CMDLETS.has(analysis.commandName)) {
+        if (analysis.commandName === 'git') {
+          const gitDenied = classifyGit(analysis.arguments)
+          if (gitDenied) return { allowed: false, reason: `Denied: ${gitDenied}.` }
+        }
+        first = false
+        continue
+      }
+      if (VERIFICATION_EXECUTABLES.has(analysis.commandName)) {
+        if (!isVerificationUsage(analysis.commandName, analysis.arguments)) {
+          return {
+            allowed: false,
+            reason: `"${analysis.commandName}" is only allowed for verification usage (test, run, install, ci, or a test/typecheck/lint tool); watcher flags are denied.`,
+          }
+        }
+        first = false
+        continue
+      }
+      return {
+        allowed: false,
+        reason: `Command "${analysis.commandName}" is not on the read-only or verification allow-list.`,
+      }
     }
   }
   return { allowed: true }

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { classifyRunCommandReadOnly } from './command-policy'
+import { classifyJudgeRunCommand, classifyRunCommandReadOnly } from './command-policy'
 
 describe('classifyRunCommandReadOnly (fail-closed)', () => {
   it('allows plain read-only cmdlets', () => {
@@ -76,5 +76,51 @@ describe('classifyRunCommandReadOnly (fail-closed)', () => {
     expect(classifyRunCommandReadOnly('').allowed).toBe(false)
     expect(classifyRunCommandReadOnly('   ').allowed).toBe(false)
     expect(classifyRunCommandReadOnly("Get-Content 'unbalanced").allowed).toBe(false)
+  })
+})
+
+describe('classifyJudgeRunCommand (two-tier, fail-closed)', () => {
+  it('keeps the read-only tier intact', () => {
+    expect(classifyJudgeRunCommand('Get-Content file.txt').allowed).toBe(true)
+    expect(classifyJudgeRunCommand('git grep -n foo').allowed).toBe(true)
+    expect(classifyJudgeRunCommand('git status --short').allowed).toBe(true)
+    expect(classifyJudgeRunCommand('Remove-Item file.txt').allowed).toBe(false)
+    expect(classifyJudgeRunCommand('git push').allowed).toBe(false)
+  })
+
+  it('allows verification commands that may write build artifacts', () => {
+    expect(classifyJudgeRunCommand('npm test').allowed).toBe(true)
+    expect(classifyJudgeRunCommand('pnpm test').allowed).toBe(true)
+    expect(classifyJudgeRunCommand('yarn test').allowed).toBe(true)
+    expect(classifyJudgeRunCommand('npm run typecheck').allowed).toBe(true)
+    expect(classifyJudgeRunCommand('pnpm run build').allowed).toBe(true)
+    expect(classifyJudgeRunCommand('npm install').allowed).toBe(true)
+    expect(classifyJudgeRunCommand('npx tsc --noEmit').allowed).toBe(true)
+    expect(classifyJudgeRunCommand('npx vitest run').allowed).toBe(true)
+    expect(classifyJudgeRunCommand('vitest run src').allowed).toBe(true)
+    expect(classifyJudgeRunCommand('jest --ci').allowed).toBe(true)
+    expect(classifyJudgeRunCommand('eslint src').allowed).toBe(true)
+  })
+
+  it('allows chaining verification commands and filter pipelines', () => {
+    expect(classifyJudgeRunCommand('pnpm test; npx tsc --noEmit').allowed).toBe(true)
+    expect(classifyJudgeRunCommand('pnpm test | Select-String PASS').allowed).toBe(true)
+    expect(classifyJudgeRunCommand('git grep -n foo; npm test').allowed).toBe(true)
+  })
+
+  it('denies invalid verification usages', () => {
+    expect(classifyJudgeRunCommand('npm foo').allowed).toBe(false)
+    expect(classifyJudgeRunCommand('npm run').allowed).toBe(false)
+    expect(classifyJudgeRunCommand('npx cowsay').allowed).toBe(false)
+    expect(classifyJudgeRunCommand('vitest --watch').allowed).toBe(false)
+    expect(classifyJudgeRunCommand('tsc -w').allowed).toBe(false)
+  })
+
+  it('denies denied syntax and non-allow-listed commands', () => {
+    expect(classifyJudgeRunCommand('pnpm test && pnpm test').allowed).toBe(false)
+    expect(classifyJudgeRunCommand('pnpm test > out.txt').allowed).toBe(false)
+    expect(classifyJudgeRunCommand('curl http://x').allowed).toBe(false)
+    expect(classifyJudgeRunCommand('rm file.txt').allowed).toBe(false)
+    expect(classifyJudgeRunCommand('').allowed).toBe(false)
   })
 })
