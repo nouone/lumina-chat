@@ -69,6 +69,7 @@ import SearchDialog from '@/pages/SearchDialog'
 import platform from '@/platform'
 import { getSettingsSearchParam, navigateToDynamicPath, router } from '@/router'
 import { RunHistoryDialog } from '@/components/session/RunHistory'
+import { RunQuitGuard } from '@/components/session/RunQuitGuard'
 import { runHistoryEnabled } from '@/stores/run-history'
 import Sidebar from '@/Sidebar'
 import * as atoms from '@/stores/atoms'
@@ -347,6 +348,15 @@ function Root() {
     }
   }, [])
 
+  // A run-stopped notification was clicked: open that chat with the run's details.
+  useEffect(
+    () =>
+      platform.onRunOpenRequest?.(({ sessionId, runId }) =>
+        navigateToDynamicPath({ to: `/session/${encodeURIComponent(sessionId)}`, search: { runHistory: runId } })
+      ),
+    []
+  )
+
   // Page view tracking
   const settingsSearch = getSettingsSearchParam(location.search)
   useEffect(() => {
@@ -443,6 +453,7 @@ function Root() {
         </Box>
       </Grid>
       {runHistoryEnabled && <RunHistoryDialog />}
+      {runHistoryEnabled && <RunQuitGuard />}
       {/* Conversation settings */}
       {/* <AppStoreRatingDialog /> */}
       {/* Code preview */}

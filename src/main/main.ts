@@ -35,6 +35,7 @@ import {
   ipcMain,
   Menu,
   nativeTheme,
+  Notification,
   screen,
   session,
   shell,
@@ -51,6 +52,15 @@ import { applyDevLaunchHashToUrl, buildDevLaunchHash, parseDevLaunchOptions } fr
 import type { FileEditRequest } from '../shared/file-edits'
 import { KNOWN_LOCAL_PARSER_ERROR_CODES } from '../shared/file-parse-errors'
 import { VIEW_IMAGE_MAX_READ_BYTES } from '../shared/tools/view-image'
+import {
+  formatRunTooltip,
+  parseRunQuitChoice,
+  parseRunStopNotice,
+  parseRunSummary,
+  type RunStopNotice,
+  type RunSummary,
+  runStopNotificationBody,
+} from '../shared/run-recovery'
 import { flushSentry, sentry } from './adapters/sentry'
 import { registerAgentPersonaHandlers } from './agent-persona/ipc-handlers'
 import * as analystic from './analystic-node'
@@ -325,6 +335,13 @@ let tray: Tray | null = null
 // Set when the app is genuinely quitting (tray Quit, window-all-closed, updater, menu).
 // The window close handler consults it so background mode cannot veto a real quit.
 let isQuitting = false
+// Run counts pushed by the renderer from the run ledger. The quit guard and the tray tooltip read them.
+let runSummary: RunSummary = { running: 0, waiting: 0 }
+// The quit guard dialog is showing in the renderer.
+let runQuitPending = false
+// The user chose "Stop and quit", so the next quit goes through.
+let runQuitConfirmed = false
+const liveRunNotifications = new Set<Notification>()
 
 /** Background mode keeps the app alive when the window closes; opt-in only. */
 function isBackgroundModeEnabled(): boolean {
@@ -458,10 +475,68 @@ function createTray() {
       click: () => app.quit(),
     },
   ])
-  tray.setToolTip('Lumina Chat')
+  tray.setToolTip(formatRunTooltip(runSummary))
   tray.setContextMenu(contextMenu)
   tray.on('double-click', () => void restoreFromTray())
   return tray
+}
+
+// --------- Run recovery: quit guard, tray counts, notifications ---------
+
+/** Quitting now would cut off running work and the user has not decided yet. */
+function runQuitNeedsConfirmation() {
+  return !runQuitConfirmed && runSummary.running > 0 && !!mainWindow && !mainWindow.isDestroyed()
+}
+
+/** Shows the quit guard in the renderer, bringing the window back from the tray if needed. */
+async function requestRunQuitConfirmation() {
+  if (runQuitPending) {
+    mainWindow?.show()
+    mainWindow?.focus()
+    return
+  }
+  runQuitPending = true
+  await restoreFromTray()
+  mainWindow?.webContents.send('runs:quit-requested')
+}
+
+/** "Keep running in tray": the app stays alive with the window hidden. */
+function keepRunsInTray() {
+  if (!tray && MAIN_RUNTIME_POLICY.createTray) {
+    try {
+      createTray()
+    } catch (e) {
+      log.error('tray: failed to create for running runs', e)
+    }
+  }
+  if (!mainWindow || mainWindow.isDestroyed()) return
+  if (tray) {
+    windowState.saveState(mainWindow)
+    mainWindow.hide()
+  } else {
+    // No tray to come back from, so do not hide the window out of reach.
+    mainWindow.minimize()
+  }
+}
+
+function showRunStopNotification(notice: RunStopNotice) {
+  if (!Notification.isSupported()) return
+  const notification = new Notification({ title: 'Lumina Chat', body: runStopNotificationBody(notice.kind) })
+  liveRunNotifications.add(notification)
+  const release = () => liveRunNotifications.delete(notification)
+  notification.on('close', release)
+  notification.on('failed', release)
+  notification.on('click', () => {
+    release()
+    void restoreFromTray().then(() => {
+      const contents = mainWindow?.webContents
+      if (!contents) return
+      const open = () => contents.send('runs:open', { runId: notice.runId, sessionId: notice.sessionId })
+      if (contents.isLoading()) contents.once('did-finish-load', open)
+      else open()
+    })
+  })
+  notification.show()
 }
 
 function ensureTray() {
@@ -594,6 +669,8 @@ async function createWindow() {
   mainWindow.webContents.on('render-process-gone', (_event, details) => {
     taskCloseProtected = false
     taskQuitRequested = false
+    runQuitPending = false
+    runSummary = { running: 0, waiting: 0 }
     // The OS or the user ended the process; nothing in the renderer failed.
     if (details.reason === 'killed' || details.reason === 'clean-exit') {
       log.warn(`Renderer process exited: ${details.reason} (exit code ${details.exitCode})`)
@@ -688,6 +765,12 @@ async function createWindow() {
       }
       return
     }
+    // Closing the window outside background mode quits the app, which would cut off running work.
+    if (!isQuitting && runQuitNeedsConfirmation()) {
+      event.preventDefault()
+      void requestRunQuitConfirmation()
+      return
+    }
     if (mainWindow) {
       windowState.saveState(mainWindow)
     }
@@ -696,6 +779,8 @@ async function createWindow() {
   mainWindow.on('closed', () => {
     taskCloseProtected = false
     taskQuitRequested = false
+    runQuitPending = false
+    runSummary = { running: 0, waiting: 0 }
     mainWindow = null
   })
 
@@ -905,6 +990,13 @@ if (quitForInstallRequested) {
           event.preventDefault()
           taskQuitRequested = true
           mainWindow?.webContents.send('task-operation:close-requested')
+          return
+        }
+        // Every quit path ends here (tray Quit, menu, Cmd+Q, last window closed), so one check
+        // covers them all. With no running runs this does nothing and Quit exits straight away.
+        if (runQuitNeedsConfirmation()) {
+          event.preventDefault()
+          void requestRunQuitConfirmation()
           return
         }
         isQuitting = true
@@ -1364,6 +1456,31 @@ ipcMain.handle('window:close', () => {
 ipcMain.handle('task-operation:set-active', (event, active: unknown) => {
   if (event.sender !== mainWindow?.webContents || typeof active !== 'boolean') return
   taskCloseProtected = active
+})
+
+ipcMain.handle('runs:summary', (event, value: unknown) => {
+  const summary = parseRunSummary(value)
+  if (event.sender !== mainWindow?.webContents || !summary) return
+  runSummary = summary
+  tray?.setToolTip(formatRunTooltip(runSummary))
+})
+
+ipcMain.handle('runs:notify', (event, value: unknown) => {
+  const notice = parseRunStopNotice(value)
+  if (event.sender !== mainWindow?.webContents || !notice) return
+  showRunStopNotification(notice)
+})
+
+ipcMain.handle('runs:quit-response', (event, value: unknown) => {
+  const choice = parseRunQuitChoice(value)
+  if (event.sender !== mainWindow?.webContents || !choice || !runQuitPending) return
+  runQuitPending = false
+  if (choice === 'stop') {
+    runQuitConfirmed = true
+    app.quit()
+    return
+  }
+  keepRunsInTray()
 })
 
 ipcMain.handle('task-operation:finish-close', (event, confirmed: unknown) => {

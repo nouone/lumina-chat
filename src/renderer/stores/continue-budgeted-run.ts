@@ -6,8 +6,11 @@ import { continuationProposal, type BudgetExtension } from '@/storage/RunBudget'
 import { hasUnsettledToolExecution, type Run } from '@/storage/RunLedger'
 import { initializeRunLedger, runHistoryEnabled } from './run-history'
 
-export async function findSafeRunReply(run: Run): Promise<Message | undefined> {
-  if (!run.replyId || hasUnsettledToolExecution(run) || run.inference?.some((request) => !request.charged || request.source === 'interrupted')) return
+// Resuming an interrupted run accepts a request that was cut off (it is already charged at its
+// estimate); extending a budget does not, because the true spend of that request is unknown.
+export async function findSafeRunReply(run: Run, options: { allowInterruptedInference?: boolean } = {}): Promise<Message | undefined> {
+  if (!run.replyId || hasUnsettledToolExecution(run) ||
+    run.inference?.some((request) => !request.charged || (request.source === 'interrupted' && !options.allowInterruptedInference))) return
   const page = await rendererApplication.sessions.readSessionTranscriptWindow({
     sessionId: run.sessionId, limit: 1, maxBytes: 2 * 1024 * 1024, origin: 'tail',
   })

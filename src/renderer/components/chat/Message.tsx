@@ -76,6 +76,7 @@ import { ICON_SIZE, ICON_STROKE_WIDTH } from '../common/IconButton'
 import { ScalableIcon } from '../common/ScalableIcon'
 import ReplyWaiting from './ReplyWaiting'
 import { BudgetContinuationForReply } from '../session/BudgetContinuation'
+import { RunRecoveryForReply } from '../session/RunRecovery'
 import { RunFileChangesForReply } from '../session/RunFileChanges'
 import { ReasoningContentUI, StepTimelineUI } from '../message-parts/StepTimelineUI'
 import { ExecutorJudgePartUI } from '../message-parts/ExecutorJudgePartUI'
@@ -1474,6 +1475,7 @@ const _Message: FC<Props> = (props) => {
             {msg.role === 'assistant' && !msg.generating && (
               <>
                 <BudgetContinuationForReply sessionId={sessionId} messageId={msg.id} />
+                <RunRecoveryForReply sessionId={sessionId} messageId={msg.id} />
                 <RunFileChangesForReply sessionId={sessionId} messageId={msg.id} />
               </>
             )}
@@ -1552,6 +1554,7 @@ const _Message: FC<Props> = (props) => {
             {msg.role === 'assistant' && !msg.generating && (
               <>
                 <BudgetContinuationForReply sessionId={sessionId} messageId={msg.id} />
+                <RunRecoveryForReply sessionId={sessionId} messageId={msg.id} />
                 <RunFileChangesForReply sessionId={sessionId} messageId={msg.id} />
               </>
             )}

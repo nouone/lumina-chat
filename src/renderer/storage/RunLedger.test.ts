@@ -1,7 +1,7 @@
 import { IDBFactory } from 'fake-indexeddb'
 import { describe, expect, it } from 'vitest'
 import { continuationProposal } from './RunBudget'
-import { countAdmittedRunCalls, createRunLedger, getActiveRunElapsed } from './RunLedger'
+import { canResumeInterrupted, countAdmittedRunCalls, createRunLedger, getActiveRunElapsed, getRunStopKind, type Run } from './RunLedger'
 
 describe('Run ledger', () => {
   it('opens beside existing session data without adding legacy runs', async () => {
@@ -183,6 +183,54 @@ describe('Run ledger', () => {
     expect((await store.resumeRun(['s', 'reply'])).allowed).toBe(true)
     await expect(store.reserveTool(run.id, action)).resolves.toEqual({ allowed: false, reason: 'duplicate' })
     await expect(store.reserveTool(run.id, action, { resumeApproved: true })).resolves.toEqual({ allowed: false, reason: 'duplicate' })
+  })
+
+  it('resumes an interrupted run as a new attempt only once no call is unsettled', async () => {
+    const store = createRunLedger(new IDBFactory(), 'resume-interrupted')
+    const run = await store.start({ sessionId: 's', userMessageId: 'u' })
+    if (!run) throw new Error('Expected run')
+    await store.linkReply(run.id, 'reply')
+    const action = { tool: 'write_file', toolCallId: 'one', outcome: 'allowed', actionClass: 'unverifiable' } as const
+    await store.reserveTool(run.id, action)
+    await store.recoverToolOutcomes(run.id)
+    await store.interruptIfRunning(run.id)
+    expect(canResumeInterrupted((await store.get(run.id))!)).toBe(false)
+    await expect(store.resumeRun(['s', 'reply'])).resolves.toEqual({ allowed: false, reason: 'outcomeUnknown' })
+    expect((await store.get(run.id))?.status).toBe('interrupted')
+
+    await store.resolveUnknownOutcome(run.id, 'one')
+    expect(canResumeInterrupted((await store.get(run.id))!)).toBe(true)
+    await expect(store.resumeRun(['s', 'reply'], 'second')).resolves.toEqual({ allowed: true })
+    const resumed = (await store.get(run.id))!
+    expect(resumed.status).toBe('running')
+    expect(resumed.finishedAt).toBeUndefined()
+    expect(resumed.events.at(-1)?.kind).toBe('running')
+    expect((await store.listAttempts(run.id)).map(({ id }) => id)).toEqual(['initial', 'second'])
+    await expect(store.reserveTool(run.id, action)).resolves.toEqual({ allowed: false, reason: 'duplicate' })
+  })
+
+  it('does not resume a run that was not interrupted', async () => {
+    const store = createRunLedger(new IDBFactory(), 'resume-not-interrupted')
+    const run = await store.start({ sessionId: 's', userMessageId: 'u' })
+    if (!run) throw new Error('Expected run')
+    await store.linkReply(run.id, 'reply')
+    await store.setStatus(run.id, 'canceled')
+    await expect(store.resumeRun(['s', 'reply'])).resolves.toEqual({ allowed: false, reason: 'inactive' })
+    expect((await store.get(run.id))?.status).toBe('canceled')
+  })
+
+  it.each([
+    ['interrupted', [], 'interrupted'],
+    ['interrupted', [{ toolCallId: 'a', outcome: 'Outcome unknown' }], 'outcome-unknown'],
+    ['budget-exhausted', [], 'budget-stopped'],
+    ['budget-exhausted', [{ toolCallId: 'a', outcome: 'Outcome unknown' }], 'outcome-unknown'],
+    ['interrupted', [{ toolCallId: 'a', outcome: 'user-reviewed' }], 'interrupted'],
+    ['running', [{ toolCallId: 'a', outcome: 'Outcome unknown' }], undefined],
+    ['completed', [{ toolCallId: 'a', outcome: 'Outcome unknown' }], undefined],
+    ['canceled', [], undefined],
+  ] as const)('reports the stop that needs the user: %s with %j is %s', (status, toolExecutions, kind) => {
+    const run = { id: 'r', sessionId: 's', userMessageId: 'u', startedAt: 0, events: [], status, toolExecutions: [...toolExecutions] } as Run
+    expect(getRunStopKind(run)).toBe(kind)
   })
 
   it('admits one confirmed continuation and retains charges and prior tool slots', async () => {

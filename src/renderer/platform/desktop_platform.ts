@@ -5,6 +5,7 @@ import type { SessionRowStorePort } from '@chatbox/core/ports'
 import type { AnalyticsEventParams } from '@shared/analytics'
 import type { RawCommandOutputFilter } from '@shared/command-output-filter'
 import type { ElectronIPC } from '@shared/electron-types'
+import type { RunOpenRequest, RunQuitChoice, RunStopNotice, RunSummary } from '@shared/run-recovery'
 import type {
   SandboxExecLanguage,
   SandboxExecResult,
@@ -590,6 +591,26 @@ export default class DesktopPlatform implements Platform {
 
   public finishTaskClose(confirmed: boolean): Promise<void> {
     return this.ipc.invoke('task-operation:finish-close', confirmed)
+  }
+
+  public reportRunSummary(summary: RunSummary): Promise<void> {
+    return this.ipc.invoke('runs:summary', summary)
+  }
+
+  public notifyRunStopped(notice: RunStopNotice): Promise<void> {
+    return this.ipc.invoke('runs:notify', notice)
+  }
+
+  public onRunQuitRequest(callback: () => void): () => void {
+    return this.ipc.onRunQuitRequest?.(callback) ?? (() => {})
+  }
+
+  public finishRunQuit(choice: RunQuitChoice): Promise<void> {
+    return this.ipc.invoke('runs:quit-response', choice)
+  }
+
+  public onRunOpenRequest(callback: (request: RunOpenRequest) => void): () => void {
+    return this.ipc.onRunOpenRequest?.(callback) ?? (() => {})
   }
 
   public closeWindow() {

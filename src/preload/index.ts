@@ -56,6 +56,8 @@ const electronHandler: ElectronIPC = {
   },
   onTaskCloseRequest: createListener('task-operation:close-requested'),
   onAppShutdown: createListener('app:shutdown'),
+  onRunQuitRequest: createListener('runs:quit-requested'),
+  onRunOpenRequest: createListener('runs:open'),
   onWindowShow: (callback: () => void) => {
     ipcRenderer.on('window-show', callback)
     return () => ipcRenderer.off('window-show', callback)

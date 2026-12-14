@@ -2,6 +2,7 @@ import type { LocalChatCall, LocalChatResult } from './local-chat-api'
 import type { BlockedBrowserRequest } from './browser-origin'
 import type { BuiltInBrowserTabs } from './built-in-browser'
 import type { PtcBridgeRequest, PtcBridgeResponseMessage } from './ptc/protocol'
+import type { RunOpenRequest } from './run-recovery'
 import type {
   TerminalCreatePayload,
   TerminalDataPayload,
@@ -22,6 +23,10 @@ export interface ElectronIPC {
   onTaskCloseRequest: (callback: () => void) => () => void
   /** Main is quitting: cancel renderer-owned runs (active Judge sessions) before teardown. */
   onAppShutdown?: (callback: () => void) => () => void
+  /** Main asks the renderer to show the quit guard because runs are active. */
+  onRunQuitRequest?: (callback: () => void) => () => void
+  /** The user clicked a run-stopped notification: open that run. */
+  onRunOpenRequest?: (callback: (request: RunOpenRequest) => void) => () => void
   onWindowShow: (callback: () => void) => () => void
   onWindowFocused: (callback: () => void) => () => void
   onUpdateDownloaded: (callback: () => void) => () => void

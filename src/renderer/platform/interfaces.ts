@@ -12,6 +12,7 @@ import type {
 } from '@shared/built-in-browser'
 import type { RawCommandOutputFilter } from '@shared/command-output-filter'
 import type { PlatformType as SharedPlatformType } from '@shared/platform'
+import type { RunOpenRequest, RunQuitChoice, RunStopNotice, RunSummary } from '@shared/run-recovery'
 import type {
   SandboxExecLanguage,
   SandboxExecResult,
@@ -127,6 +128,15 @@ export interface Platform extends Storage {
   /** Main is quitting: cancel renderer-owned runs (active Judge sessions) before teardown. */
   onAppShutdown?(callback: () => void): () => void
   finishTaskClose?(confirmed: boolean): Promise<void>
+  /** Desktop: run counts for the tray tooltip and the quit guard. */
+  reportRunSummary?(summary: RunSummary): Promise<void>
+  /** Desktop: a run stopped and needs the user; main shows a notification that opens it. */
+  notifyRunStopped?(notice: RunStopNotice): Promise<void>
+  /** Desktop: Quit was requested while runs are active. */
+  onRunQuitRequest?(callback: () => void): () => void
+  /** Desktop: answers the quit guard. `stop` quits; `keep` hides the window to the tray. */
+  finishRunQuit?(choice: RunQuitChoice): Promise<void>
+  onRunOpenRequest?(callback: (request: RunOpenRequest) => void): () => void
   onNavigate?(callback: (path: string) => void): () => void
   openLink(url: string): Promise<void>
   getDeviceName(): Promise<string>

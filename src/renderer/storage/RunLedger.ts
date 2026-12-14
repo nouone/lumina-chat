@@ -1,4 +1,5 @@
 import type { BlockedBrowserRequest } from '@shared/browser-origin'
+import type { RunStopKind } from '@shared/run-recovery'
 import type { ToolAdmissionDecision } from '@shared/tool-admission'
 import type { Message } from '@shared/types'
 
@@ -17,7 +18,7 @@ export interface RunEvent {
   admission?: ToolAdmissionDecision
 }
 export type UnknownOutcomeReason = 'result-invalid' | 'result-too-large' | 'not-serializable' | 'tool-error'
-interface ToolExecution {
+export interface ToolExecution {
   toolCallId: string
   outcome: 'intent' | 'approval-required' | 'completed' | 'Outcome unknown' | 'user-reviewed'
   reason?: UnknownOutcomeReason
@@ -77,6 +78,22 @@ export function countAdmittedRunCalls(run: Run): number {
 
 export function hasUnsettledToolExecution(run: Run): boolean {
   return run.toolExecutions?.some(({ outcome }) => outcome === 'intent' || outcome === 'Outcome unknown') ?? false
+}
+
+export function unknownToolExecutions(run: Run): ToolExecution[] {
+  return run.toolExecutions?.filter(({ outcome }) => outcome === 'Outcome unknown') ?? []
+}
+
+/** Whether resumeRun would let this interrupted run continue: it has a reply and no unsettled tool call. */
+export function canResumeInterrupted(run: Run): boolean {
+  return run.status === 'interrupted' && run.replyId !== undefined && !hasUnsettledToolExecution(run)
+}
+
+/** The stop that needs the user, if the run is stopped on one. Drives the tray notification. */
+export function getRunStopKind(run: Run): RunStopKind | undefined {
+  if (run.status !== 'interrupted' && run.status !== 'budget-exhausted') return
+  if (unknownToolExecutions(run).length > 0) return 'outcome-unknown'
+  return run.status === 'interrupted' ? 'interrupted' : 'budget-stopped'
 }
 
 export function createRunLedger(factory: IDBFactory, name = 'lumina-run-ledger', now = Date.now) {
@@ -321,7 +338,27 @@ export function createRunLedger(factory: IDBFactory, name = 'lumina-run-ledger',
       if (accepted) listeners.forEach((listener) => listener())
       return accepted
     },
-    resumeRun(key: [string, string]) {
+    async resumeRun(key: [string, string], attemptId: string = crypto.randomUUID()): Promise<RunBudgetDecision> {
+      const interrupted = await transact<RunBudgetDecision | undefined>('readwrite', (store, done, attempts) => {
+        const request = store.index('reply').get(key)
+        request.onsuccess = () => {
+          const run = request.result as Run | undefined
+          // Other statuses keep their existing rules below.
+          if (run?.status !== 'interrupted') return done(undefined)
+          if (hasUnsettledToolExecution(run)) return done({ allowed: false, reason: 'outcomeUnknown' })
+          const at = now()
+          run.status = 'running'
+          run.finishedAt = undefined
+          append(run, 'running', at)
+          store.put(run)
+          attempts!.add({ runId: run.id, id: attemptId, startedAt: at } satisfies RunAttempt)
+          done({ allowed: true })
+        }
+      }, true)
+      if (interrupted) {
+        if (interrupted.allowed) listeners.forEach((listener) => listener())
+        return interrupted
+      }
       return authorize(key, (run, at) => {
         if (run.status === 'waiting') {
           run.status = 'running'
