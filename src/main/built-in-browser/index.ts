@@ -4,7 +4,6 @@ import {
   type BuiltInBrowserViewRequest,
 } from '@shared/built-in-browser'
 import { BrowserWindow, type IpcMainInvokeEvent, ipcMain } from 'electron'
-import { BLOCKED_SITE_DOMAINS_CHANNEL, blockedSiteDomains } from '@shared/blocked-sites'
 import { BuiltInBrowserController } from './controller'
 import { downloadLocationOf, removeDownloads } from './page-downloads'
 import { SessionPages } from './session-pages'
@@ -19,7 +18,6 @@ function hostOf(event: IpcMainInvokeEvent): BrowserWindow {
 }
 
 export function registerBuiltInBrowserHandlers(): void {
-  ipcMain.handle(BLOCKED_SITE_DOMAINS_CHANNEL, () => blockedSiteDomains(process.env.LUMINA_BROWSER_BLOCKED_DOMAINS))
   const owners = new Map<number, Map<string, SessionPages>>()
   /** Per renderer, draft conversation ids whose tabs were handed to a saved conversation. */
   const handedOff = new Map<number, Map<string, string>>()

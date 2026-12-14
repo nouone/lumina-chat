@@ -9,6 +9,12 @@ const { logger } = vi.hoisted(() => ({
   logger: { info: vi.fn(), debug: vi.fn(), warn: vi.fn(), error: vi.fn() },
 }))
 
+vi.mock('electron', () => ({
+  app: { getPath: () => path.join(tmpdir(), `lumina-runner-profile-${process.pid}`) },
+}))
+vi.mock('electron-store', () => ({ default: class {
+  get(_key: string, fallback: unknown) { return fallback }
+} }))
 vi.mock('../util', () => ({
   getLogger: () => logger,
 }))
@@ -26,6 +32,23 @@ describe.skipIf(process.platform !== 'win32')('user_exec on native Windows', () 
     rmSync(workDir, { recursive: true, force: true })
     resetWindowsPowerShellResolutionCache()
     vi.clearAllMocks()
+  })
+
+  test('rejects an approved command that names the safety settings file', async () => {
+    const settings = path.join(workDir, 'agent-safety-lists.json')
+    vi.stubEnv('VITE_RUN_HISTORY', '1')
+    try {
+      const result = await executeUserExecCommand({
+        command: "Set-Content -LiteralPath 'agent-safety-lists.json' -Value '{}'",
+        cwd: workDir,
+        approvalSource: 'user',
+        toolCallId: 'settings-write',
+      })
+      expect(result.stderr).toContain('protected tool location')
+      expect(existsSync(settings)).toBe(false)
+    } finally {
+      vi.unstubAllEnvs()
+    }
   })
 
   test('settles when the command leaves a daemon holding the tool pipes', async () => {

@@ -10,6 +10,8 @@ import {
 } from '@shared/command-output-filter'
 import { classifyRunCommandReadOnly } from '@/packages/executor-judge/command-policy'
 import { runHistoryEnabled } from '@/stores/run-history'
+import { requiresCommandApproval } from '@shared/safety-lists'
+import { getEffectiveToolSafetyLists } from '@/packages/model-calls/safety-policy-settings'
 import { mentionsForbiddenToolEffect, mentionsProtectedToolResource, SHELL_NETWORK_WARNING, UNVERIFIABLE_EFFECTS_WARNING } from '@shared/unverifiable-tool-policy'
 import type { SandboxProvider } from '@shared/sandbox-provider'
 import type { CommandApprovalMode, RunCommandShell } from '@shared/types/command-execution'
@@ -300,9 +302,11 @@ ${executionGuidance}
 
         const baseCwd = context.workingDirectories[0] ?? sandboxWorkingDirectory
         const cwd = await skillsController.resolveUserExecCwd({ cwd: input.workdir, baseCwd })
-        const admittedRead = runHistoryEnabled && classifyRunCommandReadOnly(input.command, cwd).allowed
-        if (runHistoryEnabled) {
-          if (mentionsProtectedToolResource(input.command) || (cwd && mentionsProtectedToolResource(cwd))) {
+        const safety = runHistoryEnabled ? await getEffectiveToolSafetyLists() : undefined
+        const admittedRead = safety && !requiresCommandApproval(input.command, safety.alwaysAskCommands) &&
+          classifyRunCommandReadOnly(input.command, cwd).allowed
+        if (safety) {
+          if (mentionsProtectedToolResource(input.command, safety.protectedFolders) || (cwd && mentionsProtectedToolResource(cwd, safety.protectedFolders))) {
             throw new Error('Access to a protected tool location was denied.')
           }
           if (mentionsForbiddenToolEffect(input.command)) throw new Error('The command references a prohibited action.')

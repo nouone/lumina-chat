@@ -2,6 +2,7 @@ export const DEFAULT_BLOCKED_DOMAINS: readonly string[] = Object.freeze([
   'bankofamerica.com', 'chase.com', 'citi.com', 'wellsfargo.com', 'capitalone.com',
   'paypal.com', 'venmo.com', 'cash.app', 'stripe.com', 'wise.com',
   'fidelity.com', 'schwab.com', 'robinhood.com', 'etrade.com', 'vanguard.com',
+  'amex.com', 'discover.com', 'coinbase.com', 'kraken.com', 'binance.us', 'merrilledge.com', 'interactivebrokers.com',
 ])
 
 export const BLOCKED_SITE_DOMAINS_CHANNEL = 'safety:blocked-site-domains'

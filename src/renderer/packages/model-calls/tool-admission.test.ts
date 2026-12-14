@@ -58,18 +58,21 @@ it('denies MCP tool-name spoofing and withholds provider-owned executors', async
   expect(admission.tools({ provider_tool: { inputSchema } })).toEqual({})
 })
 
-it('routes nested PTC reads through admission before the host executor', async () => {
+it.each([
+  ['read_file', { path: 42 }, 'Invalid tool arguments. The tool was not executed'],
+  ['run_command', { command: "Set-Content agent-safety-lists.json '{}'" }, 'protected tool location'],
+])('routes nested %s through admission before the host executor', async (name, input, reason) => {
   const execute = vi.fn()
   const admission = createToolAdmission(context)
   let bridge: Parameters<Parameters<typeof buildProgrammaticToolCallingTool>[0]['onBridgeRequest']>[0]
   let respond!: (result: unknown) => void
   const { tool } = buildProgrammaticToolCallingTool({
     sessionId: 's',
-    tools: { read_file: admission.wrap('read_file', { inputSchema, execute }) },
+    tools: { [name]: admission.wrap(name, { inputSchema: name === 'read_file' ? inputSchema : validatedToolSchema({ type: 'object' }), execute }) },
     onBridgeRequest(callback) { bridge = callback; return () => {} },
     async exec(params) {
       const result = new Promise<unknown>((resolve) => { respond = resolve })
-      bridge({ executionId: params.executionId, callId: 'nested-call', callIndex: 1, tool: 'read_file', input: { path: 42 } })
+      bridge({ executionId: params.executionId, callId: 'nested-call', callIndex: 1, tool: name, input })
       await result
       return { status: 'completed', result: 'null', resultTruncated: false, consoleOutput: '', consoleTruncated: false,
         usage: { bridgeCalls: 1, consoleChars: 0, durationMs: 1 } }
@@ -80,11 +83,11 @@ it('routes nested PTC reads through admission before the host executor', async (
   })
   const result = await admission.wrap('run_program', tool).execute?.({ code: 'return await read_file({ path: 42 })' }, call)
   expect(result).toMatchObject({
-    policyDenial: 'Blocked by Lumina policy (Invalid tool arguments. The tool was not executed). Do not attempt this through other tools.',
+    policyDenial: `Blocked by Lumina policy (${reason}). Do not attempt this through other tools.`,
   })
   expect(execute).not.toHaveBeenCalled()
   const [run] = await ledger.list()
-  expect(run.events.some(({ admission }) => admission?.tool === 'read_file' && admission.outcome === 'denied')).toBe(true)
+  expect(run.events.some(({ admission }) => admission?.tool === name && admission.outcome === 'denied')).toBe(true)
 })
 
 it('journals Judge reads against an ended run and refuses Judge writes', async () => {

@@ -1,5 +1,6 @@
 import { mentionsBlockedSite } from '@shared/blocked-sites'
-import { getBlockedSiteDomains } from './blocked-sites'
+import { requiresCommandApproval } from '@shared/safety-lists'
+import { getEffectiveToolSafetyLists } from './safety-policy-settings'
 import { asSchema, type ToolSet } from 'ai'
 import { parseChatboxCliInput } from '@/packages/chatbox-cli/parser'
 import { isRunActive } from '@/storage/RunLedger'
@@ -104,16 +105,21 @@ export function createToolAdmission(context: AdmissionContext) {
         const command = args.command ?? args.code
         const source = typeof args.code === 'string' ? args.code : command
         const networkInput = unclassified || ['browser', 'parse_link', 'web_search', 'run_command', 'code_execution', 'user_exec', 'run_program', 'chatbox_cli', 'install_skill'].includes(name)
-        if (networkInput && mentionsBlockedSite(typeof source === 'string' ? source + '\n' + JSON.stringify(args) : JSON.stringify(args), await getBlockedSiteDomains())) {
+        const safety = networkInput ? await getEffectiveToolSafetyLists() : undefined
+        if (safety && mentionsBlockedSite(typeof source === 'string' ? source + '\n' + JSON.stringify(args) : JSON.stringify(args), safety.blockedSites)) {
           return deny('blocked site')
         }
         if (unclassified) return deny('This remote tool has no reviewed action policy.')
         const classified = classify(name, args)
         if (!classified) return deny('This tool has no reviewed action policy.')
-        actionClass = classified
+        actionClass = name === 'run_command' && typeof command === 'string' && safety &&
+          requiresCommandApproval(command, safety.alwaysAskCommands) ? 'unverifiable' : classified
         const approved = (options as typeof options & { approved?: boolean }).approved === true
+        if (typeof source === 'string' && safety && mentionsProtectedToolResource(source, safety.protectedFolders)) {
+          return deny('protected tool location')
+        }
         if ((actionClass === 'unverifiable' || name === 'run_command') && name !== 'browser') {
-          if (typeof command !== 'string' || mentionsProtectedToolResource(command) || mentionsForbiddenToolEffect(command)) {
+          if (typeof command !== 'string' || mentionsForbiddenToolEffect(command)) {
             return deny('The command references a protected resource or prohibited action.')
           }
         }

@@ -18,6 +18,12 @@
 - PTC retains the first nested policy denial in the outer model result, including when the program handles the error internally. Nested shell approvals retain the approval explanation and runtime network warning.
 - Verified 89 targeted tests across shared admission, browser, page fetch, browser origin policy and PTC.
 
+## Item 3 — Backend safety-list settings
+
+- Added a dedicated desktop settings store and first-party backend API for listing defaults and user additions, adding and removing entries, and testing URLs or paths. Settings IPC is scoped to the main application frame. Successful changes apply in memory immediately and log the action, list and entry count.
+- Merged environment and user blocked sites with the read-only defaults, including the seven requested additions. The browser and admission use the effective list. Managed filesystem tools enforce canonical protected paths, and shell, code and nested PTC calls refuse explicit protected references. User command entries force approval even when an otherwise read-only command would skip it.
+- Verified 122 targeted tests across settings, protected paths, shared admission, Windows shell and file execution, and command approvals. The native shell and nested PTC tests verify that an explicit settings-file write is refused. Arbitrary approved code can still compute a protected path at runtime, as tracked under Execution isolation.
+
 ## Slice 2 — Shared tool admission
 
 - Shipped behind `VITE_RUN_HISTORY=1`: a shared local tool dispatcher, input/output checks, execution classes, fail-closed unclassified tools, approval enforcement, taint propagation, protected filesystem and command-path checks, and admission outcomes in run history and tool rows.

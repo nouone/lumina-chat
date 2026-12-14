@@ -1,7 +1,7 @@
 import type { ChildProcess } from 'node:child_process'
 import { spawn, spawnSync } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
-import { assertDesktopToolPathAllowed } from '../tool-protected-paths'
+import { assertDesktopToolPathAllowed, assertDesktopToolSourceAllowed } from '../desktop-tool-protected-paths'
 import { existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync, statSync } from 'node:fs'
 import {
   copyFile as fsCopyFile,
@@ -1050,6 +1050,7 @@ export async function execCode(params: {
   /** Stop the command once the capture limit is reached instead of keeping its real exit code. */
   terminateOnCaptureLimit?: boolean
 }): Promise<ExecResult> {
+  if (params.toolCallId) assertDesktopToolSourceAllowed(params.code)
   const session = getSession(params.sessionId)
   if (!session || session.state !== 'initialized') {
     throw new Error('Sandbox not initialized. Call initSandbox first.')
@@ -1057,6 +1058,7 @@ export async function execCode(params: {
   const outputFilter = normalizeCommandOutputFilter(params.outputFilter)
   const isWindows = process.platform === 'win32'
   const cwd = params.cwd ?? session.workingDirectory ?? undefined
+  if (params.toolCallId && cwd) assertDesktopToolPathAllowed(cwd, undefined)
   const timeout = params.timeout ?? 30_000
   const operationId = createOperationId()
   const startedAt = Date.now()
@@ -1408,6 +1410,7 @@ export async function runSandboxCommand(params: {
   sessionId?: string
   toolCallId: string
 }): Promise<import('../../shared/sandbox-provider').SandboxRunCommandResult> {
+  assertDesktopToolSourceAllowed(params.command)
   const session = getSession(params.sessionId)
   if (!session || session.state !== 'initialized' || !session.workingDirectory) {
     throw new Error('Sandbox not initialized. Call initSandbox first.')
@@ -1422,6 +1425,7 @@ export async function runSandboxCommand(params: {
 
   const defaultCwd = session.userWriteGrants[0]?.root ?? session.workingDirectory
   const cwd = params.workdir ? path.resolve(defaultCwd, normalizeWindowsShellPath(params.workdir)) : defaultCwd
+  assertDesktopToolPathAllowed(cwd, undefined)
   const cwdValidation = await validateSessionWritePath(session, cwd)
   if (!cwdValidation.valid || !existsSync(cwd) || !statSync(cwd).isDirectory()) {
     return {

@@ -4,6 +4,10 @@ import path from 'node:path'
 const protectedNames = new Set(['.ssh', '.gnupg', '.aws', '.azure', '.kube', '.netrc', '_netrc', '.npmrc', '.git-credentials'])
 const message = 'Access to an application profile or credential location is denied.'
 
+export function isProtectedPathError(error: unknown): boolean {
+  return error instanceof Error && error.message === message
+}
+
 function canonicalPath(input: string): string {
   try {
     return realpathSync.native(input)
@@ -30,13 +34,4 @@ export function assertToolPathAllowed(target: string, profiles: readonly string[
       roots.some((root) => within(root, candidate) || (recursive && within(candidate, root)))
     ) throw new Error(message)
   }
-}
-
-export function assertDesktopToolPathAllowed(target: string, profile: () => string, recursive = false): void {
-  if (process.env.VITE_RUN_HISTORY !== '1') return
-  const appData = process.env.APPDATA
-  assertToolPathAllowed(target, [
-    profile(),
-    ...(appData ? ['Wao', 'Lumina Chat', 'xyz.chatboxapp.ce'].map((name) => path.join(appData, name)) : []),
-  ], recursive)
 }

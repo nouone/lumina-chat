@@ -28,12 +28,14 @@ import { app, BrowserWindow, type NativeImage, type Session, session, type WebCo
 import { extractReadableContent } from './extract'
 import { DebuggerUnavailableError, PageDebugger } from './page-debugger'
 import { type DownloadLocation, downloadLocationOf, isOwnDirectory, routeDownload } from './page-downloads'
-import { assertDesktopToolPathAllowed } from '../tool-protected-paths'
+import { assertDesktopToolPathAllowed } from '../desktop-tool-protected-paths'
+import { isBlockedSiteUrl } from '@shared/blocked-sites'
+import { effectiveBlockedSites } from '../safety-list-settings'
 import { ToolPolicyError, toolPolicyMessage } from '@shared/tool-admission'
 import { browserNetworkOrigin, type BlockedBrowserRequest } from '@shared/browser-origin'
 import { isBlockedVendorUrl } from '@shared/network-privacy'
 import { createBrowserActionOriginPolicy } from './action-origin-policy'
-import { createBrowserSitePolicy, installBrowserRequestBlock } from './site-policy'
+import { installBrowserRequestBlock } from './site-policy'
 import { PageOperation, type PageRefusal, pageToActOn, ReadTimeoutError } from './page-operation'
 import { type PageOutcomeTarget, PendingOutcomes } from './page-outcomes'
 import { PageRun, reportFailedRequest } from './page-run'
@@ -46,7 +48,9 @@ import { normalizeBrowserUrl } from './url'
 /** Persistent profile of the built-in browser; sign-ins made in the sidebar are kept here. */
 export const BUILT_IN_BROWSER_PARTITION = 'persist:chatbox-built-in-browser'
 
-const isBlockedBrowserUrl = createBrowserSitePolicy(process.env.LUMINA_BROWSER_BLOCKED_DOMAINS)
+function isBlockedBrowserUrl(url: string): boolean {
+  return isBlockedSiteUrl(url, effectiveBlockedSites())
+}
 
 const browserActions = createBrowserActionOriginPolicy((url) => isBlockedVendorUrl(url) || isBlockedBrowserUrl(url), true)
 

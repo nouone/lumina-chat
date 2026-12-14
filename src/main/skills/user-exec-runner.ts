@@ -1,3 +1,4 @@
+import { assertDesktopToolPathAllowed, assertDesktopToolSourceAllowed } from '../desktop-tool-protected-paths'
 import { spawn } from 'node:child_process'
 import os from 'node:os'
 import path from 'node:path'
@@ -145,9 +146,11 @@ export async function executeUserExecCommand(params: UserExecParams): Promise<Us
 
   try {
     if (!command || typeof command !== 'string') throw new Error('Command is required')
+    if (toolCallId) assertDesktopToolSourceAllowed(command)
 
     const cwd = resolveUserExecCwd({ cwd: requestedCwd, baseCwd: requestedBaseCwd })
     resolvedCwd = cwd
+    if (toolCallId) assertDesktopToolPathAllowed(cwd, undefined)
     if (retryOf) {
       if (!sessionId || !shell) throw new Error('Escalated command retries require sessionId and shell')
       const retry = consumeFailedCommandRetry({ sessionId, retryOf, command, cwd, shell })

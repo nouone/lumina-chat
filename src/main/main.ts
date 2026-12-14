@@ -73,7 +73,8 @@ import { registerOAuthHandlers } from './oauth'
 import * as proxy from './proxy'
 import { getMainRuntimePolicy } from './qa-runtime'
 import { getQaWindowPlacementMode, resolveQaWindowBounds } from './qa-window'
-import { assertDesktopToolPathAllowed } from './tool-protected-paths'
+import { registerSafetyListHandlers } from './safety-list-settings'
+import { assertDesktopToolPathAllowed } from './desktop-tool-protected-paths'
 import { checkFsSearchBoundary } from './fs-search-boundary'
 import { runRipgrepSearch } from './ripgrep-search'
 import { cleanupSandboxResources, registerSandboxHandlers } from './sandbox'
@@ -1383,6 +1384,7 @@ registerTerminalHandlers()
 registerSkillsHandlers()
 registerOAuthHandlers()
 registerAgentPersonaHandlers()
+registerSafetyListHandlers(() => mainWindow?.webContents)
 if (!IS_HARMONY_BUILD) {
   registerSubscriptionHandlers(() => mainWindow?.webContents)
   registerDesktopDirectRequestHandlers(undefined, () => mainWindow?.webContents)
