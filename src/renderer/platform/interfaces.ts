@@ -151,6 +151,24 @@ export interface Platform extends Storage {
   getConfig(): Promise<Config>
   getSettings(): Promise<Settings>
   listProviderModels?(providerId: string): Promise<import('@shared/types').ProviderModelInfo[]>
+  /** Desktop: mediated connection test/ping; main resolves credentials from the committed snapshot. */
+  testModelConnection?(
+    request: {
+      providerId: string
+      modelId: string
+      modelType?: import('@shared/types').ProviderModelInfo['type']
+      mode: 'capabilities' | 'ping'
+      vision?: boolean
+    },
+    hooks?: {
+      onStateChange?: (state: import('@shared/provider-connection').ModelConnectionTestState) => void
+      signal?: AbortSignal
+    }
+  ): Promise<import('@shared/provider-connection').ModelConnectionResult>
+  /** Desktop: per-provider credential status booleans from the committed snapshot (no raw values). */
+  getProviderCredentialStatus?(): Promise<
+    Record<string, import('@shared/provider-connection').ProviderCredentialStatus>
+  >
   desktopSettings?: import('@shared/desktop-settings').DesktopSettingsClient
 
   // Blob storage

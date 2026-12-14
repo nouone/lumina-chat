@@ -1,12 +1,11 @@
-import { isUsingOAuth, mergeSharedOAuthProviderSettings } from '@shared/oauth'
 import { ModelProviderEnum } from '@shared/types'
 import { getDefaultStore } from 'jotai'
-import platform from '@/platform'
 import * as atoms from './atoms'
 import { isChatboxAIProPlan } from './licensePlan'
 import { settingsStore } from './settingsStore'
+import { getProviderCredentialStatusMap } from '@/utils/provider-credential-status'
 
-export function needEditSetting() {
+export async function needEditSetting(): Promise<boolean> {
   const settings = settingsStore.getState()
 
   // Chatbox AI is activated
@@ -17,28 +16,28 @@ export function needEditSetting() {
   if (settings.providers && Object.keys(settings.providers).length > 0) {
     const providers = settings.providers
     const keys = Object.keys(settings.providers)
-    // Any provider configured with an API key or OAuth
+    const status = await getProviderCredentialStatusMap()
+    // Any provider configured with an API key or OAuth credential
     if (
-      keys.filter((key) => {
-        const providerSettings = mergeSharedOAuthProviderSettings(key, providers)
-        return !!providerSettings.apiKey || isUsingOAuth(providerSettings, platform.type)
-      }).length > 0
+      keys.some((key) => {
+        return status[key]?.apiKey || status[key]?.oauth
+      })
     ) {
       return false
     }
     // Bedrock configured with AWS credentials
-    if (providers[ModelProviderEnum.Bedrock]?.accessKey && providers[ModelProviderEnum.Bedrock]?.secretKey) {
+    if (status[ModelProviderEnum.Bedrock]?.aws) {
       return false
     }
     // Ollama / LM Studio / custom provider configured with at least one model
     if (
-      keys.filter(
+      keys.some(
         (key) =>
           (key === ModelProviderEnum.Ollama ||
             key === ModelProviderEnum.LMStudio ||
             key.startsWith('custom-provider')) &&
           providers[key].models?.length
-      ).length > 0
+      )
     ) {
       return false
     }

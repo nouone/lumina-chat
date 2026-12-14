@@ -9,6 +9,7 @@ import {
   basicChatStorageResponse,
 } from 'src/shared/basic-chat-runs'
 import { DESKTOP_SETTINGS } from 'src/shared/desktop-settings'
+import { MODEL_CONNECTION_PROGRESS } from 'src/shared/provider-connection'
 import type { ElectronIPC } from 'src/shared/electron-types'
 import { MAIN_SCHEDULER_ARGUMENT } from 'src/shared/inference/desktop-scheduler'
 import { NATIVE_SESSION_ARGUMENT, NATIVE_SESSION_EVENT } from 'src/shared/native-sessions'
@@ -52,6 +53,7 @@ ipcRenderer.on('navigate-to', (_event, path: string) => {
 const electronHandler: ElectronIPC = {
   invoke: ipcRenderer.invoke,
   onDesktopSettingsChanged: createListener(DESKTOP_SETTINGS.changed),
+  onModelConnectionProgress: createListener(MODEL_CONNECTION_PROGRESS),
   nativeSessionStorage: process.argv.includes(NATIVE_SESSION_ARGUMENT),
   onNativeSessionEvent: createListener(NATIVE_SESSION_EVENT),
   mainInferenceScheduling: process.argv.includes(MAIN_SCHEDULER_ARGUMENT),

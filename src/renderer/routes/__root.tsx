@@ -272,7 +272,7 @@ function Root() {
       // Check if user needs onboarding guide
       // Conditions: not completed onboarding AND no valid config
       const onboardingCompleted = onboardingStore.getState().completed
-      const needsSetup = settingActions.needEditSetting()
+      const needsSetup = await settingActions.needEditSetting()
 
       // Auto-navigate to guide for new users who need setup
       if (!isExceeded && !onboardingCompleted && needsSetup) {

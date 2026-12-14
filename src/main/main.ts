@@ -80,6 +80,7 @@ import Locale from './locales'
 import * as mcpIpc from './mcp/ipc-stdio-transport'
 import MenuBuilder from './menu'
 import { registerProviderDiscoveryHandler } from './provider-discovery-ipc'
+import { registerProviderConnectionHandler } from './provider-connection-ipc'
 import { createDiscoveryDependencies } from './provider-discovery-transport'
 import { registerOAuthHandlers } from './oauth'
 import * as proxy from './proxy'
@@ -1501,6 +1502,7 @@ registerRunCheckpointHandlers(() => mainWindow?.webContents)
 registerInferenceSchedulingHandlers(() => mainWindow?.webContents)
 registerNativeSessionStorage(() => mainWindow?.webContents)
 registerProviderDiscoveryHandler(() => mainWindow?.webContents, desktopSettings, createDiscoveryDependencies)
+registerProviderConnectionHandler(() => mainWindow?.webContents, desktopSettings, createDiscoveryDependencies, getConfig)
 const hasActiveBasicChatRuns = registerBasicChatRunHandlers(() => mainWindow?.webContents)
 if (!IS_HARMONY_BUILD) {
   registerSubscriptionHandlers(() => mainWindow?.webContents)

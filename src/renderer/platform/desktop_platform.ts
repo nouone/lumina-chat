@@ -6,6 +6,14 @@ import type { AnalyticsEventParams } from '@shared/analytics'
 import type { RawCommandOutputFilter } from '@shared/command-output-filter'
 import { type CommittedSettings, DESKTOP_SETTINGS, type SettingsCommand } from '@shared/desktop-settings'
 import { LIST_PROVIDER_MODELS, type ProviderDiscoveryResult } from '@shared/provider-discovery'
+import {
+  CANCEL_MODEL_CONNECTION,
+  type ModelConnectionProgress,
+  type ModelConnectionResult,
+  type ModelConnectionTestState,
+  type ProviderCredentialStatus,
+  TEST_MODEL_CONNECTION,
+} from '@shared/provider-connection'
 import type { ElectronIPC } from '@shared/electron-types'
 import type { RunOpenRequest, RunQuitChoice, RunStopNotice, RunSummary } from '@shared/run-recovery'
 import type {
@@ -157,6 +165,41 @@ export default class DesktopPlatform implements Platform {
     const result: ProviderDiscoveryResult = await this.ipc.invoke(LIST_PROVIDER_MODELS, providerId)
     if (!result.ok) throw new Error(result.error)
     return result.models
+  }
+
+  /** Mediated connection test/ping: main owns credential resolution; the renderer sends identity only. */
+  async testModelConnection(
+    request: {
+      providerId: string
+      modelId: string
+      modelType?: import('@shared/types').ProviderModelInfo['type']
+      mode: 'capabilities' | 'ping'
+      vision?: boolean
+    },
+    hooks?: {
+      onStateChange?: (state: ModelConnectionTestState) => void
+      signal?: AbortSignal
+    }
+  ): Promise<ModelConnectionResult> {
+    const operationId = uuidv4()
+    const offProgress = this.ipc.onModelConnectionProgress?.((event: ModelConnectionProgress) => {
+      if (event.operationId === operationId) hooks?.onStateChange?.(event.state)
+    })
+    const cancel = () => {
+      void this.ipc.invoke(CANCEL_MODEL_CONNECTION, operationId).catch(() => {})
+    }
+    hooks?.signal?.addEventListener('abort', cancel, { once: true })
+    try {
+      return (await this.ipc.invoke(TEST_MODEL_CONNECTION, { ...request, operationId })) as ModelConnectionResult
+    } finally {
+      offProgress?.()
+      hooks?.signal?.removeEventListener('abort', cancel)
+    }
+  }
+
+  async getProviderCredentialStatus(): Promise<Record<string, ProviderCredentialStatus>> {
+    const snapshot = await this.desktopSettings.read()
+    return snapshot.credentials ?? {}
   }
 
   public readonly desktopSettings = {

@@ -69,6 +69,7 @@ import platform from '@/platform'
 import { settingsService, settingsStore, useLanguage, useProviderSettings, useSettingsStore } from '@/stores/settingsStore'
 import { add as addToast } from '@/stores/toastActions'
 import { type ModelTestState, testModelCapabilities } from '@/utils/model-tester'
+import { useProviderCredentialStatus } from '@/utils/provider-credential-status'
 
 export const Route = createFileRoute('/settings/provider/$providerId')({
   component: RouteComponent,
@@ -181,6 +182,12 @@ function ProviderSettings({ providerId }: { providerId: string }) {
   const baseInfo = [...SystemProviders(), ...(customProviders || [])].find((p) => p.id === providerId)
 
   const { providerSettings, setProviderSettings } = useProviderSettings(providerId)
+  const credentialStatus = useProviderCredentialStatus(providerId)
+  // Form eligibility uses the main operation's credential status; the form's own
+  // draft inputs are a transient allowance until the credential is committed.
+  const hasApiKeyCredential = Boolean(credentialStatus?.apiKey) || Boolean(providerSettings?.apiKey)
+  const hasAwsCredential =
+    Boolean(credentialStatus?.aws) || Boolean(providerSettings?.accessKey && providerSettings?.secretKey)
   const oauthProviderId = toOAuthProviderId(providerId)
   const oauthSettingsProviderId = toOAuthSettingsProviderId(providerId) || providerId
 
@@ -745,9 +752,9 @@ function ProviderSettings({ providerId }: { providerId: string }) {
                   />
                   <Tooltip
                     openOnTouch
-                    disabled={!!providerSettings?.apiKey && displayModels.length > 0}
+                    disabled={hasApiKeyCredential && displayModels.length > 0}
                     label={
-                      !providerSettings?.apiKey
+                      !hasApiKeyCredential
                         ? t('API Key is required to check connection')
                         : displayModels.length === 0
                           ? t('Add at least one model to check connection')
@@ -758,7 +765,7 @@ function ProviderSettings({ providerId }: { providerId: string }) {
                       data-testid={TestId.settings.providerCheck}
                       variant="default"
                       size="sm"
-                      disabled={isOAuthActive || !providerSettings?.apiKey || displayModels.length === 0}
+                      disabled={isOAuthActive || !hasApiKeyCredential || displayModels.length === 0}
                       loading={modelTestResult?.testing || false}
                       onClick={() => setShowTestModelSelector(true)}
                     >
@@ -1096,10 +1103,10 @@ function ProviderSettings({ providerId }: { providerId: string }) {
                     <Tooltip
                       openOnTouch
                       disabled={
-                        !!providerSettings?.accessKey && !!providerSettings?.secretKey && displayModels.length > 0
+                        hasAwsCredential && displayModels.length > 0
                       }
                       label={
-                        !providerSettings?.accessKey || !providerSettings?.secretKey
+                        !hasAwsCredential
                           ? t('AWS Access Key ID and Secret Access Key are required to check connection')
                           : displayModels.length === 0
                             ? t('Add at least one model to check connection')
@@ -1111,7 +1118,7 @@ function ProviderSettings({ providerId }: { providerId: string }) {
                         variant="default"
                         size="sm"
                         disabled={
-                          !providerSettings?.accessKey || !providerSettings?.secretKey || displayModels.length === 0
+                          !hasAwsCredential || displayModels.length === 0
                         }
                         loading={modelTestResult?.testing || false}
                         onClick={() => setShowTestModelSelector(true)}
