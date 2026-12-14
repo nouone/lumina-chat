@@ -76,10 +76,23 @@
 ## Slice 5 handoff — Restart recovery
 
 - Finding (from an earlier pass whose commit was lost): the run ledger records tool admission durably, but generic tool completion is not independently durable. After a restart, a tool that ran but whose result wasn't saved can't be told apart from one that never ran.
-- Done (5b, uncommitted):
+- Done (5b, committed as 3f295bdf):
   - Each tool call has a durable `toolExecutions` record (strict-durability writes): `intent` on reservation, `completed` once the result passes checks, `approval-required` on an approval pause.
   - On restart, every call still at `intent` becomes `Outcome unknown`. A result refused after the tool ran is also recorded as `Outcome unknown`, with a reason: `result-invalid`, `result-too-large` or `not-serializable`.
   - An unsettled call blocks `resumeRun` (`outcomeUnknown`), budget continuation and the safe-reply lookup. A finished or unknown call is never reserved again, so the tool never runs twice.
   - `resolveUnknownOutcome(runId, toolCallId)` marks an unknown call `user-reviewed`. Resume may then pass it, and the tool is still never re-run.
   - Tests: fake non-idempotent tool cut at intent, effect and result; each refused-result reason; review unblocks resume without a re-run.
-- Exact next step (5c): add the "Interrupted" and "Outcome unknown" UI, showing the reason and a review action that calls `resolveUnknownOutcome`. Then add tray delivery for runs that stop in those states.
+- 5c: see "Slice 5c handoff" below.
+
+## Slice 5c handoff — Recovery UI, quit guard, tray (committed c96ea733)
+
+- Interrupted banner (Resume, Leave as is): shows under the run's reply and in Run History, only when a resume would be allowed (run interrupted, no call with an unknown outcome, reply settled). `resumeRun` now also resumes interrupted runs, records a new attempt, and never re-runs a finished tool.
+- Outcome unknown panel: lists each such call with tool name, exact arguments and a plain reason. "I've checked, continue" calls `resolveUnknownOutcome`, the row shows "Checked", and Resume is enabled once every call is checked. "Leave stopped" dismisses the panel. The ledger stores only tool names, so arguments come from the reply's tool-call parts and show "Arguments unavailable" if missing.
+- Quit guard: in `before-quit` and the window close handler, so tray Quit, the menu, Cmd+Q and closing the last window are all covered. Dialog "N runs are active": "Keep running in tray" (default) or "Stop and quit" ("Stopping N runs…" while states are saved). No dialog when nothing is running. Renderer messages are accepted only from the main window.
+- Tray: tooltip like "Lumina Chat · 1 running, 1 waiting for approval", or "idle". A notification fires when a run stops as Interrupted, Outcome unknown or Budget stopped; clicking it opens that chat with the run's details.
+- Stale reply flag: startup recovery and `stopRunsForQuit` set `generating: false` on an interrupted run's reply, so the banner can show after a crash (`clearReplyGenerating` in `run-history.ts`).
+- Decisions: only `running` runs count as active for the quit dialog (waiting approvals survive a restart); no queued count in the tooltip; the guard also holds back the updater's normal quit behind the dialog; "Keep running" creates a tray if none exists, or minimizes if one can't be created.
+- Tests: 88/88 across the related files before the stale-flag fix; 40/40 on the four files re-run after it. `tsc` shows no errors in touched files. Judge approved the stale-flag fix.
+- NOT yet run: Electron smoke test (`VITE_RUN_HISTORY=1`): (1) close the window during a long run, expect the quit dialog with Keep running as default; (2) Keep running, tooltip shows "1 running"; (3) Stop and quit, relaunch, banner with Resume; (4) force-kill mid-run, relaunch, banner must show; (5) a budget stop sends a notification and clicking it opens the chat. The `main.ts` quit branching, tray and notification click have no automated tests.
+- Backlog: new strings are English-only (not in translation files; notification text not localized in main); budget continuation panel does not refresh live after a call is checked; two translation type errors in `RunBudgetSettings.tsx` (lines 24 and 102) need a separate commit.
+- Next: run the smoke test above, then slice 6 (local inference scheduler).
