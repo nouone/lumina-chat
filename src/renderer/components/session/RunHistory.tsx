@@ -1,8 +1,9 @@
-import { Button, Group, Modal, Stack, Text } from '@mantine/core'
+import { Badge, Button, Group, Loader, Modal, Paper, SimpleGrid, Stack, Text } from '@mantine/core'
+import { IconArrowLeft, IconCheck, IconClockPause, IconPointFilled, IconX } from '@tabler/icons-react'
 import { defaultParseSearch, defaultStringifySearch, useRouter, useRouterState } from '@tanstack/react-router'
 import { useEffect, useState } from 'react'
 import { useTranslation } from 'react-i18next'
-import { TIMELINE_DETAIL_INDENT } from '@/components/message-parts/timeline-primitives'
+import { useSessionPresentation } from '@/hooks/useSessionPresentation'
 import { isRunActive, type Run, type RunEventKind, type RunStatus } from '@/storage/RunLedger'
 import { initializeRunLedger } from '@/stores/run-history'
 
@@ -16,6 +17,50 @@ const labels: Record<RunEventKind, string> = {
   'reply-linked': 'Reply linked',
   'browser-request-blocked': 'Browser request blocked',
   'tool-admission': 'Tool admission',
+}
+
+const styles = {
+  running: { color: 'blue', icon: null },
+  waiting: { color: 'yellow', icon: IconClockPause },
+  completed: { color: 'green', icon: IconCheck },
+  failed: { color: 'red', icon: IconX },
+  canceled: { color: 'gray', icon: IconX },
+  interrupted: { color: 'orange', icon: IconClockPause },
+  'reply-linked': { color: 'gray', icon: IconPointFilled },
+  'browser-request-blocked': { color: 'red', icon: IconX },
+  'tool-admission': { color: 'blue', icon: IconPointFilled },
+} satisfies Record<RunEventKind, { color: string; icon: typeof IconCheck | null }>
+
+function RunStatusLabel({ state }: { state: RunEventKind }) {
+  const { t } = useTranslation()
+  const { color, icon: Icon } = styles[state]
+  return (
+    <Badge
+      color={color}
+      variant="light"
+      size="md"
+      tt="none"
+      leftSection={Icon ? <Icon size={13} aria-hidden /> : <Loader size={11} color={color} aria-hidden />}
+    >
+      {t(labels[state])}
+    </Badge>
+  )
+}
+
+function useRunDuration(run?: Run) {
+  const [now, setNow] = useState(Date.now)
+  const active = run !== undefined && isRunActive(run.status)
+  useEffect(() => {
+    if (!active) return
+    setNow(Date.now())
+    const timer = setInterval(() => setNow(Date.now()), 1000)
+    return () => clearInterval(timer)
+  }, [active, run?.id])
+  if (!run) return ''
+  const seconds = Math.max(0, Math.floor(((run.finishedAt ?? now) - run.startedAt) / 1000))
+  return active || seconds >= 60
+    ? `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, '0')}`
+    : `${seconds}s`
 }
 
 export function useRuns(enabled = true) {
@@ -59,20 +104,20 @@ export function useRunHistoryNavigation() {
 
 export function RunHeader({ run, onView }: { run?: Run; onView: (id: string) => void }) {
   const { t } = useTranslation()
-  const [now, setNow] = useState(Date.now)
-  const running = run !== undefined && isRunActive(run.status)
-  useEffect(() => {
-    if (!running) return
-    const timer = setInterval(() => setNow(Date.now()), 1000)
-    return () => clearInterval(timer)
-  }, [running])
+  const duration = useRunDuration(run)
   if (!run) return null
-  const seconds = Math.max(0, Math.floor(((run.finishedAt ?? now) - run.startedAt) / 1000))
+  const active = isRunActive(run.status)
   return (
     <Group px="sm" py={4} gap="xs">
-      <Text size="sm" role="status">{t(labels[run.status])}</Text>
-      <Text size="sm" c="dimmed">{t('{{seconds}} s elapsed', { seconds })}</Text>
-      <Button size="compact-xs" variant="subtle" onClick={() => onView(run.id)}>{t('View run')}</Button>
+      <span role="status"><RunStatusLabel state={run.status} /></span>
+      <Text size="sm" c="dimmed" aria-hidden>·</Text>
+      <Text size="sm" c="dimmed" style={{ fontVariantNumeric: 'tabular-nums' }}>{duration}</Text>
+      {!active && (
+        <>
+          <Text size="sm" c="dimmed" aria-hidden>·</Text>
+          <Button size="compact-xs" variant="subtle" onClick={() => onView(run.id)}>{t('View run')}</Button>
+        </>
+      )}
     </Group>
   )
 }
@@ -87,13 +132,91 @@ export function ChatRunHeader({ sessionId }: { sessionId: string }) {
 
 const detailRetentionMs = 90 * 24 * 60 * 60 * 1000
 
+function RunDetail({ run, onOpenChat }: { run: Run; onOpenChat?: (sessionId: string) => void }) {
+  const { t } = useTranslation()
+  const { header, isFetching } = useSessionPresentation(run.sessionId)
+  const duration = useRunDuration(run)
+  const usage = run.usage
+  const number = (value: number | undefined) => value === undefined ? '—' : value.toLocaleString()
+  const cards = [
+    { label: t('Duration'), value: duration },
+    { label: t('Model'), value: run.model ?? t('Unavailable') },
+    { label: t('Started'), value: new Date(run.startedAt).toLocaleString() },
+  ]
+  if (usage && (usage.totalTokens !== undefined || usage.inputTokens !== undefined || usage.outputTokens !== undefined)) {
+    cards.push({
+      label: t('Token usage'),
+      value: usage.totalTokens === undefined
+        ? t('{{input}} in · {{output}} out', { input: number(usage.inputTokens), output: number(usage.outputTokens) })
+        : number(usage.totalTokens),
+    })
+  }
+  return (
+    <>
+      <Group justify="space-between">
+        <Group gap="xs">
+          <RunStatusLabel state={run.status} />
+          <Text fw={600}>{header?.name || (isFetching ? t('Loading chat…') : t('Chat unavailable'))}</Text>
+        </Group>
+        {header && onOpenChat && (
+          <Button size="compact-sm" variant="subtle" onClick={() => onOpenChat(run.sessionId)}>{t('Open in chat')}</Button>
+        )}
+      </Group>
+      <SimpleGrid cols={{ base: 1, xs: 3 }} spacing="xs">
+        {cards.map(({ label, value }) => (
+          <Paper key={label} withBorder p="sm" radius="md">
+            <Text size="xs" c="dimmed">{label}</Text>
+            <Text size="sm" fw={600}>{value}</Text>
+          </Paper>
+        ))}
+      </SimpleGrid>
+      {run.finishedAt !== undefined && Date.now() - run.finishedAt >= detailRetentionMs ? (
+        <Text size="sm">{t('Detailed events are available for 90 days. This is the run summary.')}</Text>
+      ) : (
+        <Stack gap="xs">
+          <Text fw={600}>{t('Timeline')}</Text>
+          <ol style={{ listStyle: 'none', padding: 0, margin: 0 }}>
+            {run.events.map((event) => (
+              <li key={event.sequence} style={{ display: 'flex', alignItems: 'center', gap: 8, paddingBlock: 5 }}>
+                <IconPointFilled size={14} color="var(--mantine-color-dimmed)" aria-hidden />
+                <RunStatusLabel state={event.kind} />
+                {event.admission && <Text size="xs">{event.admission.tool} · {event.admission.outcome} {event.admission.reason}</Text>}
+                {event.blockedRequest && <Text size="xs">{event.blockedRequest.method} {event.blockedRequest.origin} · {event.blockedRequest.reason}</Text>}
+                <Text component="time" dateTime={new Date(event.at).toISOString()} size="xs" c="dimmed"
+                  style={{ marginInlineStart: 'auto', fontVariantNumeric: 'tabular-nums', whiteSpace: 'nowrap' }}>
+                  {new Date(event.at).toLocaleTimeString()}
+                </Text>
+              </li>
+            ))}
+          </ol>
+        </Stack>
+      )}
+    </>
+  )
+}
+
+function RunHistoryRow({ run, onSelect }: { run: Run; onSelect: (id: string) => void }) {
+  const { t } = useTranslation()
+  const { header, isFetching } = useSessionPresentation(run.sessionId)
+  return (
+    <Button variant="default" justify="space-between" h="auto" py="xs" onClick={() => onSelect(run.id)}>
+      <Group gap="xs">
+        <RunStatusLabel state={run.status} />
+        <Text size="sm">{header?.name || (isFetching ? t('Loading chat…') : t('Chat unavailable'))}</Text>
+        <Text size="xs" c="dimmed">{new Date(run.startedAt).toLocaleString()}</Text>
+      </Group>
+    </Button>
+  )
+}
+
 export function RunHistoryContent({
-  runs, error, selection, onSelect,
+  runs, error, selection, onSelect, onOpenChat,
 }: {
   runs?: Run[]
   error?: boolean
   selection: string
   onSelect: (id: string) => void
+  onOpenChat?: (sessionId: string) => void
 }) {
   const { t } = useTranslation()
   const [status, setStatus] = useState<RunStatus | ''>('')
@@ -103,33 +226,9 @@ export function RunHistoryContent({
     const run = runs.find((item) => item.id === selection)
     return (
       <Stack>
-        <Button data-autofocus variant="subtle" onClick={() => onSelect('list')}>{t('Back to run history')}</Button>
-        {run ? (
-          <>
-            <Text fw={600}>{t(labels[run.status])}</Text>
-            {run.sessionName && <Text size="sm">{run.sessionName}</Text>}
-            {run.model && <Text size="sm">{run.model}</Text>}
-            <Text size="sm">{t('Started {{time}}', { time: new Date(run.startedAt).toLocaleString() })}</Text>
-            <Text size="sm">{t('{{seconds}} s elapsed', {
-              seconds: Math.max(0, Math.floor(((run.finishedAt ?? Date.now()) - run.startedAt) / 1000)),
-            })}</Text>
-            {run.finishedAt !== undefined && Date.now() - run.finishedAt >= detailRetentionMs ? (
-              <Text size="sm">{t('Detailed events are available for 90 days. This is the run summary.')}</Text>
-            ) : (
-              <ol style={{ paddingInlineStart: TIMELINE_DETAIL_INDENT }}>
-                {run.events.map((event) => (
-                  <li key={event.sequence}>
-                    <Text size="sm">
-                      {t(labels[event.kind])} · {new Date(event.at).toLocaleTimeString()}
-                      {event.admission && <> · {event.admission.tool} · {event.admission.outcome} {event.admission.reason}</>}
-                      {event.blockedRequest && <> · {event.blockedRequest.method} {event.blockedRequest.origin} · {event.blockedRequest.reason}</>}
-                    </Text>
-                  </li>
-                ))}
-              </ol>
-            )}
-          </>
-        ) : <Text>{t('This run is unavailable.')}</Text>}
+        <Button data-autofocus variant="subtle" size="compact-sm" mr="auto" leftSection={<IconArrowLeft size={14} aria-hidden />}
+          onClick={() => onSelect('list')}>{t('Back to run history')}</Button>
+        {run ? <RunDetail run={run} onOpenChat={onOpenChat} /> : <Text>{t('This run is unavailable.')}</Text>}
       </Stack>
     )
   }
@@ -147,9 +246,7 @@ export function RunHistoryContent({
       </label>
       {visible.length === 0 && <Text>{t('No runs to show.')}</Text>}
       {visible.map((run) => (
-        <Button key={run.id} variant="default" onClick={() => onSelect(run.id)}>
-          {t(labels[run.status])} · {run.sessionName ?? run.model ?? t('Chat')} · {new Date(run.startedAt).toLocaleString()}
-        </Button>
+        <RunHistoryRow key={run.id} run={run} onSelect={onSelect} />
       ))}
     </Stack>
   )
@@ -162,10 +259,12 @@ export function RunHistoryDialog() {
   } })
   const navigate = useRunHistoryNavigation()
   const { runs, error } = useRuns(Boolean(selection))
+  const { history } = useRouter()
   const { t } = useTranslation()
   return (
     <Modal opened={Boolean(selection)} onClose={() => navigate()} title={t('Run history')} size="lg">
-      {selection && <RunHistoryContent runs={runs} error={error} selection={selection} onSelect={navigate} />}
+      {selection && <RunHistoryContent runs={runs} error={error} selection={selection} onSelect={navigate}
+        onOpenChat={(sessionId) => history.push(`/session/${encodeURIComponent(sessionId)}`)} />}
     </Modal>
   )
 }

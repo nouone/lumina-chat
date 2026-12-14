@@ -65,6 +65,17 @@ describe('decideAutoReview', () => {
     expect(decideAutoReview({ ...baseInput, judge: { enabled: true } })).toEqual({ triggered: true })
   })
 
+  it('skips a greeting or thanks without skipping terse task answers', () => {
+    const prompt = message({ id: 'u', role: 'user', contentParts: [{ type: 'text', text: 'Thanks!' }] })
+    const reply = message({ id: 'a', role: 'assistant', contentParts: [{ type: 'text', text: 'You’re welcome.' }] })
+    expect(decideAutoReview({ ...baseInput, prompt, reply }).reason).toBe('trivial-reply')
+    expect(decideAutoReview({ ...baseInput, prompt: { ...prompt, contentParts: [{ type: 'text', text: 'Was the upload successful?' }] }, reply }).triggered).toBe(true)
+    expect(decideAutoReview({ ...baseInput, prompt, reply: { ...reply, contentParts: [{ type: 'text', text: 'Done.' }] } }).triggered).toBe(true)
+    expect(decideAutoReview({ ...baseInput, prompt, reply: { ...reply, contentParts: [
+      ...reply.contentParts, { type: 'tool-call', toolCallId: 'read', toolName: 'read_file', state: 'result', args: {}, result: {} },
+    ] } }).triggered).toBe(true)
+  })
+
   it('never auto-triggers manual mode', () => {
     expect(decideAutoReview({ ...baseInput, judge: { enabled: true, mode: 'manual' } })).toEqual({
       triggered: false,
@@ -133,9 +144,17 @@ describe('maybeAutoReviewAfterGeneration', () => {
     vi.mocked(getJudgeSessionController).mockReset()
   })
 
+  it('skips automatic review for a trivial greeting in the real completion entry point', async () => {
+    const { review } = wireSession({ promptText: 'Hello!', replyText: 'Hello! How can I help?' })
+    await expect(maybeAutoReviewAfterGeneration('s1')).resolves.toEqual({ triggered: false, reason: 'trivial-reply' })
+    expect(review).not.toHaveBeenCalled()
+  })
+
   function wireSession(options: {
     judge?: { enabled?: boolean; mode?: 'manual' | 'supervised' | 'autonomous' }
     running?: boolean
+    promptText?: string
+    replyText?: string
   } = {}) {
     vi.mocked(rendererApplication.sessions.getSessionHeader).mockResolvedValue({
       header: { id: 's1', revision: 3, type: 'chat', name: 'chat' } as SessionHeader,
@@ -143,8 +162,8 @@ describe('maybeAutoReviewAfterGeneration', () => {
     } as never)
     vi.mocked(rendererApplication.sessions.readSessionTranscriptWindow).mockResolvedValue({
       messages: [
-        { message: message({ id: 'u1', role: 'user', contentParts: [{ type: 'text', text: 'do the thing' }] }) },
-        { message: message({ id: 'a1', role: 'assistant', contentParts: [{ type: 'text', text: 'the reply' }] }) },
+        { message: message({ id: 'u1', role: 'user', contentParts: [{ type: 'text', text: options.promptText ?? 'do the thing' }] }) },
+        { message: message({ id: 'a1', role: 'assistant', contentParts: [{ type: 'text', text: options.replyText ?? 'the reply' }] }) },
       ],
       older: null,
     } as never)
@@ -157,6 +176,7 @@ describe('maybeAutoReviewAfterGeneration', () => {
       async (_request: {
         taskText: string
         executorText: string
+        allowWorkspaceTools: boolean
         mode: string
         onPartUpdate: (update: unknown) => void | Promise<void>
       }) => ({
@@ -183,6 +203,7 @@ describe('maybeAutoReviewAfterGeneration', () => {
     const request = review.mock.calls[0]?.[0]
     expect(request?.taskText).toBe('do the thing')
     expect(request?.executorText).toBe('the reply')
+    expect(request?.allowWorkspaceTools).toBe(false)
     expect(request?.mode).toBe('supervised')
   })
 

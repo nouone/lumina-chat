@@ -64,7 +64,7 @@ export function createRunLedger(factory: IDBFactory, name = 'lumina-run-ledger',
     run.events.push({ sequence: (run.events.at(-1)?.sequence ?? 0) + 1, at, kind })
   }
 
-  async function start(input: Pick<Run, 'sessionId' | 'userMessageId' | 'copilotId' | 'sessionName'>) {
+  async function start(input: Pick<Run, 'sessionId' | 'userMessageId' | 'copilotId'>) {
     const id = JSON.stringify([input.sessionId, input.userMessageId])
     const created = await transact<Run | undefined>('readwrite', (store, done) => {
       const request = store.get(id)

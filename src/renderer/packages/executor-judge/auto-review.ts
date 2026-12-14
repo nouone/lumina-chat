@@ -32,6 +32,7 @@ export type AutoReviewSkipReason =
   | 'manual-mode'
   | 'not-chat'
   | 'no-reply'
+  | 'trivial-reply'
   | 'duplicate'
   | 'busy'
   | 'queued'
@@ -45,11 +46,30 @@ export interface AutoReviewInput {
   sessionType: SessionHeader['type']
   /** The candidate reply, already selected; null when no reply qualifies. */
   reply: Message | null
+  /** Original user message, used only to identify social exchanges without evidence or attachments. */
+  prompt?: Message
   judge: SessionSettings['executorJudge'] | undefined
   controllerRunning: boolean
   generating: boolean
   queued: boolean
   alreadyReviewed: boolean
+}
+
+const SOCIAL_PROMPT = /^(?:hi|hello|hey|good morning|good afternoon|good evening|thanks|thank you|thanks a lot|thank you so much|ok|okay|cool|great|bye|goodbye)$/
+const SOCIAL_REPLY = /^(?:hi|hello|hey|good morning|good afternoon|good evening|you're welcome|you are welcome|no problem|anytime|happy to help|my pleasure|ok|okay|glad to help|bye|goodbye|(?:hi |hello |hey )?how can i help(?: you)?(?: today)?)$/
+
+function socialText(message: Message, includeReasoning = false): string | undefined {
+  if (message.files?.length || message.links?.length ||
+      message.contentParts.some((part) => part.type !== 'text' && !(includeReasoning && part.type === 'reasoning'))) {
+    return
+  }
+  return getMessageText(message, false, false).normalize('NFKC').toLowerCase()
+    .replace(/’/g, "'").replace(/[.,!?]+/g, ' ').trim().replace(/\s+/g, ' ')
+}
+
+function isTrivialExchange(prompt: Message | undefined, reply: Message): boolean {
+  // A short factual answer, completion claim, or tool-backed reply can still merit review.
+  return !!prompt && SOCIAL_PROMPT.test(socialText(prompt) ?? '') && SOCIAL_REPLY.test(socialText(reply, true) ?? '')
 }
 
 /** Pure eligibility check; order encodes the priority of skip reasons. */
@@ -62,6 +82,7 @@ export function decideAutoReview(input: AutoReviewInput): AutoReviewDecision {
   if (input.alreadyReviewed) return { triggered: false, reason: 'duplicate' }
   if (input.controllerRunning) return { triggered: false, reason: 'busy' }
   if (input.generating || input.queued) return { triggered: false, reason: 'queued' }
+  if (isTrivialExchange(input.prompt, input.reply)) return { triggered: false, reason: 'trivial-reply' }
   return { triggered: true }
 }
 
@@ -70,21 +91,23 @@ export function decideAutoReview(input: AutoReviewInput): AutoReviewDecision {
  * settled assistant reply with text, plus the task text of the nearest
  * preceding user message.
  */
-export function selectReviewTarget(rows: Message[]): { reply: Message; taskText: string } | null {
+export function selectReviewTarget(rows: Message[]): { reply: Message; taskText: string; prompt?: Message } | null {
   for (let i = rows.length - 1; i >= 0; i -= 1) {
     const message = rows[i]
     if (message.role !== 'assistant') continue
     if (message.generating === true || message.error || message.isForkMarker) continue
     const text = getMessageText(message, true, false)
     if (!text.trim()) continue
+    let prompt: Message | undefined
     let taskText = ''
     for (let j = i - 1; j >= 0; j -= 1) {
       if (rows[j].role === 'user') {
-        taskText = getMessageText(rows[j], true, false)
+        prompt = rows[j]
+        taskText = getMessageText(prompt, true, false)
         break
       }
     }
-    return { reply: message, taskText: taskText.trim() || 'Review the assistant reply.' }
+    return { reply: message, taskText: taskText.trim() || 'Review the assistant reply.', prompt }
   }
   return null
 }
@@ -125,6 +148,7 @@ export async function maybeAutoReviewAfterGeneration(sessionId: string): Promise
     const decision = decideAutoReview({
       sessionType: header.type,
       reply: target?.reply ?? null,
+      prompt: target?.prompt,
       judge: settings?.executorJudge,
       controllerRunning: controller.isRunning,
       generating: isSessionGenerating(sessionId),
@@ -143,6 +167,7 @@ export async function maybeAutoReviewAfterGeneration(sessionId: string): Promise
         sessionId,
         taskText: target.taskText,
         executorText: getMessageText(target.reply, true, false),
+        allowWorkspaceTools: target.reply.contentParts.some((part) => part.type === 'tool-call'),
         mode,
         onPartUpdate: (update) => {
           void upsertExecutorJudgePart(sessionId, target.reply.id, update).catch(() => {})

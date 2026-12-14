@@ -2,12 +2,14 @@
 import { createMemoryHistory, createRootRoute, createRouter, defaultStringifySearch, RouterProvider } from '@tanstack/react-router'
 import { IDBFactory } from 'fake-indexeddb'
 import { MantineProvider } from '@mantine/core'
-import { cleanup, fireEvent, render, screen, within } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { createRunLedger, type Run } from '@/storage/RunLedger'
 import { initializeRunLedger } from '@/stores/run-history'
 import { RunHeader, RunHistoryContent, RunHistoryDialog } from './RunHistory'
 
+const session = vi.hoisted(() => ({ name: 'Current chat' }))
+vi.mock('@/hooks/useSessionPresentation', () => ({ useSessionPresentation: () => ({ header: session, isFetching: false }) }))
 vi.mock('@/stores/run-history', () => ({ initializeRunLedger: vi.fn() }))
 vi.mock('react-i18next', () => ({
   useTranslation: () => ({
@@ -22,10 +24,14 @@ beforeEach(() => {
 afterEach(() => {
   cleanup()
   vi.unstubAllGlobals()
+  vi.useRealTimers()
+  session.name = 'Current chat'
 })
 
 const run: Run = {
   id: 'run1',
+  sessionName: 'Untitled',
+  usage: { totalTokens: 42 },
   sessionId: 'session1',
   userMessageId: 'send1',
   status: 'completed',
@@ -44,7 +50,7 @@ it('shows no run controls for legacy chats and links the latest run from the hea
   expect(screen.queryByRole('button')).toBeNull()
   rerender(<MantineProvider><RunHeader run={run} onView={onView} /></MantineProvider>)
   expect(screen.getByRole('status').textContent).toBe('Completed')
-  expect(screen.getByText('4 s elapsed')).toBeTruthy()
+  expect(screen.getByText('4s')).toBeTruthy()
   const link = screen.getByRole('button', { name: 'View run' })
   link.focus()
   expect(document.activeElement).toBe(link)
@@ -61,7 +67,7 @@ it('shows the selected run after a remount and keeps the timeline ordered', () =
   expect(onSelect).toHaveBeenCalledWith(run.id)
   list.unmount()
   render(<MantineProvider><RunHistoryContent runs={[run]} selection={run.id} onSelect={onSelect} /></MantineProvider>)
-  expect(within(screen.getByRole('list')).getAllByRole('listitem').map((item) => item.textContent?.split(' · ')[0]))
+  expect(within(screen.getByRole('list')).getAllByRole('listitem').map((item) => item.querySelector('.mantine-Badge-label')?.textContent))
     .toEqual(['Running', 'Reply linked', 'Completed'])
   expect(screen.getByRole('button', { name: 'Back to run history' })).toBeTruthy()
 })
@@ -95,6 +101,32 @@ it('opens a deep link using the same persisted run after a router reload', async
   mount()
   expect(await screen.findByRole('dialog', { name: 'Run history' })).toBeTruthy()
   const list = await screen.findByRole('list')
-  expect(within(list).getAllByRole('listitem').map((item) => item.textContent?.split(' · ')[0]))
+  expect(within(list).getAllByRole('listitem').map((item) => item.querySelector('.mantine-Badge-label')?.textContent))
     .toEqual(['Running', 'Completed'])
+})
+
+it('uses the live chat name and shows existing usage and the chat link in detail', () => {
+  const onOpenChat = vi.fn()
+  const view = (selection: string) => (
+    <MantineProvider><RunHistoryContent runs={[run]} selection={selection} onSelect={vi.fn()} onOpenChat={onOpenChat} /></MantineProvider>
+  )
+  const { rerender } = render(view('list'))
+  expect(screen.getByText('Current chat')).toBeTruthy()
+  expect(screen.queryByText('Untitled')).toBeNull()
+  session.name = 'Renamed chat'
+  rerender(view(run.id))
+  expect(screen.getByText('Renamed chat')).toBeTruthy()
+  expect(screen.getByText('42')).toBeTruthy()
+  fireEvent.click(screen.getByRole('button', { name: 'Open in chat' }))
+  expect(onOpenChat).toHaveBeenCalledWith(run.sessionId)
+})
+
+it('ticks in minutes and seconds while active', () => {
+  vi.useFakeTimers()
+  const startedAt = Date.now() - 8000
+  render(<MantineProvider><RunHeader run={{ ...run, startedAt, finishedAt: undefined, status: 'running' }} onView={vi.fn()} /></MantineProvider>)
+  expect(screen.getByText('0:08')).toBeTruthy()
+  act(() => vi.advanceTimersByTime(1000))
+  expect(screen.getByText('0:09')).toBeTruthy()
+  expect(screen.queryByRole('button', { name: 'View run' })).toBeNull()
 })

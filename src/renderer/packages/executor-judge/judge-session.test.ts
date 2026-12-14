@@ -2,6 +2,7 @@ import type { ModelInterface, ModelStreamPart } from '@shared/models/types'
 import type { Message, ProviderModelInfo } from '@shared/types'
 import type { ModelMessage } from 'ai'
 import { describe, expect, it, vi } from 'vitest'
+import * as registry from '@/packages/model-registry/enrich'
 import platform from '@/platform'
 import { settingsStore } from '@/stores/settingsStore'
 import {
@@ -229,6 +230,19 @@ describe('resolveSessionMaxCycles', () => {
 })
 
 describe('JudgeSessionController', () => {
+  it('does not build workspace tools for a conversation-only review', async () => {
+    const controller = new JudgeSessionController()
+    const buildJudgeTools = vi.fn(stubJudgeTools.buildJudgeTools!)
+    controller.setDeps({
+      ...fakeDeps({ executorResponses: [], judgeResponses: ['{"status":"unverified","summary":"Conversation only"}'] }),
+      buildJudgeTools,
+    })
+    const { req } = request({ allowWorkspaceTools: false })
+    const record = await controller.review(req)
+    expect(record?.status).toBe('unverified')
+    expect(buildJudgeTools).not.toHaveBeenCalled()
+  })
+
   it('manual review: reviews the seeded output once without calling the Executor', async () => {
     const controller = new JudgeSessionController()
     controller.setDeps(fakeDeps({ executorResponses: ['should not run'], judgeResponses: ['{"status":"pass","summary":"ok"}'] }))
@@ -493,6 +507,23 @@ describe('resolveJudgeReasoning', () => {
       settingsStore.setState(previous)
     }
   }
+
+  it('uses enriched registry capability when the Judge model has only an ID in settings', () => {
+    const enrich = vi.spyOn(registry, 'enrichModelsFromRegistry').mockImplementation((models, provider) =>
+      provider === 'openrouter'
+        ? models.map((model) => ({ ...model, capabilities: ['reasoning'] }))
+        : models
+    )
+    try {
+      expect(resolveJudgeReasoning({}, 'openrouter', 'vendor/new-reasoning-model')).toEqual({
+        level: 'medium',
+        providerOptions: { openrouter: { reasoning: { effort: 'medium', exclude: false } } },
+      })
+      expect(enrich).toHaveBeenCalledWith([{ modelId: 'vendor/new-reasoning-model' }], 'openrouter')
+    } finally {
+      enrich.mockRestore()
+    }
+  })
 
   it('defaults to Medium and maps the level per provider family', () => {
     // Lamina / Strata: custom OpenAI-compatible model with the strata control.

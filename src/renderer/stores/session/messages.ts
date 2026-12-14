@@ -330,7 +330,6 @@ export async function submitNewUserMessageUnlocked(
     sessionId,
     userMessageId: params.newUserMsg.id,
     copilotId: session.copilotId,
-    sessionName: session.name,
   })
   if (!run) return
 

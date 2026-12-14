@@ -46,6 +46,7 @@ import {
   type EjRunRecord,
   type EjUsage,
 } from './orchestrator'
+import { enrichModelsFromRegistry } from '@/packages/model-registry/enrich'
 import { createToolAdmission } from '@/packages/model-calls/tool-admission'
 import { buildJudgeToolset } from './judge-tools'
 import { classifyRunCommandReadOnly } from './command-policy'
@@ -95,6 +96,8 @@ export interface JudgeReviewRequest {
   taskText: string
   /** The Executor work product to review (an existing assistant reply). */
   executorText: string
+  /** Automatic reviews opt into workspace access only when the reply used tools. */
+  allowWorkspaceTools?: boolean
   /** Conversation before the task, converted fresh inside the orchestrator. */
   history?: Message[]
   /** Override the cycle bound for this run; unset uses the runtime default. */
@@ -234,7 +237,8 @@ export function resolveJudgeReasoning(
   provider: string,
   modelId: string
 ): { level?: ReasoningControlLevel; providerOptions?: ProviderOptions } {
-  const modelInfo = resolveJudgeModelInfo(provider, modelId) ?? ({ modelId } as ProviderModelInfo)
+  const configuredModel = resolveJudgeModelInfo(provider, modelId) ?? { modelId }
+  const [modelInfo] = enrichModelsFromRegistry([configuredModel], provider)
   if (!getReasoningControlCapabilities(provider, modelInfo).supported) return {}
   const options = getReasoningControlOptions(provider, modelInfo)
   let configured = settings?.executorJudge?.judgeReasoningEffort
@@ -374,7 +378,7 @@ export class JudgeSessionController {
 
     const deps = this.depsOverride ?? defaultDeps(this.sessionSettings, request.sessionId)
     const [executor, judge] = await Promise.all([deps.createExecutor(), deps.createJudge()])
-    const judgeTools = (await deps.buildJudgeTools?.()) ?? undefined
+    const judgeTools = request.allowWorkspaceTools === false ? undefined : await deps.buildJudgeTools?.()
     emit({
       status: 'running',
       cycle: 1,

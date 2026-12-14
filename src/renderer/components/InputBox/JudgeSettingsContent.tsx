@@ -10,6 +10,7 @@ import {
 } from '@shared/utils/reasoning-control'
 import type { FC } from 'react'
 import { useTranslation } from 'react-i18next'
+import { enrichModelsFromRegistry } from '@/packages/model-registry/enrich'
 import { useProviders } from '@/hooks/useProviders'
 import { useSettingsStore } from '@/stores/settingsStore'
 
@@ -68,8 +69,9 @@ export const JudgeSettingsContent: FC<JudgeSettingsContentProps> = ({ settings, 
   const judgeProviderModels = judgeProviderId
     ? (configuredProviders.find((provider) => provider.id === judgeProviderId)?.models ?? [])
     : []
-  const judgeModelInfo: ProviderModelInfo | null = judgeModelId
-    ? (judgeProviderModels.find((model) => model.modelId === judgeModelId) ?? null)
+  const judgeModelInfo: ProviderModelInfo | null = judgeProviderId && judgeModelId
+    ? (judgeProviderModels.find((model) => model.modelId === judgeModelId)
+      ?? enrichModelsFromRegistry([{ modelId: judgeModelId }], judgeProviderId)[0])
     : null
   const reasoningCapabilities = getReasoningControlCapabilities(judgeProviderId, judgeModelInfo)
   const reasoningOptions = getReasoningControlOptions(judgeProviderId, judgeModelInfo)

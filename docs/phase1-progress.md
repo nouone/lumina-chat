@@ -1,4 +1,9 @@
 # Phase 1 progress
+## Item 0 — Automatic Judge review and run history cleanup
+
+- Automatic Judge review skips brief social exchanges when the prompt and reply contain only matching conversational text, with no tools, attachments, or links. Other automatic reviews omit the workspace toolset when the reply made no tool calls, preserving the fail-closed unverified verdict for unevidenced approval.
+- The Judge runtime and settings recognize reasoning capability from the model registry. Run History now shows live chat names, status badges, elapsed time, usage and a chat link. The ledger and send flow stop capturing chat names on new runs.
+- Verified with VITE_RUN_HISTORY=1: 64 tests across auto-review, Judge session, Judge settings, Run History and RunLedger.
 
 ## Slice 2 — Shared tool admission
 
