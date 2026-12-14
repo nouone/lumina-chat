@@ -64,4 +64,5 @@
 - Managed desktop workspace writes and edits carry tracked run and tool IDs into the journal. The sandbox backend rechecks active workspace grants before restoring files. Windows sandbox and admission tests passed.
 - Journal access expires before-images after 30 days and evicts oldest snapshots to stay within 2 GB. Session deletion purges checkpoint entries. Rewind reports unavailable snapshots alongside restored and conflicted paths.
 - Verified 46 focused checkpoint, mutation, Windows sandbox, and admission tests, plus 74 renderer filesystem cases. One platform-gated mutation test and three POSIX renderer fixtures were skipped on Windows.
+- Staged writes use explicit file synchronization supported by the repository Node types. The checkpoint and Windows sandbox suites passed after the change.
 - Next: run a flagged isolated Electron smoke test that performs a managed edit and create, then calls rewind for that run and checks the restored, removed, and externally changed files.

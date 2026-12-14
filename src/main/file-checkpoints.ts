@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from 'node:crypto'
-import { link, lstat, mkdir, readFile, readdir, realpath, rename, unlink, writeFile } from 'node:fs/promises'
+import { link, lstat, mkdir, open, readFile, readdir, realpath, rename, unlink } from 'node:fs/promises'
 import path from 'node:path'
 import { MAX_EDIT_FILE_BYTES } from '../shared/file-edits'
 import { readRegularFileBytesBounded } from './bounded-file-read'
@@ -51,8 +51,14 @@ async function atomicWrite(
   replace: () => Promise<boolean>
 ) {
   const stage = path.join(path.dirname(target), `.lumina-${randomUUID()}.tmp`)
-  await writeFile(stage, bytes, { flag: 'wx', mode, flush: true })
+  const handle = await open(stage, 'wx', mode)
   try {
+    try {
+      await handle.writeFile(bytes)
+      await handle.sync()
+    } finally {
+      await handle.close()
+    }
     if (await replace()) await rename(stage, target)
     else await link(stage, target)
   } finally {
