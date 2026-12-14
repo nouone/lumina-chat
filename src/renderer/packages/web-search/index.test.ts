@@ -152,26 +152,36 @@ describe('webSearchExecutor', () => {
     expect(second.searchResults).toEqual(first.searchResults)
   })
 
-  it('rejects a whitespace-only SearXNG instance URL', async () => {
+  it('returns Bing results when the SearXNG instance URL is blank', async () => {
     mockGetExtensionSettings.mockReturnValue({
       webSearch: { provider: 'searxng', searxngBaseUrl: '   ' },
     } as ReturnType<typeof getExtensionSettings>)
 
-    await expect(webSearchExecutor({ query: 'missing url' }, {})).rejects.toMatchObject({
-      code: 20036,
+    await expect(webSearchExecutor({ query: 'missing url' }, {})).resolves.toMatchObject({
+      searchResults: [{ title: 'Bing Result' }],
     })
   })
 
-  it('propagates the provider error when every configured provider fails', async () => {
+  it('returns Bing results when the configured provider request fails', async () => {
     mockGetExtensionSettings.mockReturnValue({
       webSearch: { provider: 'tavily', tavilyApiKey: 'failing-key' },
     } as ReturnType<typeof getExtensionSettings>)
 
-    await expect(webSearchExecutor({ query: 'provider failure' }, {})).rejects.toThrow('Tavily unavailable')
+    await expect(webSearchExecutor({ query: 'provider failure' }, {})).resolves.toMatchObject({
+      searchResults: [{ title: 'Bing Result' }],
+    })
   })
 })
 
 describe('testWebSearchConnection', () => {
+  it('reports a blank SearXNG instance URL without falling back', async () => {
+    mockGetExtensionSettings.mockReturnValue({
+      webSearch: { provider: 'searxng', searxngBaseUrl: '   ' },
+    } as ReturnType<typeof getExtensionSettings>)
+
+    await expect(testWebSearchConnection()).rejects.toMatchObject({ code: 20036 })
+  })
+
   it('checks current credentials even when a successful query is cached', async () => {
     mockGetExtensionSettings.mockReturnValue({
       webSearch: { provider: 'tavily', tavilyApiKey: 'working-key' },

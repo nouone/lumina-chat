@@ -10,7 +10,7 @@
 - Shared browser and tool admission use the same default and environment domains. Admission rejects blocked-site references in network-capable inputs, including URL-bearing remote tools and PTC source and bridge calls. Remote executors without reviewed semantics remain denied.
 - Managed page fetches use local, credential-free HTTP(S) with redirects refused. Search transports check their destinations before dispatch, refuse redirects and omit blocked links from results. The existing browser request interceptor covers page-initiated requests.
 - Shell and code approval remains available. Its approval text states that runtime network destinations are not checked against blocked sites.
-- Verified 114 targeted tests across admission, transport, browser, PTC, page fetches, search, and shell approval. Two additional existing search index expectations conflict with the baseline Bing fallback behavior.
+- Verified 114 targeted tests across admission, transport, browser, PTC, page fetches, search, and shell approval. Follow-up verified all 24 targeted search, page-fetch, and blocked-site tests. Runtime searches return Bing results when configured search is unavailable. Settings connection checks surface the configured provider error.
 
 ## Item 2 — Explicit policy denials
 
