@@ -155,7 +155,11 @@ describe('Run ledger', () => {
     expect((await store.reserveTool(run.id, action)).allowed).toBe(true)
     await expect(store.reserveTool(run.id, action)).resolves.toEqual({ allowed: false, reason: 'duplicate' })
     await store.recordAdmission(run.id, { ...action, outcome: 'approval-required' })
+    await expect(store.reserveTool(run.id, action, { resumeApproved: true }))
+      .resolves.toEqual({ allowed: false, reason: 'duplicate' })
+    await store.recordAdmission(run.id, { ...action, outcome: 'approval-required' }, true)
     expect((await store.reserveTool(run.id, action, { resumeApproved: true })).allowed).toBe(true)
+    await store.recordAdmission(run.id, { ...action, outcome: 'approval-required' }, true)
     await store.setStatus(run.id, 'waiting', undefined, true)
     now = 4 * 60 * 60_000
     const reopened = createRunLedger(factory, 'approval-expiry', () => now)
@@ -164,12 +168,30 @@ describe('Run ledger', () => {
     expect((await store.list())[0].status).toBe('expired')
   })
 
+  it('lets a reviewed unknown outcome unblock resume without re-running the tool', async () => {
+    const store = createRunLedger(new IDBFactory(), 'unknown-review')
+    const run = await store.start({ sessionId: 's', userMessageId: 'u' })
+    if (!run) throw new Error('Expected run')
+    await store.linkReply(run.id, 'reply')
+    const action = { tool: 'write_file', toolCallId: 'one', outcome: 'allowed', actionClass: 'unverifiable' } as const
+    expect((await store.reserveTool(run.id, action)).allowed).toBe(true)
+    await expect(store.resolveUnknownOutcome(run.id, 'one')).resolves.toBe(false)
+    await store.recoverToolOutcomes(run.id)
+    await expect(store.resumeRun(['s', 'reply'])).resolves.toEqual({ allowed: false, reason: 'outcomeUnknown' })
+    await expect(store.resolveUnknownOutcome(run.id, 'one')).resolves.toBe(true)
+    expect((await store.get(run.id))?.toolExecutions).toEqual([{ toolCallId: 'one', outcome: 'user-reviewed' }])
+    expect((await store.resumeRun(['s', 'reply'])).allowed).toBe(true)
+    await expect(store.reserveTool(run.id, action)).resolves.toEqual({ allowed: false, reason: 'duplicate' })
+    await expect(store.reserveTool(run.id, action, { resumeApproved: true })).resolves.toEqual({ allowed: false, reason: 'duplicate' })
+  })
+
   it('admits one confirmed continuation and retains charges and prior tool slots', async () => {
     let now = 0
     const store = createRunLedger(new IDBFactory(), 'budget-continuation', () => now)
     const run = await store.start({ sessionId: 's', userMessageId: 'u', limits: { tokens: 100 } })
     if (!run) throw new Error('Expected run')
     await store.reserveTool(run.id, { tool: 'read_file', toolCallId: 'committed', actionClass: 'read', outcome: 'allowed' })
+    await store.completeTool(run.id, 'committed')
     await store.reserveInference(run.id, 'first', { tokens: 60, costMicros: 0 })
     await store.reconcileInference(run.id, 'first', { tokens: 50 })
     now = 10

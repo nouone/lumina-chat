@@ -76,4 +76,10 @@
 ## Slice 5 handoff — Restart recovery
 
 - Finding (from an earlier pass whose commit was lost): the run ledger records tool admission durably, but generic tool completion is not independently durable. After a restart, a tool that ran but whose result wasn't saved can't be told apart from one that never ran.
-- Exact next step (5b): a test with a fake non-idempotent tool that is cut off between intent, effect and result, then restarted. It must never run the tool a second time. Where the effect is unknown, mark the call "Outcome unknown" and block ordinary resume past it.
+- Done (5b, uncommitted):
+  - Each tool call has a durable `toolExecutions` record (strict-durability writes): `intent` on reservation, `completed` once the result passes checks, `approval-required` on an approval pause.
+  - On restart, every call still at `intent` becomes `Outcome unknown`. A result refused after the tool ran is also recorded as `Outcome unknown`, with a reason: `result-invalid`, `result-too-large` or `not-serializable`.
+  - An unsettled call blocks `resumeRun` (`outcomeUnknown`), budget continuation and the safe-reply lookup. A finished or unknown call is never reserved again, so the tool never runs twice.
+  - `resolveUnknownOutcome(runId, toolCallId)` marks an unknown call `user-reviewed`. Resume may then pass it, and the tool is still never re-run.
+  - Tests: fake non-idempotent tool cut at intent, effect and result; each refused-result reason; review unblocks resume without a re-run.
+- Exact next step (5c): add the "Interrupted" and "Outcome unknown" UI, showing the reason and a review action that calls `resolveUnknownOutcome`. Then add tray delivery for runs that stop in those states.

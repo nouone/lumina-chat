@@ -12,9 +12,11 @@ const call = { toolCallId: 'tool-1', messages: [], context: undefined }
 const inputSchema = validatedToolSchema({
   type: 'object', properties: { path: { type: 'string' } }, required: ['path'], additionalProperties: false,
 })
+let factory: IDBFactory
 let ledger: ReturnType<typeof createRunLedger>
 beforeEach(async () => {
-  ledger = createRunLedger(new IDBFactory())
+  factory = new IDBFactory()
+  ledger = createRunLedger(factory)
   vi.mocked(initializeRunLedger).mockResolvedValue(ledger)
   const run = await ledger.start({ sessionId: 's', userMessageId: 'u' })
   if (!run) throw new Error('Run missing')
@@ -111,4 +113,70 @@ it('persists taint across preparation rebuilds and fails closed for unattended b
   const browser = createToolAdmission({ ...context, autonomous: true }).wrap('browser', { inputSchema: schema, execute })
   await expect(browser.execute?.({ command: 'run' }, { ...call, approved: true } as never)).rejects.toThrow('unattended runs')
   expect(execute).not.toHaveBeenCalled()
+})
+
+it.each([
+  ['not-serializable', 10n, undefined],
+  ['result-too-large', 'x'.repeat(2_000_001), undefined],
+  ['result-invalid', { wrong: true }, validatedToolSchema({ type: 'object', required: ['ok'] })],
+] as const)('records Outcome unknown (%s) when a result is refused after the tool ran', async (reason, value, outputSchema) => {
+  const execute = vi.fn().mockResolvedValue(value)
+  const tool = createToolAdmission(context).wrap('write_file', { inputSchema, outputSchema, execute } as never)
+  await expect(tool.execute?.({ path: 'out.txt' }, call)).rejects.toThrow('Execution may already have had effects')
+  const [run] = await ledger.list()
+  expect(run.toolExecutions).toEqual([{ toolCallId: call.toolCallId, outcome: 'Outcome unknown', reason }])
+  await expect(ledger.resumeRun(['s', 'r'])).resolves.toEqual({ allowed: false, reason: 'outcomeUnknown' })
+  await expect(tool.execute?.({ path: 'out.txt' }, call)).rejects.toThrow('already reserved')
+  expect(execute).toHaveBeenCalledOnce()
+})
+
+it('records Outcome unknown (tool-error) when a write-class tool throws', async () => {
+  const execute = vi.fn().mockRejectedValue(new Error('disk detached'))
+  const tool = createToolAdmission(context).wrap('write_file', { inputSchema, execute })
+  await expect(tool.execute?.({ path: 'out.txt' }, call)).rejects.toThrow('disk detached')
+  const [run] = await ledger.list()
+  expect(run.toolExecutions).toEqual([{ toolCallId: call.toolCallId, outcome: 'Outcome unknown', reason: 'tool-error' }])
+  await expect(ledger.resumeRun(['s', 'r'])).resolves.toEqual({ allowed: false, reason: 'outcomeUnknown' })
+  expect(execute).toHaveBeenCalledOnce()
+})
+
+it.each([
+  ['intent', 0, 'Outcome unknown'],
+  ['effect', 1, 'Outcome unknown'],
+  ['result', 1, 'completed'],
+] as const)('does not repeat a non-idempotent tool after restart at %s', async (cut, expectedEffects, outcome) => {
+  const [run] = await ledger.list()
+  let effects = 0
+  let reachedCut!: () => void
+  const atCut = new Promise<void>((resolve) => { reachedCut = resolve })
+  const abandoned = new Promise<never>(() => {})
+  const execute = vi.fn(async () => {
+    if (cut !== 'intent') effects++
+    reachedCut()
+    if (cut !== 'result') return abandoned
+    return { effects }
+  })
+  const tool = createToolAdmission(context).wrap('write_file', { inputSchema, execute })
+  const result = tool.execute?.({ path: 'append-only.txt' }, call)
+  await atCut
+  if (cut === 'result') await expect(result).resolves.toEqual({ effects: 1 })
+
+  // Reopen the same ledger without resolving the abandoned executor or saving a transcript result.
+  const reopened = createRunLedger(factory)
+  await reopened.recoverToolOutcomes(run.id)
+  if (cut !== 'result') await reopened.interruptIfRunning(run.id)
+  vi.mocked(initializeRunLedger).mockResolvedValue(reopened)
+  const recovered = await reopened.get(run.id)
+  expect(recovered?.toolExecutions)
+    .toEqual([{ toolCallId: call.toolCallId, outcome }])
+
+  if (cut !== 'result') {
+    await expect(reopened.resumeRun(['s', 'r'])).resolves.toEqual({ allowed: false, reason: 'outcomeUnknown' })
+  }
+  const retry = createToolAdmission(context).wrap('write_file', { inputSchema, execute })
+  await expect(retry.execute?.({ path: 'append-only.txt' }, call)).rejects.toThrow(
+    cut === 'result' ? 'already reserved' : 'tracked active run'
+  )
+  expect(execute).toHaveBeenCalledOnce()
+  expect(effects).toBe(expectedEffects)
 })

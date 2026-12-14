@@ -16,6 +16,12 @@ export interface RunEvent {
   blockedRequest?: BlockedBrowserRequest
   admission?: ToolAdmissionDecision
 }
+export type UnknownOutcomeReason = 'result-invalid' | 'result-too-large' | 'not-serializable' | 'tool-error'
+interface ToolExecution {
+  toolCallId: string
+  outcome: 'intent' | 'approval-required' | 'completed' | 'Outcome unknown' | 'user-reviewed'
+  reason?: UnknownOutcomeReason
+}
 export interface Run {
   id: string
   sessionId: string
@@ -35,6 +41,7 @@ export interface Run {
   approvalExpiresAt?: number
   approvalTimeoutMs?: number
   inference?: InferenceReservation[]
+  toolExecutions?: ToolExecution[]
   events: RunEvent[]
 }
 
@@ -66,6 +73,10 @@ export function getActiveRunElapsed(run: Run, at: number): number {
 
 export function countAdmittedRunCalls(run: Run): number {
   return new Set(run.events.flatMap(({ admission }) => admission?.outcome === 'allowed' ? [admission.toolCallId] : [])).size
+}
+
+export function hasUnsettledToolExecution(run: Run): boolean {
+  return run.toolExecutions?.some(({ outcome }) => outcome === 'intent' || outcome === 'Outcome unknown') ?? false
 }
 
 export function createRunLedger(factory: IDBFactory, name = 'lumina-run-ledger', now = Date.now) {
@@ -105,7 +116,11 @@ export function createRunLedger(factory: IDBFactory, name = 'lumina-run-ledger',
   ) {
     const db = await open()
     return new Promise<T>((resolve, reject) => {
-      const transaction = db.transaction(withAttempts ? ['runs', 'attempts'] : 'runs', mode)
+      const transaction = db.transaction(
+        withAttempts ? ['runs', 'attempts'] : 'runs',
+        mode,
+        mode === 'readwrite' ? { durability: 'strict' } : undefined
+      )
       let result: T
       transaction.oncomplete = () => resolve(result)
       transaction.onabort = () => reject(transaction.error ?? new Error('Run ledger transaction aborted'))
@@ -186,7 +201,8 @@ export function createRunLedger(factory: IDBFactory, name = 'lumina-run-ledger',
     key: string | [string, string],
     use: (run: Run, at: number) => RunBudgetStop | 'duplicate' | void,
     allowFinishedInteractive = false,
-    mutates = true
+    mutates = true,
+    requireSettledTools = false
   ): Promise<RunBudgetDecision> {
     let changed = false
     let approvalChanged = false
@@ -195,6 +211,9 @@ export function createRunLedger(factory: IDBFactory, name = 'lumina-run-ledger',
       request.onsuccess = () => {
         const run = request.result as Run | undefined
         if (!run) return done({ allowed: false, reason: 'inactive' })
+        if (requireSettledTools && hasUnsettledToolExecution(run)) {
+          return done({ allowed: false, reason: 'outcomeUnknown' })
+        }
         const at = now()
         const previousStatus = run.status
         const canUseFinished = allowFinishedInteractive && run.status === 'completed' && Object.keys(run.limits ?? {}).length === 0
@@ -234,6 +253,33 @@ export function createRunLedger(factory: IDBFactory, name = 'lumina-run-ledger',
       return status
     })
     if (changed && approvalChanged) approvalListeners.forEach((listener) => listener())
+  }
+
+  async function settleToolExecutions(
+    id: string,
+    toolCallId: string | undefined,
+    from: ToolExecution['outcome'],
+    to: ToolExecution['outcome'],
+    reason?: UnknownOutcomeReason
+  ) {
+    const changed = await transact<boolean>('readwrite', (store, done) => {
+      const request = store.get(id)
+      request.onsuccess = () => {
+        const run = request.result as Run | undefined
+        if (!run) return done(false)
+        let changed = false
+        for (const execution of run.toolExecutions ?? []) {
+          if (execution.outcome !== from || (toolCallId !== undefined && execution.toolCallId !== toolCallId)) continue
+          execution.outcome = to
+          if (reason) execution.reason = reason
+          changed = true
+        }
+        if (changed) store.put(run)
+        done(changed)
+      }
+    })
+    if (changed) listeners.forEach((listener) => listener())
+    return changed
   }
 
   async function list() {
@@ -282,7 +328,7 @@ export function createRunLedger(factory: IDBFactory, name = 'lumina-run-ledger',
           run.approvalExpiresAt = undefined
           append(run, 'running', at)
         }
-      })
+      }, false, true, true)
     },
     listAttempts(id: string) {
       return transact<RunAttempt[]>('readonly', (_store, done, attempts) => {
@@ -295,7 +341,7 @@ export function createRunLedger(factory: IDBFactory, name = 'lumina-run-ledger',
         const request = store.get(id)
         request.onsuccess = () => {
           const run = request.result as Run | undefined
-          if (!run || run.status !== 'budget-exhausted') return done(false)
+          if (!run || run.status !== 'budget-exhausted' || hasUnsettledToolExecution(run)) return done(false)
           const eligible = continuationProposal(run.limits, run.budgetStop)
           if (!eligible || eligible.dimension !== extension.dimension || eligible.previous !== extension.previous || eligible.next !== extension.next) return done(false)
           const at = now()
@@ -317,13 +363,30 @@ export function createRunLedger(factory: IDBFactory, name = 'lumina-run-ledger',
     reserveTool(id: string, admission: ToolAdmissionDecision, options: { allowFinishedInteractive?: boolean; resumeApproved?: boolean } = {}) {
       return authorize(id, (run, at) => {
         const history = run.events.flatMap((event) => event.admission?.toolCallId === admission.toolCallId ? [event.admission] : [])
+        const priorExecution = run.toolExecutions?.find(({ toolCallId }) => toolCallId === admission.toolCallId)
+        if (priorExecution && priorExecution.outcome !== 'approval-required') return 'duplicate'
         const admitted = history.find((previous) => previous.outcome === 'allowed')
         if (admitted && (!options.resumeApproved || admitted.tool !== admission.tool ||
           history.findLast(({ outcome }) => outcome !== 'approved')?.outcome !== 'approval-required')) return 'duplicate'
         if (!admitted && run.limits?.toolCalls !== undefined && countAdmittedRunCalls(run) >= run.limits.toolCalls) return 'toolCalls'
         append(run, 'tool-admission', at)
         run.events.at(-1)!.admission = admission
+        if (priorExecution) priorExecution.outcome = 'intent'
+        else (run.toolExecutions ??= []).push({ toolCallId: admission.toolCallId, outcome: 'intent' })
       }, options.allowFinishedInteractive)
+    },
+    completeTool(id: string, toolCallId: string) {
+      return settleToolExecutions(id, toolCallId, 'intent', 'completed')
+    },
+    markOutcomeUnknown(id: string, toolCallId: string, reason: UnknownOutcomeReason) {
+      return settleToolExecutions(id, toolCallId, 'intent', 'Outcome unknown', reason)
+    },
+    recoverToolOutcomes(id: string) {
+      return settleToolExecutions(id, undefined, 'intent', 'Outcome unknown')
+    },
+    /** Records that the user reviewed an unknown outcome. Resume may pass it; the call is never re-run. */
+    resolveUnknownOutcome(id: string, toolCallId: string) {
+      return settleToolExecutions(id, toolCallId, 'Outcome unknown', 'user-reviewed')
     },
     reserveInference(key: string | [string, string], id: string, estimate: InferenceAmount, meter?: InferenceMeter) {
       if (!isUsageAmount(estimate.tokens) || (estimate.costMicros !== undefined && !isUsageAmount(estimate.costMicros))) {
@@ -369,14 +432,18 @@ export function createRunLedger(factory: IDBFactory, name = 'lumina-run-ledger',
       })
       listeners.forEach((listener) => listener())
     },
-    async recordAdmission(id: string, admission: ToolAdmissionDecision) {
+    async recordAdmission(id: string, admission: ToolAdmissionDecision, pausedExecution = false) {
       await transact<void>('readwrite', (store, done) => {
         const request = store.get(id)
         request.onsuccess = () => {
           const run = request.result as Run | undefined
           if (run) {
             append(run, 'tool-admission', now())
-            run.events[run.events.length - 1].admission = admission
+            run.events.at(-1)!.admission = admission
+            if (pausedExecution && admission.outcome === 'approval-required') {
+              const execution = run.toolExecutions?.find(({ toolCallId }) => toolCallId === admission.toolCallId)
+              if (execution?.outcome === 'intent') execution.outcome = 'approval-required'
+            }
             store.put(run)
           }
           done()

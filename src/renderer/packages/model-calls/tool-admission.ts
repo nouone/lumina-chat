@@ -4,7 +4,7 @@ import { requiresCommandApproval } from '@shared/safety-lists'
 import { getEffectiveToolSafetyLists } from './safety-policy-settings'
 import { asSchema, type ToolSet } from 'ai'
 import { parseChatboxCliInput } from '@/packages/chatbox-cli/parser'
-import { isRunActive } from '@/storage/RunLedger'
+import { isRunActive, type UnknownOutcomeReason } from '@/storage/RunLedger'
 import { initializeRunLedger, runHistoryEnabled } from '@/stores/run-history'
 import { classifyRunCommandReadOnly } from '@/packages/executor-judge/command-policy'
 import { UserExecApprovalPausedError } from '@/packages/user-exec-approval'
@@ -90,10 +90,10 @@ export function createToolAdmission(context: AdmissionContext) {
         tainted ||= run?.events.some((event) => event.admission?.taints) ?? false
 
         let actionClass: ToolActionClass = 'unverifiable'
-        const record = async (outcome: ToolAdmissionDecision['outcome'], reason?: string, taints?: boolean) => {
+        const record = async (outcome: ToolAdmissionDecision['outcome'], reason?: string, pausedExecution = false) => {
           if (identifiedRun) await ledger.recordAdmission(identifiedRun, {
-            tool: name.slice(0, 128), toolCallId: options.toolCallId, actionClass, outcome, reason, taints,
-          })
+            tool: name.slice(0, 128), toolCallId: options.toolCallId, actionClass, outcome, reason,
+          }, pausedExecution)
         }
         const deny = async (reason: string) => {
           await record('denied', reason)
@@ -160,27 +160,43 @@ export function createToolAdmission(context: AdmissionContext) {
         try {
           const trackedOptions = { ...options, abortSignal, checkpointRunId: run.id }
           const result = await execute(validation.value, trackedOptions)
+          // The tool ran, so its effect is unknown: record that durably before refusing the result.
+          const denyUnknown = async (reason: UnknownOutcomeReason, message: string) => {
+            await ledger.markOutcomeUnknown(run.id, options.toolCallId, reason)
+            return deny(message)
+          }
+          let serialized: string | undefined
+          try { serialized = JSON.stringify(result) } catch {
+            return denyUnknown('not-serializable', 'Tool result could not be serialized. Execution may already have had effects.')
+          }
+          if (serialized !== undefined && serialized.length > 2_000_000) {
+            return denyUnknown('result-too-large', 'Tool result exceeded the allowed size. Execution may already have had effects.')
+          }
+          let completedResult = result
+          if ('outputSchema' in tool && tool.outputSchema) {
+            const output = await validateToolValue(tool.outputSchema, result)
+            if (!output?.success) return denyUnknown('result-invalid', 'Invalid tool result. Execution may already have had effects.')
+            completedResult = output.value
+          }
+          if (!(await ledger.completeTool(run.id, options.toolCallId))) {
+            throw new ToolPolicyError('Outcome unknown')
+          }
           if (deadline?.aborted) {
             await ledger.checkBudget(run.id)
             deadline.throwIfAborted()
           }
-          let serialized: string | undefined
-          try { serialized = JSON.stringify(result) } catch {
-            return deny('Tool result could not be serialized. Execution may already have had effects.')
-          }
-          if (serialized !== undefined && serialized.length > 2_000_000) {
-            return deny('Tool result exceeded the allowed size. Execution may already have had effects.')
-          }
-          if ('outputSchema' in tool && tool.outputSchema) {
-            const output = await validateToolValue(tool.outputSchema, result)
-            if (!output?.success) return deny('Invalid tool result. Execution may already have had effects.')
-            return output.value
-          }
-          return result
+          return completedResult
         } catch (error) {
+          const approvalPause = error instanceof Error && error.name.endsWith('ApprovalPausedError')
+          // Move the call out of `intent`. Both calls only act on `intent`, so a call that
+          // denyUnknown already marked is left as it is. A failed read has no effect to worry about.
+          if (!approvalPause) {
+            if (actionClass === 'read') await ledger.completeTool(run.id, options.toolCallId)
+            else await ledger.markOutcomeUnknown(run.id, options.toolCallId, 'tool-error')
+          }
           if (deadline?.aborted) await ledger.checkBudget(run.id)
-          if (error instanceof Error && error.name.endsWith('ApprovalPausedError')) {
-            await record('approval-required', 'The tool is waiting for explicit approval.')
+          if (approvalPause) {
+            await record('approval-required', 'The tool is waiting for explicit approval.', true)
           } else {
             await record('denied', error instanceof ToolPolicyError ? error.message : 'The executor refused or failed. Check the tool result for details.')
           }

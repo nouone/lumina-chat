@@ -64,7 +64,8 @@ export function continuationProposal(limits: RunBudgetLimits | undefined, reason
   if (isUsageAmount(next)) return { dimension: reason, previous, next }
 }
 
-export type RunBudgetDecision = { allowed: true; remainingMs?: number } | { allowed: false; reason: RunBudgetStop | 'inactive' | 'duplicate' }
+type RunDenial = RunBudgetStop | 'inactive' | 'duplicate' | 'outcomeUnknown'
+export type RunBudgetDecision = { allowed: true; remainingMs?: number } | { allowed: false; reason: RunDenial }
 
 export const budgetStopText: Record<RunBudgetStop, string> = {
   activeMs: 'The run reached its active-time limit.',
@@ -76,8 +77,8 @@ export const budgetStopText: Record<RunBudgetStop, string> = {
 }
 
 export class RunBudgetError extends Error {
-  constructor(readonly reason: RunBudgetStop | 'inactive' | 'duplicate') {
-    super(reason === 'inactive' ? 'The run is no longer active.' : reason === 'duplicate' ? 'This operation was already reserved.' : budgetStopText[reason])
+  constructor(readonly reason: RunDenial) {
+    super(reason === 'inactive' ? 'The run is no longer active.' : reason === 'duplicate' ? 'This operation was already reserved.' : reason === 'outcomeUnknown' ? 'Outcome unknown' : budgetStopText[reason])
     this.name = 'RunBudgetError'
   }
 }

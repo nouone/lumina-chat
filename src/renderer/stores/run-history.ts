@@ -4,7 +4,7 @@ import { budgetStopText } from '@/storage/RunBudget'
 import type { BlockedBrowserRequest } from '@shared/browser-origin'
 import type { Message } from '@shared/types'
 import platform from '@/platform'
-import { createRunLedger, type Run } from '@/storage/RunLedger'
+import { createRunLedger, hasUnsettledToolExecution, type Run } from '@/storage/RunLedger'
 
 export const runHistoryEnabled = import.meta.env.VITE_RUN_HISTORY === '1' && platform.type === 'desktop'
 
@@ -21,6 +21,7 @@ export async function initializeRunLedger() {
   // renderer cannot still be streaming. Persisted approval pauses can continue.
   ready ??= store.list().then(async (runs) => {
     for (const run of runs) {
+      if (hasUnsettledToolExecution(run)) await store.recoverToolOutcomes(run.id)
       for (const request of run.inference ?? []) {
         if (!request.charged) await store.reconcileInference(run.id, request.id, {}, true)
       }

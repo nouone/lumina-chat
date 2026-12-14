@@ -3,17 +3,17 @@ import type { Message } from '@shared/types'
 import { rendererApplication } from '@/app/renderer-application'
 import { currentGenerationService } from '@/adapters/CurrentGenerationService'
 import { continuationProposal, type BudgetExtension } from '@/storage/RunBudget'
-import type { Run } from '@/storage/RunLedger'
+import { hasUnsettledToolExecution, type Run } from '@/storage/RunLedger'
 import { initializeRunLedger, runHistoryEnabled } from './run-history'
 
 export async function findSafeRunReply(run: Run): Promise<Message | undefined> {
-  if (!run.replyId || run.inference?.some((request) => !request.charged || request.source === 'interrupted')) return
+  if (!run.replyId || hasUnsettledToolExecution(run) || run.inference?.some((request) => !request.charged || request.source === 'interrupted')) return
   const page = await rendererApplication.sessions.readSessionTranscriptWindow({
     sessionId: run.sessionId, limit: 1, maxBytes: 2 * 1024 * 1024, origin: 'tail',
   })
   const reply = page?.messages.at(-1)?.message
   if (reply?.id !== run.replyId || reply.role !== 'assistant' || reply.generating) return
-  if (reply.contentParts.some((part) => part.type === 'tool-call' && part.state !== 'result')) return
+  if (reply.contentParts.some((part) => part.type === 'tool-call' && part.state !== 'result' && part.state !== 'error')) return
   return reply
 }
 
