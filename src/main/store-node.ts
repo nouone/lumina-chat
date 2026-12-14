@@ -2,9 +2,9 @@ import { app, powerMonitor } from 'electron'
 import Store from 'electron-store'
 import * as fs from 'fs-extra'
 import path from 'path'
-import sanitizeFilename from 'sanitize-filename'
 import * as defaults from '../shared/defaults'
 import type { Config, Settings } from '../shared/types'
+import { desktopBlobStore } from './desktop-blob-store'
 import { getLogger } from './util'
 
 const logger = getLogger('store-node')
@@ -250,35 +250,22 @@ function checkConfigValid(filepath: string) {
   return true
 }
 
-export async function getStoreBlob(key: string) {
-  const filename = path.resolve(app.getPath('userData'), 'chatbox-blobs', sanitizeFilename(key))
-  const exists = await fs.pathExists(filename)
-  if (!exists) {
-    return null
-  }
-  return fs.readFile(filename, { encoding: 'utf-8' })
+function blobs() {
+  return desktopBlobStore(path.join(app.getPath('userData'), 'chatbox-blobs'))
 }
 
-export async function setStoreBlob(key: string, value: string) {
-  const filename = path.resolve(app.getPath('userData'), 'chatbox-blobs', sanitizeFilename(key))
-  await fs.ensureDir(path.dirname(filename))
-  return fs.writeFile(filename, value, { encoding: 'utf-8' })
+export function getStoreBlob(key: string) {
+  return blobs().read(key)
 }
 
-export async function delStoreBlob(key: string) {
-  const filename = path.resolve(app.getPath('userData'), 'chatbox-blobs', sanitizeFilename(key))
-  const exists = await fs.pathExists(filename)
-  if (!exists) {
-    return
-  }
-  await fs.remove(filename)
+export function setStoreBlob(key: string, value: string) {
+  return blobs().write(key, value)
 }
 
-export async function listStoreBlobKeys() {
-  const dir = path.resolve(app.getPath('userData'), 'chatbox-blobs')
-  const exists = await fs.pathExists(dir)
-  if (!exists) {
-    return []
-  }
-  return fs.readdir(dir)
+export function delStoreBlob(key: string) {
+  return blobs().remove(key)
+}
+
+export function listStoreBlobKeys() {
+  return blobs().keys()
 }

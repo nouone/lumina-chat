@@ -1,6 +1,6 @@
-import type { LocalChatCall, LocalChatResult } from './local-chat-api'
 import type { BlockedBrowserRequest } from './browser-origin'
 import type { BuiltInBrowserTabs } from './built-in-browser'
+import type { LocalChatCall, LocalChatResult } from './local-chat-api'
 import type { PtcBridgeRequest, PtcBridgeResponseMessage } from './ptc/protocol'
 import type { RunOpenRequest } from './run-recovery'
 import type {
@@ -15,6 +15,9 @@ import type {
 } from './terminal'
 
 export interface ElectronIPC {
+  nativeSessionStorage?: boolean
+  onNativeSessionEvent?: (callback: (event: import('@chatbox/core/application/session').SessionApplicationEvent) => void) => () => void
+  mainInferenceScheduling?: boolean
   onLocalChatApiRequest: (handler: (call: LocalChatCall) => Promise<LocalChatResult>) => () => void
   invoke: (channel: string, ...args: any[]) => Promise<any>
   getPathForFile: (file: File) => string

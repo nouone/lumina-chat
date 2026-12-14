@@ -1,0 +1,27 @@
+import {
+  BASIC_CHAT_RUNS,
+  type BasicChatCommand,
+  type BasicChatRun,
+  type BasicChatSelection,
+  type BasicChatSession,
+} from '@shared/basic-chat-runs'
+
+/** The caller owns its draft and presentation. Read returns the current host snapshot after reconnect. */
+export function createBasicChatRunClient(invoke: (channel: string, payload: unknown) => Promise<unknown>) {
+  return {
+    create(selection: BasicChatSelection): Promise<BasicChatSession> {
+      return invoke(BASIC_CHAT_RUNS.create, selection) as Promise<BasicChatSession>
+    },
+    async send(command: BasicChatCommand, onAdmitted?: () => void): Promise<BasicChatRun> {
+      const run = (await invoke(BASIC_CHAT_RUNS.send, command)) as BasicChatRun
+      onAdmitted?.()
+      return run
+    },
+    read(sessionId: string): Promise<BasicChatSession | undefined> {
+      return invoke(BASIC_CHAT_RUNS.read, sessionId) as Promise<BasicChatSession | undefined>
+    },
+    cancel(runId: string): Promise<boolean> {
+      return invoke(BASIC_CHAT_RUNS.cancel, runId) as Promise<boolean>
+    },
+  }
+}

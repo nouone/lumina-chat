@@ -84,6 +84,11 @@ import * as proxy from './proxy'
 import { getMainRuntimePolicy } from './qa-runtime'
 import { getQaWindowPlacementMode, resolveQaWindowBounds } from './qa-window'
 import { registerSafetyListHandlers } from './safety-list-settings'
+import { MAIN_SCHEDULER_ARGUMENT } from '@shared/inference/desktop-scheduler'
+import { mainInferenceSchedulingEnabled, registerInferenceSchedulingHandlers } from './inference-scheduling'
+import { NATIVE_SESSION_ARGUMENT } from '@shared/native-sessions'
+import { registerNativeSessionStorage, usesNativeSessionStorage } from './basic-chat-session-storage'
+import { registerBasicChatRunHandlers } from './basic-chat-run-ipc'
 import { registerRunCheckpointHandlers } from './run-checkpoints'
 import { assertDesktopToolPathAllowed } from './desktop-tool-protected-paths'
 import { checkFsSearchBoundary } from './fs-search-boundary'
@@ -631,6 +636,7 @@ async function createWindow() {
 
   const qaWindowTitle = MAIN_RUNTIME_POLICY.qaTaskId ? `[QA:${MAIN_RUNTIME_POLICY.qaTaskId}] Lumina Chat` : undefined
 
+  const nativeSessionStorage = await usesNativeSessionStorage()
   mainWindow = new BrowserWindow({
     show: false,
     ...(qaWindowTitle ? { title: qaWindowTitle } : {}),
@@ -647,6 +653,10 @@ async function createWindow() {
     minHeight: windowState.minHeight,
     icon: getAssetPath('icon.png'),
     webPreferences: {
+      additionalArguments: [
+        ...(mainInferenceSchedulingEnabled ? [MAIN_SCHEDULER_ARGUMENT] : []),
+        ...(nativeSessionStorage ? [NATIVE_SESSION_ARGUMENT] : []),
+      ],
       spellcheck: true,
       webSecurity: false, // One of its effects is solving CORS issues
       allowRunningInsecureContent: false,
@@ -908,6 +918,7 @@ if (quitForInstallRequested) {
   })
 
   app.on('window-all-closed', () => {
+    if (hasActiveBasicChatRuns()) return
     if (IS_HARMONY_BUILD) {
       exitHarmonyApp()
       return
@@ -1504,6 +1515,9 @@ registerOAuthHandlers()
 registerAgentPersonaHandlers()
 registerSafetyListHandlers(() => mainWindow?.webContents)
 registerRunCheckpointHandlers(() => mainWindow?.webContents)
+registerInferenceSchedulingHandlers(() => mainWindow?.webContents)
+registerNativeSessionStorage(() => mainWindow?.webContents)
+const hasActiveBasicChatRuns = registerBasicChatRunHandlers(() => mainWindow?.webContents)
 if (!IS_HARMONY_BUILD) {
   registerSubscriptionHandlers(() => mainWindow?.webContents)
   registerDesktopDirectRequestHandlers(undefined, () => mainWindow?.webContents)

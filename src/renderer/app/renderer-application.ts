@@ -108,8 +108,18 @@ export const rendererApplication = createRendererApplication({
   },
 })
 
+// The background storage adapter writes to the same database. Feed its committed
+// deltas through the normal query bridge, including transcript window subscribers.
+const disconnectStorageEvents =
+  typeof window !== 'undefined' && window.electronAPI?.nativeSessionStorage
+    ? window.electronAPI.onNativeSessionEvent?.((event) => {
+        void rendererApplication.sessionEvents.publish(event)
+      })
+    : undefined
+
 if (import.meta.hot) {
   import.meta.hot.dispose(() => {
+    disconnectStorageEvents?.()
     rendererApplication.dispose()
     // This module creates and injects the Renderer QueryClient, so its host
     // lifecycle remains responsible for clearing it after application dispose.

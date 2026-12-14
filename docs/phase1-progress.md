@@ -120,4 +120,11 @@ Per the design doc's runtime-placement coupling table and implementation-order r
 - 7h. Judge orchestration and review lifecycle. Recompose its ports, move auto-review admission into the run service, project persisted verdicts into message parts. Depends on 7a and 7f.
 - 7i. Built-in browser and page DOM. Separate Electron-owned page execution from view attachment and host-sender lookup; preserve tab/session attribution and request cancellation; an attached client handles visible handoff. Riskiest and most Electron-specific — last among the capability moves.
 - 7j. Desktop/HTTP/phone client boundary. Preserve existing HTTP auth, pairing and response shapes while routing run operations directly to the service; add phone history, run cancellation and paired-client settings; replace window-presence assumptions with service readiness and replayable run events. This is the integration slice tying the others together — matches row 7's own acceptance test (destroy/reopen the desktop window during an active run, verify HTTP/phone access with the window absent, verify event replay and single ownership).
-- Next: scope 7a in detail (exact files, current ownership boundaries, test plan) before writing a builder prompt.
+
+## Slice 7a handoff: Run-owned basic chat
+
+- Main-host run service now owns, behind `LUMINA_MAIN_BASIC_CHAT=1` (off by default, renderer's normal send path untouched): command admission, per-session serialization, message/placeholder IDs, durable streaming writes, provider dispatch, and cancellation for basic text chat.
+- The inference scheduler is shared between renderer and main-host via IPC (one permit counter, not two), fixing a gap found during implementation where the two paths briefly used separate scheduler instances.
+- Verified: renderer-free disconnect/reconnect integration test (client disconnects mid-stream, run completes, new client reconstructs identical state from durable storage, one scheduler acquisition/release, no duplicates) and a contention test proving the shared permit limit holds in both directions. 37 test files / 549 tests passing, no regressions.
+- Explicitly open, not yet attempted: full app-level acceptance (destroy/reopen the Electron window mid-run, verify HTTP and phone clients see the same state), deferred because it needs storage ownership (7b) and provider/prompt plumbing (7c) migrated further first, per the slice-7 design.
+- Next: scope 7b (durable storage and settings ownership) in detail.

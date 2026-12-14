@@ -15,44 +15,21 @@ import {
   type ScheduledHandle,
   type SchedulerStatus,
 } from '@shared/inference/local-scheduler'
-import type { Settings } from '@shared/types'
+import { resolveProviderConcurrency } from '@shared/inference/provider-concurrency'
 import { getLogger } from '@/lib/utils'
 import { settingsStore } from '@/stores/settingsStore'
+import { enqueueMainInference } from './main-inference-scheduler'
+
+export {
+  isLoopbackHost,
+  REMOTE_DEFAULT_CONCURRENCY,
+  resolveProviderConcurrency,
+} from '@shared/inference/provider-concurrency'
 
 const log = getLogger('inference-scheduling')
 
-/** Concurrency granted to remote providers when no explicit limit is set. */
-export const REMOTE_DEFAULT_CONCURRENCY = 8
-
-const LOOPBACK_HOSTS = ['localhost', '127.0.0.1', '0.0.0.0', '::1']
-
-/** Shared scheduler instance for all renderer workload call sites. */
+/** Local scheduler for web, mobile and desktop without main-host basic chat. */
 export const inferenceScheduler = new InferenceScheduler()
-
-/** Whether an API host string points at a loopback (local-machine) address. */
-export function isLoopbackHost(apiHost: string | undefined): boolean {
-  if (!apiHost) return false
-  try {
-    const hostname = new URL(apiHost).hostname.toLowerCase().replace(/^\[|\]$/g, '')
-    return LOOPBACK_HOSTS.includes(hostname)
-  } catch {
-    return false
-  }
-}
-
-/**
- * Resolve the concurrency limit for a provider: the explicit
- * concurrencyLimit setting wins; otherwise local loopback hosts get 1 and
- * everything else (including hosts-less built-ins) gets the remote default.
- */
-export function resolveProviderConcurrency(providerId: string, settings: Pick<Settings, 'providers'>): number {
-  const providerSettings = settings.providers?.[providerId]
-  if (providerSettings?.concurrencyLimit !== undefined) {
-    return providerSettings.concurrencyLimit
-  }
-  if (isLoopbackHost(providerSettings?.apiHost)) return 1
-  return REMOTE_DEFAULT_CONCURRENCY
-}
 
 let syncSubscribed = false
 
@@ -62,6 +39,7 @@ let syncSubscribed = false
  * Idempotent; safe to call at startup and on every settings change.
  */
 export function syncInferenceProviders(): void {
+  if (typeof window !== 'undefined' && window.electronAPI?.mainInferenceScheduling) return
   const settings = settingsStore.getState().getSettings()
   const customIds = new Map((settings.customProviders ?? []).map((p) => [p.id, p.name]))
   const providerIds = new Set([...Object.keys(settings.providers ?? {}), ...customIds.keys()])
@@ -98,7 +76,11 @@ export function startInferenceRequest(
   priority: InferencePriority,
   keys?: { sessionKey?: string; cacheKey?: string }
 ): ScheduledHandle {
-  const handle = inferenceScheduler.enqueue({ providerId, priority, ...keys })
+  const spec = { providerId, priority, ...keys }
+  const desktop = typeof window !== 'undefined' ? window.electronAPI : undefined
+  const handle = desktop?.mainInferenceScheduling
+    ? enqueueMainInference(desktop.invoke, spec, (error) => log.error('Inference scheduling IPC failed:', error))
+    : inferenceScheduler.enqueue(spec)
   if (keys?.sessionKey) activeBySession.set(keys.sessionKey, handle)
   return handle
 }

@@ -2,6 +2,7 @@ import type { Message } from '../../types'
 
 /** A process cannot resume a provider stream persisted before it started. */
 export function recoverInterruptedMessage(message: Message, bootTime: number, now: number): Message | null | undefined {
+  if (message.basicChatRun?.status === 'running') return undefined
   if (!message.generating || (message.timestamp !== undefined && message.timestamp >= bootTime)) return undefined
   const legacyRequests = (message as Message & { generationRequests?: readonly unknown[] }).generationRequests
   if (

@@ -1,0 +1,401 @@
+import 'fake-indexeddb/auto'
+import { randomUUID } from 'node:crypto'
+import { mkdtemp, readdir, rm, writeFile } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { MessageChannel } from 'node:worker_threads'
+import { SessionEventBus, SessionService, SessionWriteCoordinator } from '@chatbox/core/application/session'
+import { createChatQueryClient, SessionQueryBridge } from '@chatbox/react'
+import { BASIC_CHAT_RUNS } from '@shared/basic-chat-runs'
+import { InferenceScheduler } from '@shared/inference/local-scheduler'
+import type { ChatStreamOptions, ModelStreamPart } from '@shared/models/types'
+import { createMessage } from '@shared/types'
+import type { ModelMessage } from 'ai'
+import { IDBFactory } from 'fake-indexeddb'
+import { afterEach, describe, expect, it, vi } from 'vitest'
+import { BasicChatSessionRows } from '@shared/basic-chat-session-rows'
+import { CurrentSessionRepository } from '@/adapters/CurrentSessionRepository'
+import { createBasicChatRunClient } from '@/packages/basic-chat-run-client'
+import { IndexedDBSessionMetaStorage } from '@/storage/SessionMetaStorage'
+import { IndexedDBSessionRowStore } from '@/storage/SessionRowStorage'
+import { SessionTranscriptWindowController } from '../../packages/chatbox-react/src/query/session-transcript-window'
+import { BasicChatRunService } from './basic-chat-run-service'
+import { importBasicChatSnapshots } from './basic-chat-run-store'
+
+const closeConnections: (() => void)[] = []
+const selection = { provider: 'test-provider', modelId: 'test-model' }
+const text = (value: string): ModelStreamPart => ({ type: 'text-delta', id: 'text', text: value })
+const command = (sessionId: string) => ({ sessionId, commandId: randomUUID(), text: 'Hello' })
+
+afterEach(() => {
+  for (const close of closeConnections.splice(0)) close()
+  vi.unstubAllGlobals()
+})
+
+async function setup(
+  chatStream: (prompt: ModelMessage[], options: ChatStreamOptions) => AsyncGenerator<ModelStreamPart>,
+  concurrency = 1
+) {
+  vi.stubGlobal('indexedDB', new IDBFactory())
+  function openRows() {
+    const rows = new IndexedDBSessionRowStore()
+    closeConnections.push(() => rows.close())
+    const repository = new CurrentSessionRepository({ rowStore: rows, metaStorage: new IndexedDBSessionMetaStorage() })
+    return { rows, repository }
+  }
+  const { rows, repository } = openRows()
+  const hostEvents = new SessionEventBus()
+  const store = new BasicChatSessionRows(repository, rows, hostEvents)
+  const transcriptRepository = openRows().repository
+  const transcript = new SessionService(
+    transcriptRepository,
+    new SessionWriteCoordinator(transcriptRepository),
+    new SessionEventBus(),
+    { createId: randomUUID }
+  )
+  closeConnections.push(() => transcript.dispose())
+  const scheduler = new InferenceScheduler()
+  const enqueues = vi.spyOn(scheduler, 'enqueue')
+  const resolve = vi.fn(async () => ({ model: { chatStream }, concurrency }))
+  const report = vi.fn()
+  const service = new BasicChatRunService(store, scheduler, resolve, report)
+  const session = await service.create(selection)
+  return { service, session, store, repository, openRows, transcript, hostEvents, scheduler, enqueues, resolve, report }
+}
+
+function connect(service: BasicChatRunService) {
+  const { port1, port2 } = new MessageChannel()
+  const operations = {
+    [BASIC_CHAT_RUNS.create]: (value: unknown) => service.create(value),
+    [BASIC_CHAT_RUNS.send]: (value: unknown) => service.send(value),
+    [BASIC_CHAT_RUNS.read]: (value: unknown) => service.read(value),
+    [BASIC_CHAT_RUNS.cancel]: (value: unknown) => service.cancel(value),
+  }
+  port1.on('message', async ({ id, channel, payload }) => {
+    try {
+      const value = await operations[channel as keyof typeof operations](payload)
+      port1.postMessage({ id, value })
+    } catch (error) {
+      port1.postMessage({ id, error: (error as Error).message })
+    }
+  })
+  const client = createBasicChatRunClient(
+    (channel, payload) =>
+      new Promise((resolve, reject) => {
+        const id = randomUUID()
+        const receive = (result: { id: string; error?: string; value: unknown }) => {
+          if (result.id !== id) return
+          port2.off('message', receive)
+          if (result.error) reject(new Error(result.error))
+          else resolve(result.value)
+        }
+        port2.on('message', receive)
+        port2.postMessage({ id, channel, payload })
+      })
+  )
+  const close = () => {
+    port2.close()
+    port1.close()
+  }
+  closeConnections.push(close)
+  return { client, close }
+}
+
+describe('main-host basic chat', () => {
+  it('durably admits one turn, finishes while disconnected and reconnects with the same identities', async () => {
+    const finish = gate()
+    const provider = vi.fn(async function* () {
+      yield text('partial')
+      await finish.promise
+      yield text(' reply')
+    })
+    const { service, session, enqueues, transcript, hostEvents } = await setup(provider)
+    const unsubscribe = hostEvents.subscribe((event) => transcript.events.publish(structuredClone(event)))
+    const query = createChatQueryClient()
+    const bridge = new SessionQueryBridge(query, transcript, transcript.events)
+    const controller = new SessionTranscriptWindowController({
+      sessionId: session.id,
+      pageSize: 20,
+      source: { readTranscriptWindow: (request) => transcript.readSessionTranscriptWindow(request) },
+    })
+    const unregister = bridge.registerWindow(session.id, controller)
+    closeConnections.push(() => {
+      unregister()
+      controller.close()
+      bridge.dispose()
+      query.clear()
+      unsubscribe()
+    })
+    await controller.open()
+    const layout = controller.getSnapshot().layout
+    if (layout) controller.acknowledgeLayout(layout.requestId)
+    const first = connect(service)
+    const send = command(session.id)
+    const clearDraft = vi.fn()
+    const admitted = await first.client.send(send, clearDraft)
+    expect(clearDraft).toHaveBeenCalledOnce()
+    const readTranscript = () => transcript.readSessionTranscriptWindow({ sessionId: session.id, limit: 20 })
+    expect((await readTranscript())?.messages.map((row) => row.messageId)).toEqual([
+      admitted.user.id,
+      admitted.reply.id,
+    ])
+    expect(admitted.user).toMatchObject({ role: 'user', contentParts: [{ type: 'text', text: 'Hello' }] })
+    expect(admitted.reply).toMatchObject({ role: 'assistant', generating: true, contentParts: [] })
+    expect(admitted.user.id).not.toBe(admitted.reply.id)
+    await vi.waitFor(async () =>
+      expect((await service.read(session.id))?.runs[0].reply.contentParts).toEqual([textPart('partial')])
+    )
+    first.close()
+
+    const active = (await service.read(session.id))?.runs[0]
+    expect(active).toMatchObject({ id: admitted.id, status: 'running' })
+    expect(enqueues.mock.results[0].value.status().state).toBe('running')
+    finish.resolve()
+    await vi.waitFor(async () => expect((await service.read(session.id))?.runs[0].status).toBe('completed'))
+
+    const second = connect(service)
+    const restored = await second.client.read(session.id)
+    expect(restored?.runs).toHaveLength(1)
+    expect(restored?.runs[0]).toMatchObject({
+      id: admitted.id,
+      status: 'completed',
+      user: { id: admitted.user.id },
+      reply: { id: admitted.reply.id, generating: false, contentParts: [textPart('partial reply')] },
+    })
+    expect((await readTranscript())?.messages.at(-1)?.message.contentParts).toEqual([textPart('partial reply')])
+    await vi.waitFor(() => {
+      const reply = controller
+        .getSnapshot()
+        .pages.flatMap((page) => page.messages)
+        .find((row) => row.messageId === admitted.reply.id)
+      expect(reply?.message).toMatchObject({ generating: false, contentParts: [textPart('partial reply')] })
+    })
+    expect(provider).toHaveBeenCalledWith(
+      [{ role: 'user', content: 'Hello' }],
+      expect.objectContaining({
+        sessionId: session.id,
+        conversationCacheKey: true,
+      })
+    )
+    expect(enqueues).toHaveBeenCalledTimes(1)
+    expect(enqueues.mock.results[0].value.status().state).toBe('done')
+  })
+
+  it('retains drafts and makes no writes for invalid, unknown, duplicate or unresolvable commands', async () => {
+    const { service, session, resolve, enqueues } = await setup(async function* () {
+      yield await Promise.resolve(text('ok'))
+    })
+    const { client } = connect(service)
+    const clearDraft = vi.fn()
+    const send = command(session.id)
+    await expect(client.send({ ...send, text: ' ' }, clearDraft)).rejects.toThrow()
+    await expect(client.send(command(randomUUID()), clearDraft)).rejects.toThrow('does not exist')
+    resolve.mockRejectedValueOnce(new Error('Model unavailable'))
+    await expect(client.send(send, clearDraft)).rejects.toThrow('Model unavailable')
+    expect((await service.read(session.id))?.runs).toEqual([])
+    expect(clearDraft).not.toHaveBeenCalled()
+    expect(enqueues).not.toHaveBeenCalled()
+    await client.send(send)
+    await expect(client.send(send, clearDraft)).rejects.toThrow('already admitted')
+    expect(clearDraft).not.toHaveBeenCalled()
+    expect((await service.read(session.id))?.runs).toHaveLength(1)
+    expect(enqueues).toHaveBeenCalledTimes(1)
+  })
+
+  it('serializes the same session and includes the previous turn in the next prompt', async () => {
+    const first = gate()
+    const provider = vi.fn(async function* () {
+      await first.promise
+      yield text('reply')
+    })
+    const { service, session, resolve, enqueues } = await setup(provider)
+    await service.send(command(session.id))
+    const next = service.send({ ...command(session.id), text: 'Again' })
+    await Promise.resolve()
+    expect(resolve).toHaveBeenCalledTimes(1)
+    expect((await service.read(session.id))?.runs).toHaveLength(1)
+    first.resolve()
+    await next
+    await vi.waitFor(async () => expect((await service.read(session.id))?.runs[1].status).toBe('completed'))
+    expect(provider).toHaveBeenLastCalledWith(
+      [
+        { role: 'user', content: 'Hello' },
+        { role: 'assistant', content: 'reply' },
+        { role: 'user', content: 'Again' },
+      ],
+      expect.objectContaining({ sessionId: session.id, conversationCacheKey: true })
+    )
+    expect(enqueues).toHaveBeenCalledTimes(2)
+  })
+
+  it('runs independent sessions concurrently within the provider limit and cancels queued work', async () => {
+    const finish = gate()
+    const provider = vi.fn(async function* () {
+      await finish.promise
+      yield text('done')
+    })
+    const { service, session, enqueues } = await setup(provider, 2)
+    const second = await service.create(selection)
+    const third = await service.create(selection)
+    const [, , queued] = await Promise.all([session, second, third].map(({ id }) => service.send(command(id))))
+    expect(provider).toHaveBeenCalledTimes(2)
+    expect(enqueues.mock.results.map(({ value }) => value.status().state)).toEqual(['running', 'running', 'queued'])
+    expect(service.cancel(queued.id)).toBe(true)
+    await vi.waitFor(async () => expect((await service.read(third.id))?.runs[0].status).toBe('canceled'))
+    finish.resolve()
+    await vi.waitFor(() => expect(service.hasActiveRuns()).toBe(false))
+    expect(enqueues.mock.results.map(({ value }) => value.status().state)).toEqual(['done', 'done', 'done'])
+    expect(provider).toHaveBeenCalledTimes(2)
+  })
+
+  it('holds the permit until a canceled stream exits, then releases after provider failure too', async () => {
+    const unwind = gate()
+    const provider = vi.fn(async function* (_messages: ModelMessage[], { signal }: ChatStreamOptions) {
+      yield text('started')
+      await unwind.promise
+      if (signal?.aborted) return
+      throw new Error('Provider failed')
+    })
+    const { service, session, enqueues } = await setup(provider)
+    const active = await service.send(command(session.id))
+    const next = await service.create(selection)
+    await service.send(command(next.id))
+    expect(service.cancel(active.id)).toBe(true)
+    expect(enqueues.mock.results.map(({ value }) => value.status().state)).toEqual(['running', 'queued'])
+    unwind.resolve()
+    await vi.waitFor(async () => expect((await service.read(next.id))?.runs[0].status).toBe('failed'))
+    expect((await service.read(session.id))?.runs[0]).toMatchObject({
+      status: 'canceled',
+      reply: { generating: false },
+    })
+    expect((await service.read(next.id))?.runs[0].reply).toMatchObject({
+      generating: false,
+      error: 'Chat generation failed',
+    })
+    expect(enqueues.mock.results.map(({ value }) => value.status().state)).toEqual(['done', 'done'])
+  })
+
+  it('imports and retires a legacy snapshot once even when retirement must be retried', async () => {
+    const { store, transcript, service } = await setup(async function* () {
+      yield await Promise.resolve(text('unused'))
+    })
+    const directory = await mkdtemp(join(tmpdir(), 'lumina-7a-import-'))
+    const id = randomUUID()
+    const run = {
+      id: randomUUID(),
+      commandId: randomUUID(),
+      status: 'running',
+      user: createMessage('user', 'legacy request'),
+      reply: { ...createMessage('assistant', 'partial legacy reply'), generating: true },
+    } as const
+    const file = join(directory, `${id}.json`)
+    try {
+      await writeFile(file, JSON.stringify({ id, selection, runs: [run] }))
+      await expect(
+        importBasicChatSnapshots(directory, async (session) => {
+          await store.create(session, true)
+          throw new Error('Lost acknowledgement after commit')
+        })
+      ).rejects.toThrow('Lost acknowledgement')
+      await importBasicChatSnapshots(directory, (session) => store.create(session, true))
+      expect(await readdir(directory)).toEqual([`${id}.migrated`])
+      const transcriptPage = await transcript.readSessionTranscriptWindow({ sessionId: id, limit: 20 })
+      expect(transcriptPage?.messages.map((row) => row.messageId)).toEqual([run.user.id, run.reply.id])
+      expect((await service.read(id))?.runs).toMatchObject([
+        { id: run.id, status: 'interrupted', reply: { id: run.reply.id, generating: false } },
+      ])
+      await expect(service.send({ ...command(id), commandId: run.commandId })).rejects.toThrow('already admitted')
+    } finally {
+      await rm(directory, { recursive: true, force: true })
+    }
+  })
+
+  it('appends a main-host turn to an existing session created by the normal writer', async () => {
+    const { service, transcript } = await setup(async function* () {
+      yield await Promise.resolve(text('host reply'))
+    })
+    const seed = createMessage('user', 'renderer history')
+    const existing = await transcript.createSession({
+      name: 'Existing chat',
+      type: 'chat',
+      settings: selection,
+      messages: [seed],
+    })
+    const run = await service.send(command(existing.id))
+    await vi.waitFor(async () => expect((await service.read(existing.id))?.runs[0].status).toBe('completed'))
+    const page = await transcript.readSessionTranscriptWindow({ sessionId: existing.id, limit: 20 })
+    expect(page?.messages.map((row) => row.messageId)).toEqual([seed.id, run.user.id, run.reply.id])
+  })
+
+  it('rejects admission if a normal transcript writer changed the revision', async () => {
+    const { service, session, resolve, transcript } = await setup(async function* () {
+      yield await Promise.resolve(text('unused'))
+    })
+    resolve.mockImplementationOnce(async () => {
+      await transcript.insertMessage(session.id, createMessage('user', 'renderer edit'))
+      return {
+        model: {
+          chatStream: async function* () {
+            yield await Promise.resolve(text('unused'))
+          },
+        },
+        concurrency: 1,
+      }
+    })
+    const clearDraft = vi.fn()
+    const { client } = connect(service)
+    await expect(client.send(command(session.id), clearDraft)).rejects.toThrow('changed before')
+    expect(clearDraft).not.toHaveBeenCalled()
+    const page = await transcript.readSessionTranscriptWindow({ sessionId: session.id, limit: 20 })
+    expect(page?.messages.map((row) => row.message.contentParts)).toEqual([[{ type: 'text', text: 'renderer edit' }]])
+  })
+
+  it('recovers a checkpointed run as interrupted after host restart without replaying it', async () => {
+    const { service, session, repository, openRows, scheduler, resolve, report } = await setup(async function* () {
+      yield await Promise.resolve(text('checkpoint'))
+    })
+    const admitted = await service.send(command(session.id))
+    await vi.waitFor(async () => expect((await service.read(session.id))?.runs[0].status).toBe('completed'))
+    const writer = new SessionWriteCoordinator(repository)
+    await writer.executeCommand(session.id, {
+      type: 'update',
+      messageId: admitted.reply.id,
+      updater: (message) => {
+        if (!message?.basicChatRun) throw new Error('Expected a durable checkpoint')
+        return { ...message, generating: true, basicChatRun: { ...message.basicChatRun, status: 'running' } }
+      },
+    })
+    resolve.mockClear()
+
+    const reopened = openRows()
+    const store = new BasicChatSessionRows(reopened.repository, reopened.rows)
+    await store.recover()
+    const restarted = new BasicChatRunService(store, scheduler, resolve, report)
+    expect((await restarted.read(session.id))?.runs[0]).toMatchObject({
+      id: admitted.id,
+      status: 'interrupted',
+      reply: {
+        id: admitted.reply.id,
+        generating: false,
+        contentParts: [textPart('checkpoint')],
+      },
+    })
+    await expect(restarted.send({ ...command(session.id), commandId: admitted.commandId })).rejects.toThrow(
+      'already admitted'
+    )
+    expect((await service.read(session.id))?.runs).toHaveLength(1)
+    expect(resolve).not.toHaveBeenCalled()
+  })
+})
+
+function textPart(value: string) {
+  return { type: 'text', text: value, stepIndex: 0 }
+}
+
+function gate() {
+  let resolve!: () => void
+  const promise = new Promise<void>((done) => {
+    resolve = done
+  })
+  return { promise, resolve }
+}

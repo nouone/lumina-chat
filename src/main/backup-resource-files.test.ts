@@ -1,8 +1,9 @@
-import { afterEach, describe, expect, it } from 'vitest'
-import { mkdir, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises'
-import { join } from 'node:path'
+import { mkdir, mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { afterEach, describe, expect, it } from 'vitest'
 import { BackupResourceFiles } from './backup-resource-files'
+import { desktopBlobStore } from './desktop-blob-store'
 
 const directories: string[] = []
 afterEach(async () => {
@@ -58,4 +59,20 @@ describe('native backup resource replacement', () => {
     await expect(files.publish('missing', 'target')).rejects.toThrow()
     expect(await readFile(join(blobs, 'target'), 'utf8')).toBe('live')
   })
+})
+
+it('protects a staged import from deletion through the shared blob store until cleanup', async () => {
+  const { directory, files } = await fixture()
+  const store = desktopBlobStore(join(directory, 'chatbox-blobs'))
+  await store.write('resource:one', 'old')
+  const candidate = await files.candidate('job', 'resource:one')
+  await writeFile(candidate, 'new')
+  await expect(store.remove('resource:one')).rejects.toThrow('in use')
+  await expect(store.write('resourceone', 'alias')).rejects.toThrow('same storage path')
+  await files.publish('job', 'resource:one')
+  expect(await store.read('resource:one')).toBe('new')
+  await expect(store.remove('resource:one')).rejects.toThrow('in use')
+  await files.cleanup('job')
+  await store.remove('resource:one')
+  expect(await store.read('resource:one')).toBeNull()
 })

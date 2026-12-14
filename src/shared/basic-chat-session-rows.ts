@@ -1,0 +1,137 @@
+import { SessionEventBus, SessionService, SessionWriteCoordinator } from '@chatbox/core/application/session'
+import type { SessionRepositoryPort, SessionRowStorePort } from '@chatbox/core/ports'
+import type { BasicChatRead, BasicChatRun, BasicChatSession, BasicChatStorage } from '@shared/basic-chat-runs'
+import type { Message } from '@shared/types'
+
+function replyRow(run: BasicChatRun): Message {
+  return {
+    ...run.reply,
+    basicChatRun: { id: run.id, commandId: run.commandId, userId: run.user.id, status: run.status },
+  }
+}
+
+/** Operates on the same revision-checked rows the regular transcript reads. */
+export class BasicChatSessionRows implements BasicChatStorage {
+  private readonly service: SessionService
+
+  constructor(
+    private readonly repository: SessionRepositoryPort,
+    private readonly rows: SessionRowStorePort,
+    private readonly events = new SessionEventBus()
+  ) {
+    this.service = new SessionService(repository, new SessionWriteCoordinator(repository), events, {
+      createId: () => crypto.randomUUID(),
+    })
+  }
+
+  async create(session: BasicChatSession, importing = false): Promise<void> {
+    await this.service.initialize()
+    const existing = await this.repository.getSessionHeader(session.id)
+    if (existing) {
+      if (importing && existing.header.basicChatSnapshotImported) {
+        const projected = await this.service.writes.reprojectMeta(session.id)
+        if (projected?.meta && projected.metaRevision !== null) {
+          await this.events.publish({
+            type: 'session-meta-projected',
+            sessionId: session.id,
+            meta: projected.meta,
+            revision: projected.metaRevision,
+          })
+        }
+        return
+      }
+      throw new Error('Session identity already exists')
+    }
+    const now = Date.now()
+    const result = await this.service.writes.create(
+      {
+        id: session.id,
+        name: 'New Chat',
+        type: 'chat',
+        settings: session.selection,
+        ...(importing ? { basicChatSnapshotImported: true as const } : {}),
+      },
+      session.runs.flatMap((run) => [
+        run.user,
+        replyRow(
+          run.status === 'running' ? { ...run, status: 'interrupted', reply: { ...run.reply, generating: false } } : run
+        ),
+      ]),
+      now,
+      now
+    )
+    if (result.projectionError) throw result.projectionError
+    if (result.meta) {
+      await this.events.publish({
+        type: 'session-created',
+        session: result.delta.header,
+        record: result.meta,
+        revision: result.delta.revision,
+      })
+    }
+  }
+
+  async read(sessionId: string): Promise<BasicChatRead | undefined> {
+    await this.service.initialize()
+    const context = await this.repository.getSessionContextSource({ sessionId })
+    if (!context) return
+    const { provider, modelId } = context.header.settings ?? {}
+    if ((context.header.type && context.header.type !== 'chat') || !provider || !modelId) return
+    const snapshot = await this.rows.readSnapshot(sessionId)
+    if (snapshot && snapshot.revision !== context.revision) throw new Error('Session changed while reading')
+    const stored = new Map(snapshot?.rows.messages.map((row) => [row.messageId, row.message]))
+    const runs: BasicChatRun[] = []
+    for (const reply of stored.values()) {
+      const run = reply.basicChatRun
+      if (!run) continue
+      const user = stored.get(run.userId)
+      if (user) runs.push({ id: run.id, commandId: run.commandId, status: run.status, user, reply })
+    }
+    return {
+      session: { id: sessionId, selection: { provider, modelId }, runs },
+      revision: context.revision,
+      messages: context.candidateMessages,
+    }
+  }
+
+  async admit(sessionId: string, run: BasicChatRun, revision: number | null): Promise<void> {
+    if (revision === null) throw new Error('Session rows are required for basic chat')
+    await this.service.insertMessagesAtRevision(sessionId, [run.user, replyRow(run)], revision)
+  }
+
+  async checkpoint(sessionId: string, run: BasicChatRun): Promise<void> {
+    await this.service.updateMessage(sessionId, run.reply.id, (current) => {
+      if (
+        !current ||
+        current.basicChatRun?.id !== run.id ||
+        current.basicChatRun.status !== 'running' ||
+        !current.generating
+      ) {
+        throw new Error('Basic chat reply is no longer writable')
+      }
+      return {
+        ...current,
+        basicChatRun: { ...current.basicChatRun, status: run.status },
+        contentParts: run.reply.contentParts,
+        usage: run.reply.usage,
+        generating: run.reply.generating,
+        error: run.reply.error,
+      }
+    })
+  }
+
+  async recover(): Promise<void> {
+    await this.service.initialize()
+    for (const { sessionId, messageId } of await this.rows.findMessagesByStatus('generating')) {
+      const source = await this.repository.readSessionMessages({ sessionId, messageIds: [messageId] })
+      const previous = source?.messages[0]
+      const metadata = previous?.basicChatRun
+      if (!source || metadata?.status !== 'running') continue
+      await this.service.updateMessage(sessionId, messageId, (current) => {
+        if (!current) throw new Error('Basic chat reply no longer exists')
+        if (current.basicChatRun?.id !== metadata.id || current.basicChatRun.status !== 'running') return current
+        return { ...current, generating: false, basicChatRun: { ...metadata, status: 'interrupted' } }
+      })
+    }
+  }
+}

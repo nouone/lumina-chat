@@ -492,6 +492,13 @@ export const MessageSchema = z.object({
   role: z.nativeEnum(MessageRoleEnum),
   name: z.string().optional(),
   generating: z.boolean().optional(),
+  /** Main-host basic chat admission and recovery identity. Stored with the reply row. */
+  basicChatRun: z.object({
+    id: z.string(),
+    commandId: z.string(),
+    userId: z.string(),
+    status: z.enum(['running', 'completed', 'failed', 'canceled', 'interrupted']),
+  }).optional(),
   /** Remote turns play only on the requesting device, never via Desktop auto-read. */
   suppressDesktopAutoRead: z.boolean().optional(),
   /** Spoken in voice mode: the reply to this turn gets the voice-style system instruction (shared/voice-mode). */
@@ -587,6 +594,7 @@ export const ImageSourceSchema = z.discriminatedUnion('type', [
 ])
 
 export const SessionHeaderSchema = z.object({
+  basicChatSnapshotImported: z.literal(true).optional(),
   id: z.string(),
   type: SessionTypeSchema.optional(),
   name: z.string(),

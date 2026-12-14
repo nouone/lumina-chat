@@ -31,6 +31,7 @@ import DesktopKnowledgeBaseController from './knowledge-base/desktop-controller'
 import DesktopSessionAttachmentRagController from './session-attachment-rag/desktop-controller'
 import DesktopExporter from './desktop_exporter'
 import { desktopResourceFiles } from './desktop-resource-files'
+import { createNativeSessionPorts } from './native-session-ports'
 import { parseTextFileLocally } from './web_platform_utils'
 
 const log = getLogger('desktop-platform')
@@ -50,11 +51,13 @@ export default class DesktopPlatform implements Platform {
   private _sessionAttachmentRagController?: DesktopSessionAttachmentRagController
   private _imageGenerationStorage: ImageGenerationStorage | null = null
   private _sessionMetaStorage: SessionMetaStorage | null = null
+  private readonly nativeSessions: ReturnType<typeof createNativeSessionPorts> | undefined
   private _sessionRowStore: SessionRowStorePort | null = null
 
   public ipc: ElectronIPC
   constructor(ipc: ElectronIPC) {
     this.ipc = ipc
+    this.nativeSessions = ipc.nativeSessionStorage ? createNativeSessionPorts(ipc) : undefined
     this.exporter = new DesktopExporter(ipc)
     this.resourceFiles = desktopResourceFiles(ipc)
     this.builtInBrowser = new DesktopBuiltInBrowser(ipc)
@@ -157,6 +160,10 @@ export default class DesktopPlatform implements Platform {
   }
 
   public async setStoreValue(key: string, value: any) {
+    if (this.nativeSessions && key.startsWith('session:')) {
+      if (value?.id !== key.slice(8)) throw new Error('Session record identity mismatch')
+      return this.nativeSessions.records.setRecord(value)
+    }
     // Why serialize to JSON?
     // Because IndexedDB as the underlying driver can store objects directly, but errors immediately if the object contains functions or references
     let valueJson: string
@@ -173,6 +180,7 @@ export default class DesktopPlatform implements Platform {
     }
   }
   public async getStoreValue(key: string) {
+    if (this.nativeSessions && key.startsWith('session:')) return this.nativeSessions.records.getRecord(key.slice(8))
     if (this.needStoreInFile(key)) {
       return this.ipc.invoke('getStoreValue', key)
     } else {
@@ -187,6 +195,7 @@ export default class DesktopPlatform implements Platform {
     }
   }
   public async delStoreValue(key: string) {
+    if (this.nativeSessions && key.startsWith('session:')) return this.nativeSessions.records.removeRecord(key.slice(8))
     if (this.needStoreInFile(key)) {
       return this.ipc.invoke('delStoreValue', key)
     } else {
@@ -196,6 +205,7 @@ export default class DesktopPlatform implements Platform {
   public async getAllStoreValues(): Promise<{ [key: string]: any }> {
     const ret: { [key: string]: any } = {}
     await store.iterate((json, key) => {
+      if (this.nativeSessions && key.startsWith('session:')) return
       const value = typeof json === 'string' ? JSON.parse(json) : null
       ret[key] = value
     })
@@ -205,10 +215,21 @@ export default class DesktopPlatform implements Platform {
         ret[key] = value
       }
     }
+    if (this.nativeSessions) {
+      for (const id of await this.nativeSessions.records.listIds()) {
+        ret[`session:${id}`] = await this.nativeSessions.records.getRecord(id)
+      }
+    }
     return ret
   }
   public async getAllStoreKeys(): Promise<string[]> {
     const keys = await store.keys()
+    if (this.nativeSessions) {
+      const legacyKeys = keys.filter((key) => !key.startsWith('session:'))
+      const ids = await this.nativeSessions.records.listIds()
+      const ipcKeys: string[] = await this.ipc.invoke('getAllStoreKeys')
+      return [...legacyKeys, ...ids.map((id) => `session:${id}`), ...ipcKeys.filter((key) => !key.startsWith('session:'))]
+    }
     const ipcKeys: string[] = await this.ipc.invoke('getAllStoreKeys')
     return [...keys, ...ipcKeys]
   }
@@ -383,6 +404,7 @@ export default class DesktopPlatform implements Platform {
   }
 
   public getSessionMetaStorage(): SessionMetaStorage {
+    if (this.nativeSessions) return this.nativeSessions.meta
     if (!this._sessionMetaStorage) {
       this._sessionMetaStorage = new IndexedDBSessionMetaStorage()
     }
@@ -390,6 +412,7 @@ export default class DesktopPlatform implements Platform {
   }
 
   public getSessionRowStore(): SessionRowStorePort {
+    if (this.nativeSessions) return this.nativeSessions.rows
     if (!this._sessionRowStore) {
       this._sessionRowStore = new IndexedDBSessionRowStore()
     }

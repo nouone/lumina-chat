@@ -1,7 +1,16 @@
 // Disable no-unused-vars, broken for spread args
 /* eslint no-unused-vars: off */
 import { contextBridge, ipcRenderer, webUtils } from 'electron'
+import {
+  type BasicChatStorageRequest,
+  basicChatStorageArgument,
+  basicChatStorageReady,
+  basicChatStorageRequest,
+  basicChatStorageResponse,
+} from 'src/shared/basic-chat-runs'
 import type { ElectronIPC } from 'src/shared/electron-types'
+import { MAIN_SCHEDULER_ARGUMENT } from 'src/shared/inference/desktop-scheduler'
+import { NATIVE_SESSION_ARGUMENT, NATIVE_SESSION_EVENT } from 'src/shared/native-sessions'
 import { TERMINAL_CHANNELS } from 'src/shared/terminal'
 
 // export type Channels = 'ipc-example';
@@ -41,6 +50,9 @@ ipcRenderer.on('navigate-to', (_event, path: string) => {
 
 const electronHandler: ElectronIPC = {
   invoke: ipcRenderer.invoke,
+  nativeSessionStorage: process.argv.includes(NATIVE_SESSION_ARGUMENT),
+  onNativeSessionEvent: createListener(NATIVE_SESSION_EVENT),
+  mainInferenceScheduling: process.argv.includes(MAIN_SCHEDULER_ARGUMENT),
   getPathForFile: (file: File) => webUtils.getPathForFile(file),
   onSystemThemeChange: (callback: () => void) => {
     ipcRenderer.on('system-theme-updated', callback)
@@ -126,4 +138,24 @@ const electronHandler: ElectronIPC = {
   onUpdaterError: createListener('updater:error'),
 }
 
-contextBridge.exposeInMainWorld('electronAPI', electronHandler)
+if (process.argv.includes(basicChatStorageArgument)) {
+  contextBridge.exposeInMainWorld('electronAPI', {})
+  contextBridge.exposeInMainWorld(
+    'serveBasicChatStorage',
+    (handle: (request: BasicChatStorageRequest) => Promise<unknown>) => {
+      ipcRenderer.on(basicChatStorageRequest, async (_event, id: number, request: BasicChatStorageRequest) => {
+        try {
+          ipcRenderer.send(basicChatStorageResponse, id, { ok: true, value: await handle(request) })
+        } catch (error) {
+          ipcRenderer.send(basicChatStorageResponse, id, {
+            ok: false,
+            error: error instanceof Error ? error.message : String(error),
+          })
+        }
+      })
+      ipcRenderer.send(basicChatStorageReady)
+    }
+  )
+} else {
+  contextBridge.exposeInMainWorld('electronAPI', electronHandler)
+}

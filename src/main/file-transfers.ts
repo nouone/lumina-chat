@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto'
-import { link, mkdir, open, rename, unlink, type FileHandle } from 'node:fs/promises'
+import { type FileHandle, mkdir, open, rename, unlink } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
-import sanitizeFilename from 'sanitize-filename'
+import { desktopBlobStore } from './desktop-blob-store'
 
 const MAX_CHUNK = 64 * 1024
 interface Lease {
@@ -11,24 +11,23 @@ interface Lease {
   target?: string
   bytes: number
   closed?: boolean
-  exclusive?: boolean
+  resourceKey?: string
+  releaseResource?: () => void
   published?: boolean
 }
 /** Native handles belong to their requesting renderer; partial output never replaces a saved file. */
 export class FileTransfers {
   private leases = new Map<string, Lease>()
   private ownerEpochs = new Map<number, number>()
-  constructor(private readonly resourceDirectory: string) {}
+  private readonly blobs
+
+  constructor(resourceDirectory: string) {
+    this.blobs = desktopBlobStore(resourceDirectory)
+  }
   private get(owner: number, token: string) {
     const value = this.leases.get(token)
     if (!value || value.owner !== owner) throw new Error('Invalid file transfer handle')
     return value
-  }
-  private resourcePath(key: string) {
-    if (typeof key !== 'string') throw new Error('Invalid resource key')
-    const name = sanitizeFilename(key)
-    if (!name || name === '.' || name === '..') throw new Error('Invalid resource key')
-    return join(this.resourceDirectory, name)
   }
   private ownerEpoch(owner: number): number {
     return this.ownerEpochs.get(owner) ?? 0
@@ -49,7 +48,7 @@ export class FileTransfers {
   }
   async openResource(owner: number, key: string) {
     const epoch = this.ownerEpoch(owner)
-    const path = this.resourcePath(key)
+    const path = this.blobs.path(key)
     let file: FileHandle
     try {
       file = await open(path, 'r')
@@ -69,11 +68,19 @@ export class FileTransfers {
   }
   async createResource(owner: number, key: string) {
     const epoch = this.ownerEpoch(owner)
-    await mkdir(this.resourceDirectory, { recursive: true })
-    const target = this.resourcePath(key)
-    const token = await this.create(owner, target, epoch)
-    this.get(owner, token).exclusive = true
-    return token
+    const releaseResource = this.blobs.retain(key)
+    try {
+      await mkdir(this.blobs.directory, { recursive: true })
+      const target = this.blobs.path(key)
+      const token = randomUUID()
+      const path = join(dirname(target), `.chatbox-transfer-${token}.partial`)
+      const file = await open(path, 'wx')
+      await this.retainLease(token, { owner, file, path, target, bytes: 0, resourceKey: key, releaseResource }, epoch)
+      return token
+    } catch (error) {
+      releaseResource()
+      throw error
+    }
   }
   async read(owner: number, token: string, offset: number, length: number) {
     const lease = this.get(owner, token)
@@ -116,11 +123,11 @@ export class FileTransfers {
     }
     if (lease.target) {
       if (commit && !lease.published) {
-        if (lease.exclusive) await link(lease.path, lease.target)
+        if (lease.resourceKey !== undefined) await this.blobs.publish(lease.resourceKey, lease.path, true)
         else await rename(lease.path, lease.target)
         lease.published = true
       }
-      if (!lease.published || lease.exclusive) {
+      if (!lease.published || lease.resourceKey !== undefined) {
         try {
           await unlink(lease.path)
         } catch (error) {
@@ -132,6 +139,7 @@ export class FileTransfers {
         }
       }
     }
+    lease.releaseResource?.()
     this.leases.delete(token)
   }
   async closeOwner(owner: number) {
