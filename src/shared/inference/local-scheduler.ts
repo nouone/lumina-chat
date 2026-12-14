@@ -63,6 +63,13 @@ export interface SchedulerStatus {
 export interface ScheduledHandle {
   readonly id: string
   status(): SchedulerStatus
+  /**
+   * Resolves when the request transitions to running (immediately, on a
+   * later microtask, if it is already running when called). If the request
+   * is canceled before admission, the promise rejects: a canceled request
+   * will never run, so awaiters are never left hanging.
+   */
+  whenRunning(): Promise<void>
   /** Cancel the request; releases any slot/locks if running. */
   cancel(): void
   /** Durable continuation: releases the provider slot and serialization locks. */
@@ -104,6 +111,14 @@ interface SchedulerRequest {
   spec: EnqueueSpec
   state: RequestState
   enqueuedAt: number
+  /** Settled when pump() admits the request, or rejected if canceled first. */
+  admission: AdmissionGate
+}
+
+interface AdmissionGate {
+  promise: Promise<void>
+  resolve: () => void
+  reject: (reason: Error) => void
 }
 
 const DEFAULTS = {
@@ -160,6 +175,7 @@ export class InferenceScheduler {
       spec,
       state: 'queued',
       enqueuedAt: this.now(),
+      admission: this.makeAdmissionGate(),
     }
     this.requests.set(req.id, req)
     this.queue.push(req)
@@ -173,6 +189,19 @@ export class InferenceScheduler {
    */
   tick(): void {
     this.pump()
+  }
+
+  /** A fresh admission gate: settles via admit()/cancel(), never blocks unattended. */
+  private makeAdmissionGate(): AdmissionGate {
+    let resolve!: () => void
+    let reject!: (reason: Error) => void
+    const promise = new Promise<void>((res, rej) => {
+      resolve = res
+      reject = rej
+    })
+    // Keep a cancellation rejection handled even if nobody awaits it.
+    void promise.catch(() => {})
+    return { promise, resolve, reject }
   }
 
   private effectivePriority(req: SchedulerRequest): number {
@@ -202,6 +231,7 @@ export class InferenceScheduler {
 
   private admit(req: SchedulerRequest): void {
     req.state = 'running'
+    req.admission.resolve()
     const holders = this.slotHolders.get(req.spec.providerId) ?? []
     holders.push(req.id)
     this.slotHolders.set(req.spec.providerId, holders)
@@ -268,10 +298,14 @@ export class InferenceScheduler {
     return {
       id: req.id,
       status: () => scheduler.statusOf(req),
+      whenRunning: () => req.admission.promise,
       cancel() {
         if (req.state === 'done') return
         scheduler.release(req)
         req.state = 'done'
+        // Rejects only when still queued; after admission the promise has
+        // already resolved and rejecting is a no-op.
+        req.admission.reject(new Error('inference scheduler: canceled before admission'))
       },
       markContinuation() {
         if (req.state === 'done' || req.state === 'suspended') return
@@ -296,6 +330,9 @@ export class InferenceScheduler {
       resumeAfterDependent() {
         if (req.state !== 'suspended') return
         // Fresh scheduling epoch: priority applies at the request boundary.
+        // The original admission promise is stale (already resolved during
+        // the first run), so refresh the gate before re-queuing.
+        req.admission = scheduler.makeAdmissionGate()
         req.state = 'queued'
         req.enqueuedAt = scheduler.now()
         scheduler.queue.push(req)

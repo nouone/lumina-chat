@@ -287,6 +287,90 @@ describe('InferenceScheduler', () => {
     expect(queued.state).toBe('running')
   })
 
+  it('whenRunning: resolves on a later microtask when already admitted at call time', async () => {
+    const now = 0
+    const scheduler = makeScheduler(() => now)
+    const handle = scheduler.enqueue({ priority: 'interactive', providerId: 'basalt' })
+    expect(handle.status().state).toBe('running')
+    // A promise settled synchronously at enqueue still resolves on a
+    // microtask when awaited; never blocks.
+    await expect(handle.whenRunning()).resolves.toBeUndefined()
+  })
+
+  it('whenRunning: resolves once a slot frees for a queued request', async () => {
+    const now = 0
+    const scheduler = makeScheduler(() => now)
+    const first = scheduler.enqueue({ priority: 'interactive', providerId: 'basalt' })
+    const second = scheduler.enqueue({ priority: 'judge', providerId: 'basalt' })
+    expect(first.status().state).toBe('running')
+    expect(second.status().state).toBe('queued')
+
+    let admitted = false
+    const running = second.whenRunning().then(() => {
+      admitted = true
+    })
+    expect(admitted).toBe(false)
+
+    first.markTerminated()
+    await running
+    expect(admitted).toBe(true)
+    expect(second.status().state).toBe('running')
+  })
+
+  it('whenRunning: rejects when a queued request is canceled before admission', async () => {
+    const now = 0
+    const scheduler = makeScheduler(() => now)
+    scheduler.enqueue({ priority: 'interactive', providerId: 'basalt' })
+    const queued = scheduler.enqueue({ priority: 'judge', providerId: 'basalt' })
+    expect(queued.status().state).toBe('queued')
+
+    const running = queued.whenRunning()
+    queued.cancel()
+    await expect(running).rejects.toThrow(/canceled before admission/)
+
+    // Calling whenRunning() after cancellation rejects immediately too.
+    await expect(queued.whenRunning()).rejects.toThrow(/canceled before admission/)
+  })
+
+  it('whenRunning: cancellation without an awaiter does not cause unhandled rejections', () => {
+    const now = 0
+    const scheduler = makeScheduler(() => now)
+    const handle = scheduler.enqueue({ priority: 'interactive', providerId: 'basalt' })
+    // Never await whenRunning(); cancel must still settle the promise.
+    handle.cancel()
+    expect(handle.status().state).toBe('done')
+  })
+
+  it('whenRunning: resumeAfterDependent refreshes the gate; stays pending until the slot frees', async () => {
+    const now = 0
+    const scheduler = makeScheduler(() => now)
+    const parent = scheduler.enqueue({ priority: 'interactive', providerId: 'basalt' })
+    expect(parent.status().state).toBe('running')
+
+    // Suspend the parent (releases its slot) and enqueue the dependent child,
+    // which starts running and holds the provider slot.
+    const child = parent.suspendForDependent({ priority: 'judge', providerId: 'basalt' })
+    expect(child.status().state).toBe('running')
+    expect(parent.status().state).toBe('suspended')
+
+    // Resume the parent while the child still holds the slot: the parent
+    // re-queues instead of being immediately re-admitted, so the refreshed
+    // gate must stay pending until the slot frees.
+    parent.resumeAfterDependent()
+    expect(parent.status().state).toBe('queued')
+
+    let admitted = false
+    const running = parent.whenRunning().then(() => {
+      admitted = true
+    })
+    expect(admitted).toBe(false)
+
+    child.markTerminated()
+    await running
+    expect(admitted).toBe(true)
+    expect(parent.status().state).toBe('running')
+  })
+
   it('bounded queue rejects enqueue when full', () => {
     const now = 0
     const scheduler = new InferenceScheduler({ maxQueued: 1, now: () => now })
