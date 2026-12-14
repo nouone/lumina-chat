@@ -839,6 +839,52 @@ describe('reasoning-control', () => {
     expect(getReasoningControlLevel(ModelProviderEnum.OpenRouter, modelInfo, options)).toBe('high')
   })
 
+  it('recognizes GLM reasoning models on OpenRouter by id and by registry capability', () => {
+    // Registry metadata (the Judge resolves the stored model list) declares reasoning.
+    const registryGlm: ProviderModelInfo = {
+      modelId: 'z-ai/glm-5.3',
+      capabilities: ['tool_use', 'reasoning'],
+    }
+    // Id-only info (no stored entry to enrich) must still match the GLM family pattern.
+    const idOnlyGlm: ProviderModelInfo = { modelId: 'z-ai/glm-5.3' }
+
+    for (const modelInfo of [registryGlm, idOnlyGlm]) {
+      expect(getReasoningControlCapabilities(ModelProviderEnum.OpenRouter, modelInfo)).toEqual({
+        supported: true,
+        kind: 'openrouter-reasoning',
+      })
+      expect(getReasoningControlOptions(ModelProviderEnum.OpenRouter, modelInfo).map((o) => o.level)).toEqual([
+        'default',
+        'off',
+        'low',
+        'medium',
+        'high',
+      ])
+    }
+
+    const lowOptions = getReasoningProviderOptions(ModelProviderEnum.OpenRouter, registryGlm, 'low')
+    expect(lowOptions?.openrouter).toEqual({ reasoning: { effort: 'low', exclude: false } })
+    expect(getReasoningControlLevel(ModelProviderEnum.OpenRouter, registryGlm, lowOptions)).toBe('low')
+    const highOptions = getReasoningProviderOptions(ModelProviderEnum.OpenRouter, idOnlyGlm, 'high')
+    expect(highOptions?.openrouter).toEqual({ reasoning: { effort: 'high', exclude: false } })
+  })
+
+  it('recognizes any OpenRouter model whose registry entry declares reasoning capability', () => {
+    const modelInfo: ProviderModelInfo = {
+      modelId: 'some-provider/some-new-reasoning-model',
+      capabilities: ['reasoning'],
+    }
+    expect(getReasoningControlCapabilities(ModelProviderEnum.OpenRouter, modelInfo)).toEqual({
+      supported: true,
+      kind: 'openrouter-reasoning',
+    })
+    // A non-reasoning OpenRouter model keeps no control.
+    expect(
+      getReasoningControlCapabilities(ModelProviderEnum.OpenRouter, { modelId: 'plain/model', capabilities: [] })
+        .supported
+    ).toBe(false)
+  })
+
   it('uses OpenRouter enabled=false rather than unsupported minimal effort for off state', () => {
     const modelInfo: ProviderModelInfo = {
       modelId: 'deepseek/deepseek-v4-pro',

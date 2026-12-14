@@ -171,6 +171,11 @@ const GROK_REASONING_EFFORT_MODELS = [
   /(?:^|\/)grok-4-fast(?:-reasoning)?(?:-latest)?$/i,
   /(?:^|\/)grok-4-1-fast(?:-reasoning)?(?:-latest)?$/i,
 ]
+// GLM (z-ai) family: the model registry declares GLM models reasoning-capable, and
+// OpenRouter accepts its unified `reasoning: { effort }` parameter for them. The id
+// pattern is a fallback for model info without registry metadata (e.g. Judge model
+// lookups that miss the stored model list); new point releases need no pattern update.
+const GLM_REASONING_MODELS = [/(?:^|\/)glm-\d/i]
 
 function matchesAny(modelId: string, patterns: RegExp[]): boolean {
   return patterns.some((pattern) => pattern.test(modelId))
@@ -1113,6 +1118,10 @@ function getGoogleOffThinkingConfig(modelId: string): NonNullable<ProviderOption
 
 function isOpenRouterReasoningModel(model: ProviderModelInfo | null | undefined): boolean {
   if (!model?.modelId) return false
+  // The model registry stamps reasoning capability from the OpenRouter catalog. Trust
+  // it so any catalog-declared reasoning model (e.g. z-ai/glm-5.x) gets the control
+  // without a per-family pattern.
+  if (model.capabilities?.includes('reasoning')) return true
   if (isDeepSeekReasoningModel(model.modelId)) return true
   if (isGptEffortModel(model.modelId)) return true
   return matchesAny(model.modelId, [
@@ -1124,6 +1133,7 @@ function isOpenRouterReasoningModel(model: ProviderModelInfo | null | undefined)
     // o1-preview/o1-mini reject the direct reasoning_effort param, but OpenRouter maps
     // its own reasoning options per model, so they keep reasoning controls there.
     ...OPENAI_NO_EFFORT_PARAM_MODELS,
+    ...GLM_REASONING_MODELS,
   ])
 }
 
