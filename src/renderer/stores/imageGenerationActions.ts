@@ -14,6 +14,7 @@ import { currentBlobStorage } from '@/adapters/CurrentBlobStorage'
 import { normalizePlausibleModel, normalizePlausibleProvider } from '@/analytics/plausible'
 import { getLogger } from '@/lib/utils'
 import { getEsrganPreferences } from '@/packages/esrgan-preferences'
+import { createHostAwareImageModel } from '@/packages/host-image-generation'
 import { getImageModelCapabilities } from '@/packages/image-model-catalog'
 import { imageProgressSupport, upscaleProviderImage } from '@/packages/image-progress'
 import { startInferenceRequest } from '@/packages/inference-scheduling'
@@ -49,11 +50,16 @@ export function getImageGenerationService(): ImageGenerationService {
         poll: (taskId, signal) => pollImageTask(taskId, getLicenseKey(), signal),
       },
       createModel: async (model) =>
-        getModel(
-          { provider: model.provider, modelId: model.modelId },
-          settingsStore.getState().getSettings(),
-          await platform.getConfig(),
-          await createModelDependencies()
+        // Host-aware construction: the credential-bearing paint runs behind the
+        // named main operation when the desktop scheduler is active, otherwise
+        // the current renderer path resolves it from global settings.
+        createHostAwareImageModel({ provider: model.provider, modelId: model.modelId }, async () =>
+          getModel(
+            { provider: model.provider, modelId: model.modelId },
+            settingsStore.getState().getSettings(),
+            await platform.getConfig(),
+            await createModelDependencies()
+          )
         ),
       resolveReferenceImage: async (key) => (await createModelDependencies()).storage.getImage(key),
       validateRequest: async (params, signal) => {

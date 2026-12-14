@@ -1,4 +1,4 @@
-import { BASIC_CHAT_RUNS } from '@shared/basic-chat-runs'
+import { BASIC_CHAT_RUNS, basicChatImagePaintProgress } from '@shared/basic-chat-runs'
 import { resolveProviderConcurrency } from '@shared/inference/provider-concurrency'
 import { app, ipcMain, type WebContents } from 'electron'
 import { createModel } from './adapters'
@@ -45,13 +45,20 @@ export function registerBasicChatRunHandlers(
       .then(getService)
       .catch(() => log.error('Could not initialize basic chat session storage'))
 
-    for (const operation of ['create', 'send', 'read', 'cancel', 'auxiliary'] as const) {
+    for (const operation of ['create', 'send', 'read', 'cancel', 'auxiliary', 'imagePaint'] as const) {
       ipcMain.handle(BASIC_CHAT_RUNS[operation], async (event, raw: unknown) => {
         const owner = getOwner()
         if (!owner || event.sender !== owner || event.senderFrame !== owner.mainFrame) {
           throw new Error('Basic chat runs are only available to the main application window.')
         }
-        return (await getService())[operation](raw)
+        const service = await getService()
+        if (operation === 'imagePaint') {
+          // In-flight paint images ride a push event bound to the initiating owner.
+          return service.imagePaint(raw, (progress) => {
+            if (!event.sender.isDestroyed()) event.sender.send(basicChatImagePaintProgress, progress)
+          })
+        }
+        return service[operation](raw)
       })
     }
   }

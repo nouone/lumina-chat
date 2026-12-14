@@ -35,9 +35,12 @@ afterEach(() => {
 async function setup(
   chatStream: (prompt: ModelMessage[], options: ChatStreamOptions) => AsyncGenerator<ModelStreamPart>,
   concurrency = 1,
-  resolveAuxiliarySelection?: (
-    purpose: BasicChatAuxiliaryPurpose
-  ) => { provider: string; modelId: string } | undefined
+  resolveAuxiliarySelection?: (purpose: BasicChatAuxiliaryPurpose) => { provider: string; modelId: string } | undefined,
+  paint: (
+    params: { prompt: string; images?: { imageUrl: string }[]; num: number; aspectRatio?: string },
+    signal?: AbortSignal,
+    callback?: (picBase64: string) => void | Promise<void>
+  ) => Promise<string[]> = async () => ['data:image/png;base64,AAAA']
 ) {
   vi.stubGlobal('indexedDB', new IDBFactory())
   function openRows() {
@@ -59,7 +62,7 @@ async function setup(
   closeConnections.push(() => transcript.dispose())
   const scheduler = new InferenceScheduler()
   const enqueues = vi.spyOn(scheduler, 'enqueue')
-  const resolve = vi.fn(async () => ({ model: { chatStream }, concurrency }))
+  const resolve = vi.fn(async () => ({ model: { chatStream, paint }, concurrency }))
   const report = vi.fn()
   const service = new BasicChatRunService(store, scheduler, resolve, report, resolveAuxiliarySelection)
   const session = await service.create(selection)
@@ -523,6 +526,94 @@ describe('main-host basic chat', () => {
       })
     ).rejects.toThrow('Auxiliary generation failed')
     expect(failing.report).toHaveBeenCalledOnce()
+  })
+
+  it('runs an image paint operation on one permit and forwards in-flight progress', async () => {
+    const paint = vi.fn(
+      async (
+        _params: { prompt: string; images?: { imageUrl: string }[]; num: number; aspectRatio?: string },
+        _signal: AbortSignal | undefined,
+        onProgress: ((picBase64: string) => void | Promise<void>) | undefined
+      ) => {
+        await onProgress?.('data:image/png;base64,PROGRESS')
+        return ['data:image/png;base64,FINAL']
+      }
+    )
+    const { service, enqueues, resolve, report } = await setup(async function* () {}, 1, undefined, paint)
+    const operationId = randomUUID()
+    const progress = vi.fn()
+    const result = await service.imagePaint(
+      {
+        operationId,
+        selection,
+        prompt: 'a blue bird',
+        referenceImages: ['data:image/png;base64,REF'],
+        num: 1,
+        aspectRatio: '1:1',
+      },
+      progress
+    )
+    expect(result).toEqual({ id: operationId, images: ['data:image/png;base64,FINAL'] })
+    expect(progress).toHaveBeenCalledWith({ operationId, image: 'data:image/png;base64,PROGRESS' })
+    expect(resolve).toHaveBeenCalledWith(selection)
+    expect(report).not.toHaveBeenCalled()
+    expect(enqueues).toHaveBeenCalledOnce()
+    expect(enqueues.mock.calls[0][0]).toMatchObject({
+      priority: 'interactive',
+      providerId: selection.provider,
+      model: selection.modelId,
+    })
+    expect(enqueues.mock.calls[0][0].sessionKey).toBe(`image-${operationId}`)
+    expect(enqueues.mock.results[0].value.status().state).toBe('done')
+    const [paintParams, signal, callback] = paint.mock.calls[0]
+    expect(paintParams).toEqual({
+      prompt: 'a blue bird',
+      images: [{ imageUrl: 'data:image/png;base64,REF' }],
+      num: 1,
+      aspectRatio: '1:1',
+    })
+    expect(signal).toBeInstanceOf(AbortSignal)
+    expect(typeof callback).toBe('function')
+  })
+
+  it('cancels an in-flight image paint and releases its permit', async () => {
+    const paint = vi.fn(
+      (
+        _params: { prompt: string; images?: { imageUrl: string }[]; num: number; aspectRatio?: string },
+        signal?: AbortSignal
+      ) =>
+        new Promise<string[]>((_resolve, reject) => {
+          signal?.addEventListener('abort', () => reject(new Error('provider transport aborted')), { once: true })
+        })
+    )
+    const { service, enqueues } = await setup(async function* () {}, 1, undefined, paint)
+    const operationId = randomUUID()
+    const pending = service.imagePaint({ operationId, selection, prompt: 'a blue bird', num: 1 })
+    await vi.waitFor(() => expect(paint).toHaveBeenCalled())
+    expect(service.cancel(operationId)).toBe(true)
+    await expect(pending).rejects.toThrow('Image generation canceled')
+    expect(enqueues).toHaveBeenCalledOnce()
+    expect(enqueues.mock.results[0].value.status().state).toBe('done')
+    await vi.waitFor(() => expect(service.hasActiveRuns()).toBe(false))
+  })
+
+  it('reports safe failure categories and rejects invalid paint commands', async () => {
+    const failing = await setup(
+      async function* () {},
+      1,
+      undefined,
+      async () => {
+        throw new Error('provider returned 401')
+      }
+    )
+    await expect(failing.service.imagePaint({ selection, prompt: 'a blue bird', num: 1 })).rejects.toThrow(
+      'Image generation failed'
+    )
+    expect(failing.report).toHaveBeenCalledOnce()
+
+    const invalid = await setup(async function* () {})
+    await expect(invalid.service.imagePaint({ selection, prompt: '   ', num: 1 })).rejects.toThrow()
+    expect(invalid.resolve).not.toHaveBeenCalled()
   })
 })
 

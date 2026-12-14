@@ -5,6 +5,7 @@ import type {
   BasicChatAuxiliaryCommand,
   BasicChatAuxiliaryPurpose,
   BasicChatAuxiliaryResult,
+  BasicChatImagePaintResult,
   BasicChatRun,
   BasicChatSelection,
   BasicChatSession,
@@ -90,6 +91,20 @@ const auxiliaryPriority: Record<BasicChatAuxiliaryPurpose, 'interactive' | 'sche
   ocr: 'interactive',
 }
 
+const imagePaintCommandSchema = z
+  .object({
+    operationId: readId.optional(),
+    selection: selectionSchema,
+    prompt: z
+      .string()
+      .max(10_000)
+      .refine((prompt) => Boolean(prompt.trim())),
+    referenceImages: z.array(z.string().max(10_000_000)).max(8).optional(),
+    num: z.number().int().min(1).max(8),
+    aspectRatio: z.string().max(32).optional(),
+  })
+  .strict()
+
 function buildAuxiliaryTools(tools: NonNullable<BasicChatAuxiliaryCommand['tools']>): ToolSet {
   const toolset: ToolSet = {}
   for (const tool of tools) {
@@ -102,7 +117,7 @@ function buildAuxiliaryTools(tools: NonNullable<BasicChatAuxiliaryCommand['tools
 }
 
 interface BasicChatProvider {
-  model: Pick<ModelInterface, 'chatStream'>
+  model: Pick<ModelInterface, 'chatStream' | 'paint'>
   concurrency: number
 }
 
@@ -231,7 +246,7 @@ export class BasicChatRunService {
       const stream = provider.model.chatStream(
         // Roles and content shapes are already zod-validated; the generic map
         // result needs the discriminated ModelMessage union as its target type.
-        command.messages.map(({ role, content }): ModelMessage => ({ role, content } as ModelMessage)),
+        command.messages.map(({ role, content }): ModelMessage => ({ role, content }) as ModelMessage),
         {
           sessionId: command.sessionId,
           signal: controller.signal,
@@ -276,6 +291,67 @@ export class BasicChatRunService {
       // Failures reach the caller as safe categories only; detail goes to the host log.
       this.reportError(error)
       throw new Error('Auxiliary generation failed')
+    } finally {
+      controller.signal.removeEventListener('abort', cancelQueued)
+      this.active.delete(operationId)
+      handle?.markTerminated()
+    }
+  }
+
+  /**
+   * Runs one credential-bearing image paint on the main side. The operation
+   * takes one scheduler permit like an admitted run; cancellation propagates
+   * to the provider transport and in-flight images reach the caller through
+   * onProgress as they complete. Only portable request data crosses the
+   * boundary; reference resolution, persistence, progress projection and
+   * resumption stay with the owning image service.
+   */
+  async imagePaint(
+    raw: unknown,
+    onProgress: (event: { operationId: string; image: string }) => void = () => {}
+  ): Promise<BasicChatImagePaintResult> {
+    const command = imagePaintCommandSchema.parse(raw)
+    const operationId = command.operationId ?? randomUUID()
+    const provider = await this.resolveProvider(command.selection)
+    const controller = new AbortController()
+    this.active.set(operationId, controller)
+    let handle: ReturnType<InferenceScheduler['enqueue']> | undefined
+    const cancelQueued = () => {
+      if (handle?.status().state === 'queued') handle.cancel()
+    }
+    try {
+      this.scheduler.registerProvider(command.selection.provider, { concurrency: provider.concurrency })
+      handle = this.scheduler.enqueue({
+        priority: 'interactive',
+        providerId: command.selection.provider,
+        model: command.selection.modelId,
+        sessionKey: `image-${operationId}`,
+      })
+      controller.signal.addEventListener('abort', cancelQueued, { once: true })
+      await handle.whenRunning()
+      controller.signal.throwIfAborted()
+      const images = await provider.model.paint(
+        {
+          prompt: command.prompt,
+          ...(command.referenceImages?.length
+            ? { images: command.referenceImages.map((imageUrl) => ({ imageUrl })) }
+            : {}),
+          num: command.num,
+          ...(command.aspectRatio ? { aspectRatio: command.aspectRatio } : {}),
+        },
+        controller.signal,
+        (picBase64) => {
+          if (controller.signal.aborted) return
+          onProgress({ operationId, image: picBase64 })
+        }
+      )
+      controller.signal.throwIfAborted()
+      return { id: operationId, images }
+    } catch (error) {
+      if (controller.signal.aborted) throw new Error('Image generation canceled')
+      // Failures reach the caller as safe categories only; detail goes to the host log.
+      this.reportError(error)
+      throw new Error('Image generation failed')
     } finally {
       controller.signal.removeEventListener('abort', cancelQueued)
       this.active.delete(operationId)

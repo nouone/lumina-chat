@@ -812,3 +812,125 @@ describe('ImageGenerationService', () => {
     expect(f.submit).toHaveBeenCalledTimes(2)
   })
 })
+
+describe('ImageGenerationService across the main/renderer boundary', () => {
+  type BoundaryPaintParams = {
+    prompt: string
+    images?: { imageUrl: string }[]
+    num: number
+    aspectRatio?: string
+  }
+  type BoundaryPaintCallback = (picBase64: string) => void | Promise<void>
+
+  it('resolves references and persists boundary outputs as owned blobs', async () => {
+    const boundaryPaint = vi.fn(
+      async (
+        _params: BoundaryPaintParams,
+        _signal: AbortSignal | undefined,
+        callback: BoundaryPaintCallback | undefined
+      ) => {
+        // The callback streams the first image as it completes; the result list
+        // carries every image, matching the service's callback/results contract.
+        await callback?.('data:image/png;base64,PROGRESS')
+        return ['data:image/png;base64,PROGRESS', 'data:image/png;base64,FINAL']
+      }
+    )
+    const createModel = vi.fn(async () => ({ paint: boundaryPaint }))
+    const f = fixture({ createModel })
+    f.blobs.set('picture:image-creator-ref:ref-1', 'data:image/png;base64,REF')
+    const handle = await f.service.start({
+      ...params,
+      model: { provider: 'openai', modelId: 'gpt-image-1' },
+      referenceImages: ['picture:image-creator-ref:ref-1'],
+      imageGenerateNum: 2,
+    })
+    await expect(handle.completion).resolves.toMatchObject({
+      status: 'done',
+      generatedImages: [expect.stringMatching(/^picture:image-gen:/), expect.stringMatching(/^picture:image-gen:/)],
+    })
+    expect(createModel).toHaveBeenCalledWith({ provider: 'openai', modelId: 'gpt-image-1' })
+    expect(boundaryPaint).toHaveBeenCalledWith(
+      expect.objectContaining({
+        prompt: 'a blue bird',
+        num: 2,
+        images: [{ imageUrl: 'data:image/png;base64,REF' }],
+      }),
+      expect.any(AbortSignal),
+      expect.any(Function)
+    )
+    expect([...f.blobs.values()]).toContain('data:image/png;base64,PROGRESS')
+    expect([...f.blobs.values()]).toContain('data:image/png;base64,FINAL')
+    expect(f.submit).not.toHaveBeenCalled()
+    expect(f.poll).not.toHaveBeenCalled()
+  })
+
+  it('runs one provider job per attempt when a boundary run is canceled and retried', async () => {
+    const signals: AbortSignal[] = []
+    let attempt = 0
+    const boundaryPaint = vi.fn(
+      async (
+        _params: BoundaryPaintParams,
+        signal: AbortSignal | undefined,
+        callback: BoundaryPaintCallback | undefined
+      ) => {
+        attempt += 1
+        if (signal) signals.push(signal)
+        if (attempt === 1) {
+          await new Promise<void>((_resolve, reject) => {
+            signal?.addEventListener('abort', () => reject(new Error('provider transport aborted')), { once: true })
+          })
+        }
+        await callback?.('data:image/png;base64,FINAL')
+        return ['data:image/png;base64,FINAL']
+      }
+    )
+    const f = fixture({ createModel: async () => ({ paint: boundaryPaint }) })
+    const handle = await f.service.start({ ...params, model: { provider: 'openai', modelId: 'gpt-image-1' } })
+    await vi.waitFor(() => expect(boundaryPaint).toHaveBeenCalled())
+    expect(f.submit).not.toHaveBeenCalled()
+    await f.service.cancel()
+    await expect(handle.completion).resolves.toMatchObject({
+      status: 'error',
+      error: 'Image generation was cancelled.',
+    })
+    expect(signals[0]?.aborted).toBe(true)
+    const retry = await f.service.retry(handle.recordId)
+    await expect(retry.completion).resolves.toMatchObject({ status: 'done' })
+    expect(boundaryPaint).toHaveBeenCalledTimes(2)
+    expect(signals[1]?.aborted).toBe(false)
+    expect(f.submit).not.toHaveBeenCalled()
+    expect(f.poll).not.toHaveBeenCalled()
+    expect(f.records.get(handle.recordId)?.generatedImages).toHaveLength(1)
+  })
+
+  it('records boundary paint failures and retries without a duplicate provider job', async () => {
+    let attempt = 0
+    const boundaryPaint = vi.fn(
+      async (
+        _params: BoundaryPaintParams,
+        _signal: AbortSignal | undefined,
+        callback: BoundaryPaintCallback | undefined
+      ) => {
+        attempt += 1
+        if (attempt === 1) throw Object.assign(new Error('provider returned 401'), { code: 401 })
+        await callback?.('data:image/png;base64,FINAL')
+        return ['data:image/png;base64,FINAL']
+      }
+    )
+    const f = fixture({ createModel: async () => ({ paint: boundaryPaint }) })
+    const handle = await f.service.start({ ...params, model: { provider: 'openai', modelId: 'gpt-image-1' } })
+    await expect(handle.completion).resolves.toMatchObject({
+      status: 'error',
+      error: 'provider returned 401',
+      errorCode: 401,
+    })
+    const retry = await f.service.retry(handle.recordId)
+    await expect(retry.completion).resolves.toMatchObject({
+      status: 'done',
+      generatedImages: [expect.stringContaining('picture:image-gen:')],
+    })
+    expect(boundaryPaint).toHaveBeenCalledTimes(2)
+    expect(f.submit).not.toHaveBeenCalled()
+    expect(f.poll).not.toHaveBeenCalled()
+  })
+})

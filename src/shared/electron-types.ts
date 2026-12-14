@@ -20,8 +20,14 @@ export interface ElectronIPC {
     callback: (event: import('./provider-connection').ModelConnectionProgress) => void
   ) => () => void
   nativeSessionStorage?: boolean
-  onNativeSessionEvent?: (callback: (event: import('@chatbox/core/application/session').SessionApplicationEvent) => void) => () => void
+  onNativeSessionEvent?: (
+    callback: (event: import('@chatbox/core/application/session').SessionApplicationEvent) => void
+  ) => () => void
   mainInferenceScheduling?: boolean
+  /** In-flight images of a main-host image paint, bound to the initiating operation. */
+  onImagePaintProgress?: (
+    callback: (event: import('./basic-chat-runs').BasicChatImagePaintProgressEvent) => void
+  ) => () => void
   onLocalChatApiRequest: (handler: (call: LocalChatCall) => Promise<LocalChatResult>) => () => void
   invoke: (channel: string, ...args: any[]) => Promise<any>
   getPathForFile: (file: File) => string

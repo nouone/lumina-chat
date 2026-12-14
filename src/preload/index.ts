@@ -3,16 +3,17 @@
 import { contextBridge, ipcRenderer, webUtils } from 'electron'
 import {
   type BasicChatStorageRequest,
+  basicChatImagePaintProgress,
   basicChatStorageArgument,
   basicChatStorageReady,
   basicChatStorageRequest,
   basicChatStorageResponse,
 } from 'src/shared/basic-chat-runs'
 import { DESKTOP_SETTINGS } from 'src/shared/desktop-settings'
-import { MODEL_CONNECTION_PROGRESS } from 'src/shared/provider-connection'
 import type { ElectronIPC } from 'src/shared/electron-types'
 import { MAIN_SCHEDULER_ARGUMENT } from 'src/shared/inference/desktop-scheduler'
 import { NATIVE_SESSION_ARGUMENT, NATIVE_SESSION_EVENT } from 'src/shared/native-sessions'
+import { MODEL_CONNECTION_PROGRESS } from 'src/shared/provider-connection'
 import { TERMINAL_CHANNELS } from 'src/shared/terminal'
 
 // export type Channels = 'ipc-example';
@@ -57,6 +58,7 @@ const electronHandler: ElectronIPC = {
   nativeSessionStorage: process.argv.includes(NATIVE_SESSION_ARGUMENT),
   onNativeSessionEvent: createListener(NATIVE_SESSION_EVENT),
   mainInferenceScheduling: process.argv.includes(MAIN_SCHEDULER_ARGUMENT),
+  onImagePaintProgress: createListener(basicChatImagePaintProgress),
   getPathForFile: (file: File) => webUtils.getPathForFile(file),
   onSystemThemeChange: (callback: () => void) => {
     ipcRenderer.on('system-theme-updated', callback)

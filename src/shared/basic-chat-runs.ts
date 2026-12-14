@@ -6,6 +6,7 @@ export const BASIC_CHAT_RUNS = {
   read: 'basic-chat:read',
   cancel: 'basic-chat:cancel',
   auxiliary: 'basic-chat:auxiliary',
+  imagePaint: 'basic-chat:image-paint',
 } as const
 
 export interface BasicChatSelection {
@@ -37,9 +38,7 @@ export interface BasicChatSession {
 export type BasicChatAuxiliaryPurpose = 'autoTitle' | 'summary' | 'commandAssessment' | 'ocr'
 
 /** Portable content part for an auxiliary prompt: text, or image data for OCR. */
-export type BasicChatAuxiliaryContentPart =
-  | { type: 'text'; text: string }
-  | { type: 'image'; image: string }
+export type BasicChatAuxiliaryContentPart = { type: 'text'; text: string } | { type: 'image'; image: string }
 
 export interface BasicChatAuxiliaryTool {
   name: string
@@ -65,6 +64,32 @@ export interface BasicChatAuxiliaryResult {
   id: string
   text: string
   toolCalls: { toolName: string; args: unknown }[]
+}
+
+/** A credential-bearing image paint request admitted by the desktop host. */
+export interface BasicChatImagePaintCommand {
+  /** Stable per-operation identity; when absent the host mints one. Cancel uses it. */
+  operationId?: string
+  /** Explicit provider/model selection for the image paint. */
+  selection: BasicChatSelection
+  prompt: string
+  /** Portable reference-image data admitted by the caller (data URLs). */
+  referenceImages?: string[]
+  num: number
+  aspectRatio?: string
+}
+
+export interface BasicChatImagePaintResult {
+  id: string
+  images: string[]
+}
+
+export const basicChatImagePaintProgress = 'basic-chat:image-paint-progress'
+
+/** One in-flight paint image forwarded to the initiating window during an operation. */
+export interface BasicChatImagePaintProgressEvent {
+  operationId: string
+  image: string
 }
 
 export interface BasicChatRead {
