@@ -72,3 +72,8 @@
 
 - v1 is whole-run rewind only, available when the run is not active, desktop only.
 - Later if needed: per-edit rewind, "Rewind to here", reverse-diff preview, "Not rewindable" labels for shell side effects.
+
+## Slice 5 handoff — Restart recovery
+
+- Finding (from an earlier pass whose commit was lost): the run ledger records tool admission durably, but generic tool completion is not independently durable. After a restart, a tool that ran but whose result wasn't saved can't be told apart from one that never ran.
+- Exact next step (5b): a test with a fake non-idempotent tool that is cut off between intent, effect and result, then restarted. It must never run the tool a second time. Where the effect is unknown, mark the call "Outcome unknown" and block ordinary resume past it.
