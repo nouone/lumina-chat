@@ -3,6 +3,7 @@ import type { KeyValueStoragePort } from '@chatbox/core/ports'
 import { resolveProviderConcurrency } from '@shared/inference/provider-concurrency'
 import { app, ipcMain, type WebContents } from 'electron'
 import { createModel } from './adapters'
+import { createBasicChatInferenceReservation } from './basic-chat-inference-reservation'
 import { BasicChatPromptPreparer, createBasicChatPromptHostRepository } from './basic-chat-prompt-preparation'
 import { BasicChatRunService } from './basic-chat-run-service'
 import { openBasicChatStorage } from './basic-chat-session-storage'
@@ -64,7 +65,28 @@ export function registerBasicChatRunHandlers(
                   memoryStateToken: settings.memoryStateToken,
                 },
               })
-            }
+            },
+            // Compaction dependencies: committed global settings for policy and
+            // summary defaults, the summary selection chain (minus the remote
+            // fast model, which main cannot read), and the ledger-shaped
+            // summary reservation.
+            () => desktopSettings.readForOperation().settings,
+            (sessionSettings) => {
+              const { settings } = desktopSettings.readForOperation()
+              const naming = settings.threadNamingModel
+              if (naming?.provider && naming?.model) {
+                return { provider: naming.provider, modelId: naming.model }
+              }
+              if (sessionSettings.provider && sessionSettings.modelId) {
+                return { provider: sessionSettings.provider, modelId: sessionSettings.modelId }
+              }
+              const defaultModel = settings.defaultChatModel
+              if (defaultModel?.provider && defaultModel?.model) {
+                return { provider: defaultModel.provider, modelId: defaultModel.model }
+              }
+              throw new Error('No summary model is configured')
+            },
+            createBasicChatInferenceReservation(basicChatMemoryStorage())
           )
           return service
         })
@@ -80,7 +102,7 @@ export function registerBasicChatRunHandlers(
       .then(getService)
       .catch(() => log.error('Could not initialize basic chat session storage'))
 
-    for (const operation of ['create', 'send', 'read', 'cancel', 'auxiliary', 'imagePaint'] as const) {
+    for (const operation of ['create', 'send', 'read', 'cancel', 'auxiliary', 'imagePaint', 'compact'] as const) {
       ipcMain.handle(BASIC_CHAT_RUNS[operation], async (event, raw: unknown) => {
         const owner = getOwner()
         if (!owner || event.sender !== owner || event.senderFrame !== owner.mainFrame) {

@@ -116,7 +116,7 @@ const SESSION_FACT_LIMIT = 256
 const NO_REQUEST_OVERHEAD: RequestOverheadTokens = { toolTokens: 0, extraSystemTokens: 0 }
 
 /** The context a compaction left: valid only while the active path still ends past that summary. */
-interface CompactedSize {
+export interface CompactedSize {
   tokens: number
   threadId: string
   summaryMessageId: string | undefined
@@ -142,6 +142,14 @@ export class CompactionService {
 
   isInProgress(sessionId: string): boolean {
     return this.ongoing.has(sessionId)
+  }
+
+  /**
+   * Restores a persisted post-compaction baseline after a host restart, so the
+   * next automatic check waits for growth past it instead of re-triggering.
+   */
+  restoreCompactedSize(sessionId: string, size: CompactedSize): void {
+    remember(this.compactedSizes, sessionId, size)
   }
 
   /**

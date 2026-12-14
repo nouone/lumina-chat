@@ -1,3 +1,11 @@
+import type { CompactionServiceResult } from '@chatbox/core/application/context'
+import type {
+  SessionContextRequest,
+  SessionContextSource,
+} from '@chatbox/core/ports'
+import type { SessionCompactionOperation } from '@chatbox/core/ports/session-structure-command'
+import type { SessionHeaderRead } from '@chatbox/core/ports/session-row-repository'
+import type { CompactionQueueEntry } from '@chatbox/core/domain/settings/settings-schema'
 import type { Message, SessionSettings } from './types'
 
 export const BASIC_CHAT_RUNS = {
@@ -7,6 +15,7 @@ export const BASIC_CHAT_RUNS = {
   cancel: 'basic-chat:cancel',
   auxiliary: 'basic-chat:auxiliary',
   imagePaint: 'basic-chat:image-paint',
+  compact: 'basic-chat:compact',
 } as const
 
 export interface BasicChatSelection {
@@ -66,6 +75,46 @@ export interface BasicChatAuxiliaryResult {
   id: string
   text: string
   toolCalls: { toolName: string; args: unknown }[]
+  /** Reported usage when the provider returned it; otherwise the charge stays at the reservation. */
+  usage?: Message['usage']
+}
+
+/** A compaction request admitted by the desktop host. */
+export interface BasicChatCompactionCommand {
+  sessionId: string
+  /** Stable per-request identity; reused as the queued entry id when the session is busy. */
+  commandId?: string
+  kind: 'automatic' | 'manual' | 'generation'
+  /** Summary prompt; absent means the configured default. */
+  prompt?: string
+  /** Force the summary even below the threshold (automatic only). */
+  force?: boolean
+  /** Draft text the automatic pre-send check should count. */
+  pendingText?: string
+  /** Generation-time compaction: the generating reply it summarizes toward. */
+  targetMessageId?: string
+  /** Generation-time compaction: the retained tool call anchoring the boundary. */
+  retainedToolCallId?: string
+  /** Conversation binding, same meaning as on a queued message. */
+  conversationAnchorId?: string
+}
+
+export type BasicChatCompactionResult =
+  | CompactionServiceResult
+  | { status: 'queued'; entryId: string }
+
+/** Run-ledger-shaped meter categories for one main-host inference charge. */
+export type BasicChatInferenceMeter = 'priced' | 'unmetered' | 'local' | 'subscription' | 'unknown'
+
+/** Run-ledger-shaped reservation for one main-host inference charge (today: the compaction summary). */
+export interface BasicChatInferenceReservation {
+  reserveInference(
+    key: string,
+    requestId: string,
+    estimate: { tokens: number; costMicros?: number },
+    meter: BasicChatInferenceMeter
+  ): Promise<{ allowed: boolean; reason?: string }>
+  reconcileInference(key: string, requestId: string, usage: { tokens?: number; costMicros?: number }): Promise<void>
 }
 
 /** A credential-bearing image paint request admitted by the desktop host. */
@@ -113,6 +162,18 @@ export interface BasicChatStorage {
    * write never clobbers a newer session state.
    */
   updateSessionSettings?(sessionId: string, patch: Partial<SessionSettings>, revision: number | null): Promise<boolean>
+  /** Compaction reads over the durable session rows. */
+  readSessionHeader(sessionId: string): Promise<SessionHeaderRead | null>
+  readSessionContextSource(request: SessionContextRequest): Promise<SessionContextSource | null>
+  /** Durable compaction commit: summary message, compaction points and boundary. */
+  commitCompaction(
+    sessionId: string,
+    operation: SessionCompactionOperation
+  ): Promise<{ applied: boolean; revision: number }>
+  /** Durable queue for compaction requests accepted while the session was busy. */
+  queueCompaction(sessionId: string, entry: CompactionQueueEntry): Promise<void>
+  readQueuedCompactions(sessionId: string): Promise<CompactionQueueEntry[]>
+  removeQueuedCompaction(sessionId: string, entryId: string): Promise<void>
 }
 
 export const basicChatStorageArgument = '--lumina-basic-chat-storage'

@@ -33,6 +33,7 @@ it.skipIf(process.platform === 'linux' && !process.env.DISPLAY)(
             /** In-memory probe storage; the run owner is main, so the probe only checks durability here. */
             class ProbeStorage implements BasicChatStorage {
               readonly sessions = new Map<string, { session: BasicChatSession; revision: number; messages: Message[] }>()
+              readonly queued = new Map<string, { id: string; kind: 'compaction'; createdAt: number; prompt?: string; force?: boolean; conversationAnchorId?: string }[]>()
               async create(session: BasicChatSession): Promise<void> {
                 this.sessions.set(session.id, { session: structuredClone(session), revision: 0, messages: [] })
               }
@@ -58,6 +59,58 @@ it.skipIf(process.platform === 'linux' && !process.env.DISPLAY)(
                 const index = entry.session.runs.findIndex((existing) => existing.id === checkpointedRun.id)
                 if (index < 0) throw new Error('Probe run is missing')
                 entry.session.runs[index] = structuredClone(checkpointedRun)
+              }
+              async readSessionHeader(sessionId: string) {
+                const entry = this.sessions.get(sessionId)
+                if (!entry) return null
+                return {
+                  header: { id: sessionId, name: 'New Chat', type: 'chat', settings: entry.session.selection },
+                  revision: entry.revision,
+                  activeThreadId: 'probe-thread',
+                  summary: { lastSummaryMessageId: undefined },
+                  control: { generatingAssistantCount: entry.messages.some((message) => message.generating) ? 1 : 0 },
+                }
+              }
+              async readSessionContextSource(request: { sessionId: string }) {
+                const entry = this.sessions.get(request.sessionId)
+                if (!entry) return null
+                return {
+                  header: { id: request.sessionId, settings: entry.session.selection },
+                  thread: { threadId: 'probe-thread' },
+                  revision: entry.revision,
+                  candidateMessages: entry.messages,
+                  compactionPoints: [],
+                  mode: 'full-path',
+                  beforeTarget: {
+                    userMessageCount: 0,
+                    hasAssistantMessage: false,
+                    hasLegacyCommandHistory: false,
+                    sandboxSeedAttachments: [],
+                    fileResourceKeys: [],
+                  },
+                  pathMessageIds: entry.messages.map((message) => message.id),
+                }
+              }
+              async commitCompaction(sessionId: string, operation: { summary: Message }) {
+                const entry = this.sessions.get(sessionId)
+                if (!entry) throw new Error('Probe session is missing')
+                entry.messages.push(structuredClone(operation.summary))
+                entry.revision += 1
+                return { applied: true, revision: entry.revision }
+              }
+              async queueCompaction(
+                sessionId: string,
+                entry: { id: string; kind: 'compaction'; createdAt: number; prompt?: string; force?: boolean; conversationAnchorId?: string }
+              ): Promise<void> {
+                const queued = this.queued.get(sessionId) ?? []
+                queued.push(entry)
+                this.queued.set(sessionId, queued)
+              }
+              async readQueuedCompactions(sessionId: string) {
+                return this.queued.get(sessionId) ?? []
+              }
+              async removeQueuedCompaction(sessionId: string, entryId: string): Promise<void> {
+                this.queued.set(sessionId, (this.queued.get(sessionId) ?? []).filter((entry) => entry.id !== entryId))
               }
             }
 

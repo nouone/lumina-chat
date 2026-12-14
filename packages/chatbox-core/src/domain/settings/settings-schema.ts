@@ -262,9 +262,39 @@ export const GlobalSessionSettingsSchema = z.object({
   executorJudge: ExecutorJudgeSettingsSchema.optional().catch(undefined),
 })
 
+/** A compression accepted while its session was busy; rides the session's durable queue. */
+export const CompactionQueueEntrySchema = z.object({
+  kind: z.literal('compaction'),
+  id: z.string(),
+  createdAt: z.number(),
+  /** Summary prompt for this compression; absent means the configured default. */
+  prompt: z.string().optional().catch(undefined),
+  /** Force the summary even when the context has not reached the threshold. */
+  force: z.boolean().optional().catch(undefined),
+  /** Conversation binding, same meaning as on a queued message. */
+  conversationAnchorId: z.string().optional().catch(undefined),
+})
+
+export type CompactionQueueEntry = z.infer<typeof CompactionQueueEntrySchema>
+
+/** The request size a committed compaction left, so a restart does not re-trigger immediately. */
+export const CompactionBaselineSchema = z.object({
+  tokens: z.number(),
+  threadId: z.string(),
+  summaryMessageId: z.string().optional().catch(undefined),
+  usableTokens: z.number(),
+})
+
+export type CompactionBaseline = z.infer<typeof CompactionBaselineSchema>
+
 export const SessionSettingsSchema = GlobalSessionSettingsSchema.extend({
   provider: z.string().optional().catch(undefined),
   modelId: z.string().optional().catch(undefined),
+  // Durable compaction state for main-host compaction runs: requests accepted
+  // while the session was busy, and the size baseline a committed compaction
+  // left so a restart does not compact again immediately.
+  queuedCompactionRequests: z.array(CompactionQueueEntrySchema).optional().catch(undefined),
+  compactionBaseline: CompactionBaselineSchema.optional().catch(undefined),
   // Claude prompt caching uses the provider default when omitted. Persist only
   // explicit overrides here so reasoning option updates cannot clear them.
   claudePromptCacheTTL: z.enum(['5m', '1h']).optional().catch(undefined),

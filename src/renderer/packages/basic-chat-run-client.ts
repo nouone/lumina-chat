@@ -3,6 +3,8 @@ import {
   type BasicChatAuxiliaryCommand,
   type BasicChatAuxiliaryResult,
   type BasicChatCommand,
+  type BasicChatCompactionCommand,
+  type BasicChatCompactionResult,
   type BasicChatRun,
   type BasicChatSelection,
   type BasicChatSession,
@@ -28,6 +30,10 @@ export function createBasicChatRunClient(invoke: (channel: string, payload: unkn
     /** A credential-bearing auxiliary call (auto title, summary, command assessment). */
     auxiliary(command: BasicChatAuxiliaryCommand): Promise<BasicChatAuxiliaryResult> {
       return invoke(BASIC_CHAT_RUNS.auxiliary, command) as Promise<BasicChatAuxiliaryResult>
+    },
+    /** A compaction run (automatic threshold check, manual summary, generation-time). */
+    compact(command: BasicChatCompactionCommand): Promise<BasicChatCompactionResult> {
+      return invoke(BASIC_CHAT_RUNS.compact, command) as Promise<BasicChatCompactionResult>
     },
   }
 }

@@ -4,6 +4,10 @@ import {
   type SessionRepositoryPort,
   type SessionRowStorePort,
 } from '@chatbox/core/ports'
+import type { SessionCompactionOperation } from '@chatbox/core/ports/session-structure-command'
+import type { SessionContextRequest, SessionContextSource } from '@chatbox/core/ports/session-context-source'
+import type { SessionHeaderRead } from '@chatbox/core/ports/session-row-repository'
+import type { CompactionQueueEntry } from '@chatbox/core/domain/settings/settings-schema'
 import type { BasicChatRead, BasicChatRun, BasicChatSession, BasicChatStorage } from '@shared/basic-chat-runs'
 import type { Message, SessionSettings } from '@shared/types'
 
@@ -155,6 +159,57 @@ export class BasicChatSessionRows implements BasicChatStorage {
       if (error instanceof SessionWriteConflictError) return false
       throw error
     }
+  }
+
+  async readSessionHeader(sessionId: string): Promise<SessionHeaderRead | null> {
+    await this.service.initialize()
+    return this.repository.getSessionHeader(sessionId)
+  }
+
+  async readSessionContextSource(request: SessionContextRequest): Promise<SessionContextSource | null> {
+    await this.service.initialize()
+    return this.repository.getSessionContextSource(request)
+  }
+
+  async commitCompaction(
+    sessionId: string,
+    operation: SessionCompactionOperation
+  ): Promise<{ applied: boolean; revision: number }> {
+    await this.service.initialize()
+    return this.service.commitSessionCompaction(sessionId, operation)
+  }
+
+  async queueCompaction(sessionId: string, entry: CompactionQueueEntry): Promise<void> {
+    await this.service.initialize()
+    await this.service.writes.executeCommand(sessionId, {
+      type: 'header',
+      updater: (header) => {
+        if (!header) throw new Error('Chat session does not exist')
+        const queued = header.settings?.queuedCompactionRequests ?? []
+        return { ...header, settings: { ...header.settings, queuedCompactionRequests: [...queued, entry] } }
+      },
+    })
+  }
+
+  async readQueuedCompactions(sessionId: string): Promise<CompactionQueueEntry[]> {
+    await this.service.initialize()
+    const read = await this.repository.getSessionHeader(sessionId)
+    return read?.header.settings?.queuedCompactionRequests ?? []
+  }
+
+  async removeQueuedCompaction(sessionId: string, entryId: string): Promise<void> {
+    await this.service.initialize()
+    await this.service.writes.executeCommand(sessionId, {
+      type: 'header',
+      updater: (header) => {
+        if (!header) throw new Error('Chat session does not exist')
+        const queued = header.settings?.queuedCompactionRequests ?? []
+        return {
+          ...header,
+          settings: { ...header.settings, queuedCompactionRequests: queued.filter((entry) => entry.id !== entryId) },
+        }
+      },
+    })
   }
 
   async recover(): Promise<void> {

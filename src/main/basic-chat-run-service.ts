@@ -1,19 +1,41 @@
 import { randomUUID } from 'node:crypto'
+import {
+  type CompactionPressure,
+  type CompactionRequest,
+  CompactionService,
+  compactionFailureError,
+  type CompactionSummaryPort,
+  getRequestOverheadBeyond,
+  type RequestOverheadTokens,
+} from '@chatbox/core/application/context'
+import {
+  FALLBACK_CONTEXT_WINDOW_TOKENS,
+  getCompactionBudget,
+  OUTPUT_RESERVE_TOKENS,
+} from '@chatbox/core/application/token-estimation/math'
 import { createInitialState, processStreamChunk, withSessionGenerationLock } from '@chatbox/core/generation'
 import { validatedToolSchema } from '@chatbox/core/mcp/schema'
 import type {
   BasicChatAuxiliaryCommand,
   BasicChatAuxiliaryPurpose,
   BasicChatAuxiliaryResult,
+  BasicChatCompactionResult,
   BasicChatImagePaintResult,
+  BasicChatInferenceMeter,
+  BasicChatInferenceReservation,
+  BasicChatRead,
   BasicChatRun,
   BasicChatSelection,
   BasicChatSession,
   BasicChatStorage,
 } from '@shared/basic-chat-runs'
 import type { InferenceScheduler } from '@shared/inference/local-scheduler'
+import { getRegistryModelMeta } from '@shared/model-registry/enrich'
 import type { ModelInterface } from '@shared/models/types'
-import { createMessage, type MessageContentParts, type SessionPromptContextSnapshot } from '@shared/types'
+import { subscriptionProviderId } from '@shared/oauth/chatgpt-subscription-shared'
+import { summarizeConversation } from '@shared/prompts'
+import { estimateTokens } from '@shared/token-estimation/tokenizer'
+import { createMessage, type Message, type MessageContentParts, type SessionHeader, type SessionPromptContextSnapshot, type SessionSettings, type Settings } from '@shared/types'
 import { getMessageText } from '@shared/utils/message'
 import type { ModelMessage, ToolSet } from 'ai'
 import { z } from 'zod'
@@ -43,6 +65,19 @@ const commandSchema = z
       .max(100_000)
       .refine((text) => Boolean(text.trim())),
     suppressDesktopAutoRead: z.boolean().optional(),
+  })
+  .strict()
+const compactionCommandSchema = z
+  .object({
+    sessionId: sessionIdSchema,
+    commandId: readId.optional(),
+    kind: z.enum(['automatic', 'manual', 'generation']),
+    prompt: z.string().max(10_000).optional(),
+    force: z.boolean().optional(),
+    pendingText: z.string().max(100_000).optional(),
+    targetMessageId: readId.optional(),
+    retainedToolCallId: z.string().trim().min(1).max(256).optional(),
+    conversationAnchorId: readId.optional(),
   })
   .strict()
 const auxiliaryCommandSchema = z
@@ -140,8 +175,17 @@ export class BasicChatRunService {
      */
     private readonly preparePrompt?: (
       input: BasicChatPromptPreparationInput
-    ) => Promise<BasicChatPromptPreparation>
+    ) => Promise<BasicChatPromptPreparation>,
+    /** Committed global settings for compaction policy and summary defaults. */
+    private readonly readGlobalSettings?: () => Settings,
+    /** Summary model selection; defaults to the session's own selection. */
+    private readonly resolveSummarySelection?: (sessionSettings: SessionSettings) => BasicChatSelection,
+    /** Run-ledger-shaped reservation for summary inference charges. */
+    private readonly reservation?: BasicChatInferenceReservation
   ) {}
+
+  private compaction?: CompactionService
+  private readonly restoredBaselines = new Set<string>()
 
   async create(raw: unknown): Promise<BasicChatSession> {
     const input = selectionSchema
@@ -183,13 +227,18 @@ export class BasicChatRunService {
     })
     let admitted = false
     void withSessionGenerationLock(command.sessionId, async () => {
-      const read = await this.store.read(command.sessionId)
-      if (!read) throw new Error('Chat session does not exist')
-      const { session, revision, messages, settings } = read
-      if (session.runs.some((run) => run.commandId === command.commandId)) {
+      const initial = await this.store.read(command.sessionId)
+      if (!initial) throw new Error('Chat session does not exist')
+      if (initial.session.runs.some((run) => run.commandId === command.commandId)) {
         throw new Error('Chat command was already admitted')
       }
-      if (messages.some((message) => message.generating)) throw new Error('Chat session is generating')
+      if (initial.messages.some((message) => message.generating)) throw new Error('Chat session is generating')
+      // Automatic pre-send compaction check: a failed compression blocks the
+      // send, matching the renderer's blocking threshold check.
+      const compaction = await this.runCompaction(command.sessionId, { kind: 'automatic' }, undefined)
+      if (compaction.status === 'failed') throw compactionFailureError(compaction.failure)
+      const read = compaction.status === 'compacted' ? (await this.store.read(command.sessionId)) ?? initial : initial
+      const { session, revision, messages, settings } = read
       const provider = await this.resolveProvider(session.selection)
       const run: BasicChatRun = {
         id: randomUUID(),
@@ -269,13 +318,15 @@ export class BasicChatRunService {
    * objects, JS callbacks and tool closures stay in the owning process: only
    * portable prompt data and JSON tool schemas cross the boundary.
    */
-  async auxiliary(raw: unknown): Promise<BasicChatAuxiliaryResult> {
+  async auxiliary(raw: unknown, abortSignal?: AbortSignal): Promise<BasicChatAuxiliaryResult> {
     const command = auxiliaryCommandSchema.parse(raw)
     const operationId = command.operationId ?? randomUUID()
     const selection = command.selection ?? this.resolveAuxiliarySelection(command.purpose)
     if (!selection) throw new Error('No auxiliary model is configured')
     const provider = await this.resolveProvider(selection)
     const controller = new AbortController()
+    const forwardAbort = () => controller.abort()
+    abortSignal?.addEventListener('abort', forwardAbort, { once: true })
     this.active.set(operationId, controller)
     let handle: ReturnType<InferenceScheduler['enqueue']> | undefined
     const cancelQueued = () => {
@@ -335,16 +386,308 @@ export class BasicChatRunService {
           (part): part is Extract<MessageContentParts[number], { type: 'tool-call' }> => part.type === 'tool-call'
         )
         .map((part) => ({ toolName: part.toolName, args: part.args }))
-      return { id: operationId, text, toolCalls }
+      return { id: operationId, text, toolCalls, ...(state.usage ? { usage: state.usage } : {}) }
     } catch (error) {
       if (controller.signal.aborted) throw new Error('Auxiliary generation canceled')
       // Failures reach the caller as safe categories only; detail goes to the host log.
       this.reportError(error)
       throw new Error('Auxiliary generation failed')
     } finally {
+      abortSignal?.removeEventListener('abort', forwardAbort)
       controller.signal.removeEventListener('abort', cancelQueued)
       this.active.delete(operationId)
       handle?.markTerminated()
+    }
+  }
+
+  /**
+   * Runs one compaction against the durable session: the automatic threshold
+   * check, a manual (optionally forced) summary, or generation-time compaction
+   * bound to a generating reply. A busy session queues the request durably;
+   * generation-time compaction runs alongside the in-flight turn by design.
+   */
+  async compact(raw: unknown): Promise<BasicChatCompactionResult> {
+    const command = compactionCommandSchema.parse(raw)
+    if (command.kind === 'generation') {
+      if (!command.targetMessageId || !command.retainedToolCallId) {
+        throw new Error('Generation compaction requires a target message and retained tool call')
+      }
+      return this.runCompaction(
+        command.sessionId,
+        {
+          kind: 'generation',
+          targetMessageId: command.targetMessageId,
+          retainedToolCallId: command.retainedToolCallId,
+        },
+        command.prompt
+      )
+    }
+    // Admission peek without the generation lock, mirroring the renderer: a
+    // busy session queues instead of waiting for the in-flight turn to finish.
+    // The header read carries the generating count without the snapshot check,
+    // so a compaction admitted mid-generation never trips the read conflict.
+    const header = await this.store.readSessionHeader(command.sessionId)
+    if (!header) throw new Error('Chat session does not exist')
+    const service = this.getCompactionService()
+    if (header.control.generatingAssistantCount > 0 || service.isInProgress(command.sessionId)) {
+      return { status: 'queued', entryId: await this.queueCompaction(command) }
+    }
+    return withSessionGenerationLock(command.sessionId, async () => {
+      // Re-check under the lock: the conversation may have changed since the peek.
+      const currentHeader = await this.store.readSessionHeader(command.sessionId)
+      if (!currentHeader) throw new Error('Chat session does not exist')
+      if (
+        currentHeader.control.generatingAssistantCount > 0 ||
+        service.isInProgress(command.sessionId)
+      ) {
+        return { status: 'queued', entryId: await this.queueCompaction(command) }
+      }
+      const request: CompactionRequest =
+        command.kind === 'manual' || command.force
+          ? { kind: 'manual' }
+          : {
+              kind: 'automatic',
+              ...(command.pendingText ? { pendingMessage: createMessage('user', command.pendingText) } : {}),
+            }
+      const result = await this.runCompaction(command.sessionId, request, command.prompt)
+      // A completed compression must not leave accepted requests undelivered.
+      await this.drainQueuedCompactions(command.sessionId)
+      return result
+    })
+  }
+
+  private async queueCompaction(command: z.infer<typeof compactionCommandSchema>): Promise<string> {
+    const entryId = command.commandId ?? randomUUID()
+    await this.store.queueCompaction(command.sessionId, {
+      kind: 'compaction',
+      id: entryId,
+      createdAt: Date.now(),
+      ...(command.prompt ? { prompt: command.prompt } : {}),
+      ...(command.force ? { force: true } : {}),
+      ...(command.conversationAnchorId ? { conversationAnchorId: command.conversationAnchorId } : {}),
+    })
+    return entryId
+  }
+
+  /**
+   * Session read tolerant of the storage's transient revision conflict: a
+   * compaction admitted while a reply streams must not fail on a write that
+   * landed between the context read and the snapshot read.
+   */
+  private async readSession(sessionId: string, attempts = 4): Promise<BasicChatRead | undefined> {
+    for (let attempt = 0; ; attempt++) {
+      try {
+        return await this.store.read(sessionId)
+      } catch (error) {
+        if (attempt + 1 >= attempts || !(error instanceof Error) || error.message !== 'Session changed while reading') {
+          throw error
+        }
+      }
+    }
+  }
+
+  private async runCompaction(
+    sessionId: string,
+    request: CompactionRequest,
+    prompt?: string
+  ): Promise<BasicChatCompactionResult> {
+    const service = this.getCompactionService()
+    // Restore the persisted baseline once per session per process, so a restart
+    // does not compact again immediately after a committed compaction.
+    if (!this.restoredBaselines.has(sessionId)) {
+      this.restoredBaselines.add(sessionId)
+      const read = await this.readSession(sessionId)
+      if (read?.settings.compactionBaseline) {
+        service.restoreCompactedSize(sessionId, read.settings.compactionBaseline)
+      }
+    }
+    const result = await service.run(sessionId, request, { prompt })
+    if (result.status === 'compacted') {
+      try {
+        await this.persistCompactionBaseline(sessionId)
+      } catch {
+        // Diagnostics must never change the committed compaction outcome.
+      }
+    }
+    return result
+  }
+
+  /** Persists the size a committed compaction left, so the baseline survives restart. */
+  private async persistCompactionBaseline(sessionId: string): Promise<void> {
+    const header = await this.store.readSessionHeader(sessionId)
+    if (!header) return
+    const pressure = await this.measureCompactionPressure({
+      sessionId,
+      header: header.header,
+      sessionSettings: header.header.settings ?? {},
+      globalSettings: this.readGlobalSettings?.() ?? ({} as Settings),
+      requestOverhead: { toolTokens: 0, extraSystemTokens: 0 },
+    })
+    if (!pressure) return
+    await this.store.updateSessionSettings(
+      sessionId,
+      {
+        compactionBaseline: {
+          tokens: pressure.tokens,
+          threadId: header.activeThreadId,
+          summaryMessageId: header.summary.lastSummaryMessageId,
+          usableTokens: pressure.budget.usableTokens,
+        },
+      },
+      null
+    )
+  }
+
+  private getCompactionService(): CompactionService {
+    return (this.compaction ??= new CompactionService({
+      sessions: {
+        getSessionHeader: (sessionId) => this.store.readSessionHeader(sessionId),
+        getSessionContextSource: (request) => this.store.readSessionContextSource(request),
+        getSessionSettings: async (_sessionId, header) => header.settings ?? {},
+        commitSessionCompaction: (sessionId, operation) => this.store.commitCompaction(sessionId, operation),
+      },
+      settings: { getSettings: () => this.readGlobalSettings?.() ?? ({} as Settings) },
+      policy: {
+        measure: (input) => this.measureCompactionPressure(input),
+        getCompactionContext: (source) => source.candidateMessages,
+      },
+      summaries: { generate: (input) => this.generateCompactionSummary(input) },
+      createId: randomUUID,
+    }))
+  }
+
+  /**
+   * Main-host pressure estimate: sampled token estimation over the durable
+   * conversation (plus the pending draft) against the configured or registry
+   * context window. Engine-anchored calibration stays renderer-side for now.
+   */
+  private async measureCompactionPressure(input: {
+    sessionId: string
+    header: SessionHeader
+    sessionSettings: SessionSettings
+    globalSettings: Settings
+    pendingMessage?: Message
+    requestOverhead: RequestOverheadTokens
+  }): Promise<CompactionPressure | null> {
+    const providerId = input.header.settings?.provider ?? input.globalSettings.defaultChatModel?.provider
+    const modelId = input.header.settings?.modelId ?? input.globalSettings.defaultChatModel?.model
+    if (!modelId) return null
+    const read = await this.readSession(input.sessionId)
+    if (!read) return null
+    const messages = input.pendingMessage ? [...read.messages, input.pendingMessage] : read.messages
+    const tokens =
+      estimateTokens(
+        messages.map((message) => getMessageText(message)).join('\n'),
+        { ...(providerId ? { provider: providerId } : {}), modelId }
+      ) + getRequestOverheadBeyond(input.requestOverhead)
+    const configured =
+      providerId !== undefined
+        ? input.globalSettings.providers?.[providerId]?.models?.find((model) => model.modelId === modelId)
+            ?.contextWindow
+        : undefined
+    const metadata = providerId !== undefined ? getRegistryModelMeta(providerId, modelId) : undefined
+    const budget = getCompactionBudget(configured ?? metadata?.contextWindow ?? FALLBACK_CONTEXT_WINDOW_TOKENS, {
+      compactionThreshold: input.globalSettings.compactionThreshold,
+      maxOutputTokens: input.sessionSettings.maxTokens ?? metadata?.maxOutput,
+    })
+    if (!budget) return null
+    return { tokens, budget }
+  }
+
+  /**
+   * Main-host summary generation: the shared summarize prompt over the planned
+   * messages, dispatched through the same auxiliary operation as the other
+   * credential-bearing calls, with one ledger-shaped reservation.
+   */
+  private async generateCompactionSummary(
+    input: Parameters<CompactionSummaryPort['generate']>[0]
+  ): Promise<{ success: boolean; summary?: string; error?: Error }> {
+    try {
+      const read = await this.readSession(input.sessionId)
+      if (!read) return { success: false, error: new Error('Chat session does not exist') }
+      const globalSettings = this.readGlobalSettings?.() ?? ({} as Settings)
+      const selection = this.resolveSummarySelection?.(read.settings) ?? read.session.selection
+      const language = input.language ?? globalSettings.language ?? 'en'
+      const promptMessages = summarizeConversation(input.messages, language, input.prompt)
+      const messages = promptMessages.map((message) => ({
+        role: message.role === 'system' || message.role === 'assistant' ? message.role : ('user' as const),
+        content: getMessageText(message),
+      }))
+      const metadata = getRegistryModelMeta(selection.provider, selection.modelId)
+      const subscription = selection.provider === subscriptionProviderId
+      const local = selection.provider === 'ollama'
+      const unmetered = local || subscription
+      const inputRate = metadata?.costInput
+      const outputRate = metadata?.costOutput
+      const meter: BasicChatInferenceMeter = subscription
+        ? 'subscription'
+        : local
+          ? 'local'
+          : inputRate === 0 && outputRate === 0
+            ? 'unmetered'
+            : inputRate !== undefined && outputRate !== undefined
+              ? 'priced'
+              : 'unknown'
+      const inputTokens = estimateTokens(JSON.stringify({ messages }), {
+        provider: selection.provider,
+        modelId: selection.modelId,
+      })
+      const costMicros = unmetered
+        ? 0
+        : inputRate !== undefined && outputRate !== undefined
+          ? Math.ceil(inputTokens * inputRate + OUTPUT_RESERVE_TOKENS * outputRate)
+          : undefined
+      const requestId = randomUUID()
+      if (this.reservation) {
+        const decision = await this.reservation.reserveInference(
+          input.sessionId,
+          requestId,
+          { tokens: inputTokens + OUTPUT_RESERVE_TOKENS, ...(costMicros !== undefined ? { costMicros } : {}) },
+          meter
+        )
+        if (!decision.allowed) {
+          return { success: false, error: new Error(`Summary budget exceeded (${decision.reason ?? 'unknown'})`) }
+        }
+      }
+      const result = await this.auxiliary(
+        { purpose: 'summary', sessionId: input.sessionId, selection, messages },
+        input.abortSignal
+      )
+      input.onStreamUpdate?.(result.text)
+      if (this.reservation) {
+        const usage = result.usage
+        const tokens =
+          usage?.totalTokens ??
+          (usage?.inputTokens !== undefined && usage?.outputTokens !== undefined
+            ? usage.inputTokens + usage.outputTokens
+            : undefined)
+        await this.reservation.reconcileInference(input.sessionId, requestId, tokens !== undefined ? { tokens } : {})
+      }
+      return { success: true, summary: result.text.replace(/<think>[\s\S]*?<\/think>/gs, '').trim() }
+    } catch (error) {
+      return { success: false, error: error instanceof Error ? error : new Error(String(error)) }
+    }
+  }
+
+  /**
+   * Runs durable queued compaction requests FIFO; one failed compression must
+   * not block the requests queued behind it.
+   */
+  private async drainQueuedCompactions(sessionId: string): Promise<void> {
+    const service = this.getCompactionService()
+    try {
+      for (;;) {
+        if (service.isInProgress(sessionId)) break
+        const [entry] = await this.store.readQueuedCompactions(sessionId)
+        if (!entry) break
+        try {
+          await this.runCompaction(sessionId, entry.force ? { kind: 'manual' } : { kind: 'automatic' }, entry.prompt)
+        } finally {
+          await this.store.removeQueuedCompaction(sessionId, entry.id)
+        }
+      }
+    } catch (error) {
+      this.reportError(error)
     }
   }
 
@@ -451,6 +794,7 @@ export class BasicChatRunService {
           part.type !== 'text-start' &&
           part.type !== 'text-delta' &&
           part.type !== 'text-end' &&
+          part.type !== 'tool-call' &&
           part.type !== 'finish'
         ) {
           continue
@@ -481,6 +825,9 @@ export class BasicChatRunService {
       } finally {
         handle?.markTerminated()
       }
+      // The settled session may owe queued compressions; drain them here so a
+      // reply never starts mid-summary and a summary never covers a half-written reply.
+      await this.drainQueuedCompactions(session.id)
     }
   }
 }
