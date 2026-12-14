@@ -14,6 +14,8 @@ export interface OAuthCredentials {
  * IPC channel names for OAuth communication between renderer and main process.
  */
 export const OAuthIpcChannels = {
+  STATUS: 'oauth:status',
+  SIGN_OUT: 'oauth:sign-out',
   /** Single-step login for callback-server providers */
   LOGIN: 'oauth:login',
   /** Step 1 for code-paste providers: get auth URL */

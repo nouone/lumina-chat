@@ -26,5 +26,7 @@ export interface BackupHostOptions {
   ensureRows(sessionId: string): Promise<SessionRowCommit | null>
   listSessionIds(): AsyncIterable<string>
   getSettings(): Settings
+  exportSettings?(credentials: boolean): Promise<Record<string, unknown>>
+  importSettings?(value: unknown, credentials: boolean): Promise<void>
   refresh(): Promise<void>
 }

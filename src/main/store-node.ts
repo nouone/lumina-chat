@@ -5,27 +5,47 @@ import path from 'path'
 import * as defaults from '../shared/defaults'
 import type { Config, Settings } from '../shared/types'
 import { desktopBlobStore } from './desktop-blob-store'
+import { DesktopSettingsAuthority } from './desktop-settings'
+import { DesktopCredentialStore, replaceFile } from './desktop-credential-store'
+import { desktopCredentialEncryption } from './desktop-credential-encryption'
+import {
+  parseConfig,
+  readSanitizedConfig,
+  recoverSanitizedConfig,
+  retireHistoricalBackups,
+  sanitizeConfig,
+  selectLegacyRecovery,
+} from './desktop-config-backups'
 import { getLogger } from './util'
 
 const logger = getLogger('store-node')
 
+// Keep extraction gated until renderer generation, discovery and testing use main mediation.
+const rendererCredentialConsumersReady = false
+const promotionMarker = path.join(app.getPath('userData'), 'model-provider-settings-v1')
+const protectedSettings = rendererCredentialConsumersReady || fs.existsSync(promotionMarker)
+if (rendererCredentialConsumersReady && !fs.existsSync(promotionMarker)) replaceFile(promotionMarker, 'pending')
+const pendingPromotion = protectedSettings && fs.readFileSync(promotionMarker, 'utf8') === 'pending'
 const configPath = path.resolve(app.getPath('userData'), 'config.json')
 const configBackupFilenamePattern = /^config-backup-\d{4}-\d{2}-\d{2}T\d{2}_\d{2}_\d{2}\.\d{3}Z\.json$/
 
-// 1) Check whether the config file is valid
-// If the config file is invalid, use the latest backup
+let legacyRecovery: Record<string, unknown> | undefined
 if (fs.existsSync(configPath) && !checkConfigValid(configPath)) {
   logger.error('config.json is invalid.')
-  const backups = getBackups()
-  if (backups.length > 0) {
-    // Keep trying the latest backup until one succeeds
-    for (let i = backups.length - 1; i >= 0; i--) {
-      const backup = backups[i]
-      if (checkConfigValid(backup.filepath)) {
-        fs.copySync(backup.filepath, configPath)
-        logger.info('use backup:', backup.filepath)
-        break
-      }
+  const newestFirst = getBackups()
+    .reverse()
+    .map(({ filepath }) => filepath)
+  const hasPromotedVault = fs.existsSync(path.join(app.getPath('userData'), 'model-provider-credentials'))
+  if (pendingPromotion && !hasPromotedVault) {
+    // Keep the authoritative historical input in memory until the ciphertext can be read back.
+    legacyRecovery = selectLegacyRecovery(newestFirst)
+  }
+  if (!legacyRecovery) {
+    try {
+      const restored = recoverSanitizedConfig(configPath, newestFirst, protectedSettings)
+      if (restored) logger.info('use backup:', restored)
+    } catch {
+      logger.error('Could not restore a configuration backup.')
     }
   }
 }
@@ -42,40 +62,75 @@ export const store = new Store<StoreType>({
 })
 logger.info('init store, config path:', store.path)
 
-// 3) Start auto backup: back up every 10 minutes and clean up extra backup files automatically
-autoBackup()
-let autoBackupTimer = setInterval(autoBackup, 10 * 60 * 1000)
-powerMonitor.on('resume', () => {
-  clearInterval(autoBackupTimer)
-  autoBackupTimer = setInterval(autoBackup, 10 * 60 * 1000)
-})
-powerMonitor.on('suspend', () => {
-  clearInterval(autoBackupTimer)
-})
+export const desktopSettings = new DesktopSettingsAuthority(
+  {
+    read: () => legacyRecovery?.settings ?? store.get('settings'),
+    write: (value) => {
+      if (protectedSettings && fs.readFileSync(promotionMarker, 'utf8') === 'pending') {
+        replaceFile(promotionMarker, 'promoted')
+      }
+      if (legacyRecovery) {
+        store.store = {
+          ...store.store,
+          ...(sanitizeConfig(legacyRecovery) as Partial<StoreType>),
+          settings: value,
+        }
+        legacyRecovery = undefined
+      } else {
+        store.set('settings', value)
+      }
+    },
+    isLegacyProfile: () => Number(legacyRecovery?.configVersion ?? store.get('configVersion') ?? 0) < 10,
+  },
+  protectedSettings ? new DesktopCredentialStore(app.getPath('userData'), desktopCredentialEncryption) : undefined
+)
+
+export function startConfigBackups() {
+  let timer = setInterval(autoBackup, 10 * 60 * 1000)
+  powerMonitor.on('resume', () => {
+    clearInterval(timer)
+    timer = setInterval(autoBackup, 10 * 60 * 1000)
+    void autoBackup()
+  })
+  powerMonitor.on('suspend', () => clearInterval(timer))
+  void autoBackup()
+}
+
 async function autoBackup() {
   try {
-    if (needBackup()) {
-      const filename = await backup()
-      if (filename) {
-        logger.info('auto backup:', filename)
+    if (protectedSettings) {
+      if (desktopSettings.read().status !== 'ready') return
+      readSanitizedConfig(configPath)
+      const inventory = getBackups()
+      const baseline =
+        inventory.findLast((entry) => {
+          try {
+            readSanitizedConfig(entry.filepath)
+            return true
+          } catch {
+            return false
+          }
+        })?.filepath ?? (await backup())
+      if (!baseline) return
+      if (
+        retireHistoricalBackups(
+          baseline,
+          inventory.map((entry) => entry.filepath)
+        ).pending
+      ) {
+        logger.warn('Historical config backup cleanup is pending.')
+        return
       }
     }
+    if (needBackup()) await backup()
     await clearBackups()
-  } catch (err) {
-    logger.error('auto backup error:', err)
+  } catch {
+    logger.error('Automatic config backup or cleanup is pending.')
   }
 }
 
 export function getSettings(): Settings {
-  const settings = store.get<'settings'>('settings')
-  if (settings === undefined) {
-    return defaults.settings()
-  }
-  if (settings === null || typeof settings !== 'object' || Array.isArray(settings)) {
-    // Keep the persisted value intact for recovery, and do not infer telemetry consent from invalid settings.
-    return { ...defaults.settings(), allowReportingAndTracking: false }
-  }
-  return settings
+  return desktopSettings.read().settings
 }
 
 export function getConfig(): Config {
@@ -102,7 +157,9 @@ export async function backup() {
   const now = new Date().toISOString().replace(/:/g, '_')
   const backupPath = path.resolve(app.getPath('userData'), `config-backup-${now}.json`)
   try {
-    await fs.copy(configPath, backupPath)
+    const config = sanitizeConfig(parseConfig(fs.readFileSync(configPath, 'utf8')))
+    replaceFile(backupPath, JSON.stringify(config, null, 2))
+    readSanitizedConfig(backupPath)
   } catch (err) {
     logger.error('Failed to backup config:', err)
     return
@@ -163,7 +220,14 @@ export function needBackup() {
  * 3. Delete all backups older than 30 days.
  */
 export async function clearBackups() {
-  const backups = getBackups() // Already sorted ascending by dateMs
+  const backups = getBackups().filter(({ filepath }) => {
+    try {
+      readSanitizedConfig(filepath)
+      return true
+    } catch {
+      return false
+    }
+  }) // Already sorted ascending by dateMs
   if (backups.length === 0) {
     return
   }
@@ -243,7 +307,7 @@ export async function clearBackups() {
  */
 function checkConfigValid(filepath: string) {
   try {
-    JSON.parse(fs.readFileSync(filepath, 'utf8'))
+    parseConfig(fs.readFileSync(filepath, 'utf8'))
   } catch (err) {
     return false
   }

@@ -1,10 +1,16 @@
 import { SettingsService } from '@chatbox/core/application/settings'
 import { createDefaultSettings, encodePersistedSettings } from '@chatbox/core/domain/settings'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
+import type { Platform } from '@/platform/interfaces'
 import { RendererSettingsStorage } from './RendererSettingsStorage'
 
 const mocks = vi.hoisted(() => ({
-  platform: { type: 'desktop', isDesktopLike: true, getSettings: vi.fn() },
+  platform: {
+    type: 'desktop',
+    isDesktopLike: true,
+    getSettings: vi.fn(),
+    desktopSettings: undefined as Platform['desktopSettings'],
+  },
   storage: { getItem: vi.fn(), setItem: vi.fn(), removeItem: vi.fn() },
 }))
 vi.mock('@/platform', () => ({ default: mocks.platform }))
@@ -14,9 +20,41 @@ beforeEach(() => {
   vi.resetAllMocks()
   mocks.platform.type = 'desktop'
   mocks.platform.isDesktopLike = true
+  mocks.platform.desktopSettings = undefined
 })
 
 describe('Electron host settings recovery', () => {
+  it('uses the committed projection and chains writes from acknowledged revisions', async () => {
+    const settings = { ...createDefaultSettings(), fontSize: 18 }
+    const snapshot = { epoch: 'host', revision: 2, status: 'ready' as const, settings }
+    const read = vi.fn(async () => snapshot)
+    const commit = vi
+      .fn()
+      .mockResolvedValueOnce({ ...snapshot, revision: 3 })
+      .mockResolvedValueOnce({ ...snapshot, revision: 4 })
+    mocks.platform.desktopSettings = { read, commit }
+    const service = new SettingsService(new RendererSettingsStorage(), { isDesktopLike: true })
+
+    expect(await service.hydrate()).toBe(settings)
+    service.updateSettings({ fontSize: 19 })
+    service.updateSettings({ fontSize: 20 })
+    await service.flushPersistence()
+
+    expect(commit).toHaveBeenNthCalledWith(1, {
+      operation: 'replace',
+      expected: { epoch: 'host', revision: 2 },
+      settings: expect.objectContaining({ fontSize: 19 }),
+    })
+    expect(commit).toHaveBeenNthCalledWith(2, {
+      operation: 'replace',
+      expected: { epoch: 'host', revision: 3 },
+      settings: expect.objectContaining({ fontSize: 20 }),
+    })
+    expect(mocks.platform.getSettings).not.toHaveBeenCalled()
+    expect(mocks.storage.setItem).not.toHaveBeenCalled()
+    service.dispose()
+  })
+
   it.each(['desktop', 'harmony'])('%s preserves recovered consent through hydration and updates', async (type) => {
     mocks.platform.type = type
     const recovered = { ...createDefaultSettings(), allowReportingAndTracking: false }
@@ -39,7 +77,11 @@ describe('Electron host settings recovery', () => {
   it('preserves first-run defaults', async () => {
     mocks.platform.getSettings.mockResolvedValue(createDefaultSettings())
     const service = new SettingsService(new RendererSettingsStorage(), { isDesktopLike: true })
-    expect((await service.hydrate()).allowReportingAndTracking).toBe(true)
+    expect(await service.hydrate()).toEqual(
+      expect.objectContaining({
+        allowReportingAndTracking: createDefaultSettings().allowReportingAndTracking,
+      })
+    )
     expect(mocks.storage.setItem).not.toHaveBeenCalled()
     service.dispose()
   })

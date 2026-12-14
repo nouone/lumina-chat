@@ -73,6 +73,7 @@ function host(jobId: string, workspace: IndexedDBBackupWorkspace): BackupHostOpt
       yield* metadata.iterateIds()
     },
     getSettings: () => rendererApplication.settings.getSettings(),
+    exportSettings: platform.desktopSettings?.exportPortable,
     refresh: async () => {},
   }
 }
@@ -236,16 +237,18 @@ class RendererBackupService {
         workspace: options.workspace,
         target: createBackupImportTarget({
           ...options,
-          storage: {
-            ...options.storage,
-            set: (key, value) =>
-              key === 'settings'
-                ? commitBackupSettings(value, {
-                    settings: rendererApplication.settings,
-                    write: (encoded) => options.storage.set(key, encoded),
-                    isDesktopLike: platform.isDesktopLike,
-                  })
-                : options.storage.set(key, value),
+          async importSettings(value, credentials) {
+            const owner = platform.desktopSettings
+            if (owner) {
+              const { epoch, revision } = await owner.read()
+              await owner.commit({ operation: 'import', expected: { epoch, revision }, settings: value, credentials })
+            } else {
+              await commitBackupSettings(value, {
+                settings: rendererApplication.settings,
+                write: (encoded) => options.storage.set('settings', encoded),
+                isDesktopLike: platform.isDesktopLike,
+              })
+            }
           },
         }),
         signal,

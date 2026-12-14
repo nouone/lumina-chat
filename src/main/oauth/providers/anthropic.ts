@@ -115,9 +115,8 @@ export const anthropicOAuthProvider: CodePasteOAuthProvider = {
     })
 
     if (!response.ok) {
-      const error = await response.text()
-      log.error('[OAuth:Anthropic] Token exchange failed:', error)
-      throw new Error(`Token exchange failed: ${error}`)
+      log.error('[OAuth:Anthropic] Token exchange failed:', response.status)
+      throw new Error(`Token exchange failed: ${response.status}`)
     }
 
     const data = (await response.json()) as {
@@ -149,9 +148,8 @@ export const anthropicOAuthProvider: CodePasteOAuthProvider = {
     })
 
     if (!response.ok) {
-      const error = await response.text()
-      log.error('[OAuth:Anthropic] Token refresh failed:', error)
-      throw new Error(`Token refresh failed: ${error}`)
+      log.error('[OAuth:Anthropic] Token refresh failed:', response.status)
+      throw new Error(`Token refresh failed: ${response.status}`)
     }
 
     const data = (await response.json()) as {

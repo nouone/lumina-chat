@@ -68,7 +68,7 @@ export class SettingsService implements SettingsRepositoryPort {
   /** Refresh subscribers after an external storage update. */
   async reloadFromStorage(): Promise<Settings> {
     this.assertActive()
-    await this.flushPersistence()
+    await this.flushPersistence().catch(() => undefined)
     this.hydrationPromise = this.hydrateOnce()
     return this.hydrationPromise
   }
@@ -134,6 +134,12 @@ export class SettingsService implements SettingsRepositoryPort {
   }
 
   private async hydrateOnce(): Promise<Settings> {
+    const readHydrated = this.storage.readHydrated
+    if (readHydrated) {
+      const settings = await readHydrated()
+      this.publish(settings)
+      return settings
+    }
     const persisted = decodePersistedSettings(await this.storage.read())
     if (!persisted) return this.snapshot
 

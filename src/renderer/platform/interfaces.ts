@@ -150,6 +150,7 @@ export interface Platform extends Storage {
 
   getConfig(): Promise<Config>
   getSettings(): Promise<Settings>
+  desktopSettings?: import('@shared/desktop-settings').DesktopSettingsClient
 
   // Blob storage
 

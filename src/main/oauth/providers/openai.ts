@@ -100,8 +100,7 @@ export const openaiOAuthProvider: CallbackOAuthProvider = {
     })
 
     if (!response.ok) {
-      const text = await response.text()
-      log.error('[OAuth:OpenAI] Token refresh failed:', text)
+      log.error('[OAuth:OpenAI] Token refresh failed:', response.status)
       throw new Error(`Token refresh failed: ${response.status}`)
     }
 
@@ -140,8 +139,7 @@ async function exchangeCodeForTokens(code: string, verifier: string): Promise<OA
   })
 
   if (!response.ok) {
-    const text = await response.text()
-    log.error('[OAuth:OpenAI] Token exchange failed:', text)
+    log.error('[OAuth:OpenAI] Token exchange failed:', response.status)
     throw new Error(`Token exchange failed: ${response.status}`)
   }
 

@@ -192,7 +192,10 @@ export async function* exportGlobals(
   }
   async function* records(): AsyncIterable<Global> {
     if (selection.settings) {
-      yield row('settings', 'settings', projectSettingsForExport(options.getSettings(), selection.credentials))
+      const settings = options.exportSettings
+        ? await options.exportSettings(selection.credentials)
+        : projectSettingsForExport(options.getSettings(), selection.credentials)
+      yield row('settings', 'settings', settings)
       const soul = await get(GLOBAL_KEYS.soul)
       if (soul !== null) yield row('soul', GLOBAL_KEYS.soul, soul)
       for (const memory of list(await get(GLOBAL_KEYS.memories))) yield row('global-memory', id(memory), memory)

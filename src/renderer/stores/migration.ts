@@ -460,7 +460,7 @@ function setInitProcess(process: string) {
 // Migrate provider settings and session settings
 async function migrate_9_to_10(dataStore: MigrateStore): Promise<boolean> {
   const oldSettings = await dataStore.getData<LegacyFlatSettings | null>(StorageKey.Settings, null)
-  if (oldSettings) {
+  if (oldSettings && !platform.desktopSettings) {
     // Migrate provider-related config (pure data transformation moved down to shared, used by web/native)
     const { providers, customProviders } = migrateLegacyProviderSettings(oldSettings)
 

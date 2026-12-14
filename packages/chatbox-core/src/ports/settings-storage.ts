@@ -6,6 +6,8 @@
  */
 export interface SettingsStoragePort {
   read(): Promise<unknown>
+  /** Host-validated settings when hydration is owned by another process. */
+  readHydrated?: () => Promise<import('../domain/settings').Settings>
   write(value: unknown): Promise<void>
   remove(): Promise<void>
 }

@@ -6,7 +6,8 @@ import type {
   OAuthStartResult,
 } from '@shared/oauth'
 import { OAuthIpcChannels } from '@shared/oauth'
-import { ipcMain, shell } from 'electron'
+import { ipcMain, shell, type WebContents } from 'electron'
+import type { DesktopSettingsAuthority } from '../desktop-settings'
 import log from 'electron-log/main'
 import { createCallbackServer } from './callback-server'
 import { anthropicOAuthProvider } from './providers/anthropic'
@@ -81,11 +82,138 @@ function parseRefreshCredentials(credentialsJson: string): OAuthCredentials {
   }
 }
 
+/** Main-owned flow state binds the result to the credential generation observed on start. */
+function registerProtectedProviderFlows(authority: DesktopSettingsAuthority, getOwner: () => WebContents | undefined) {
+  const pending = new Map<string, { generation: string; controller: AbortController; finishing?: boolean }>()
+  const start = (id: string) => {
+    pending.get(id)?.controller.abort()
+    const flow: { generation: string; controller: AbortController; finishing?: boolean } = {
+      generation: authority.oauthGeneration(id),
+      controller: new AbortController(),
+    }
+    pending.set(id, flow)
+    return flow
+  }
+
+  const channels = OAuthIpcChannels
+  for (const channel of [
+    channels.GET_SUPPORTED_PROVIDERS,
+    channels.CANCEL,
+    channels.LOGIN,
+    channels.START_LOGIN,
+    channels.EXCHANGE_CODE,
+    channels.START_DEVICE_FLOW,
+    channels.WAIT_DEVICE_TOKEN,
+    channels.REFRESH,
+    channels.STATUS,
+    channels.SIGN_OUT,
+  ]) {
+    ipcMain.handle(channel, async (event, id: string, code?: string) => {
+      const owner = getOwner()
+      if (!owner || event.sender !== owner || event.senderFrame !== owner.mainFrame) {
+        throw new Error('OAuth requires the main application window.')
+      }
+      if (channel === channels.GET_SUPPORTED_PROVIDERS) {
+        return JSON.stringify(
+          getRegisteredOAuthProviders().map(({ providerId, name, kind }) => ({
+            providerId,
+            name,
+            flowType: kind,
+          }))
+        )
+      }
+      const provider = typeof id === 'string' ? getOAuthProvider(id) : undefined
+      if (!provider) return JSON.stringify({ success: false, error: 'Provider OAuth is unavailable.' })
+      let flow
+      try {
+        if (channel === channels.CANCEL || channel === channels.SIGN_OUT) {
+          pending.get(id)?.controller.abort()
+          pending.delete(id)
+          if (channel === channels.SIGN_OUT) authority.signOutOAuth(id)
+          return JSON.stringify({
+            success: true,
+            ...(channel === channels.SIGN_OUT ? { local: 'cleared', remote: 'unsupported' } : {}),
+          })
+        }
+        if (channel === channels.STATUS) {
+          const snapshot = authority.read()
+          return JSON.stringify({
+            success: true,
+            signedIn: snapshot.credentials?.[id]?.oauth ?? false,
+            credentialProblem: snapshot.credentialProblem,
+          })
+        }
+        if (channel === channels.REFRESH) {
+          await authority.refreshOAuth(id, (credential) => provider.refreshToken(credential))
+          return JSON.stringify({ success: true })
+        }
+        if (channel === channels.START_LOGIN && provider.kind === 'code-paste') {
+          flow = start(id)
+          const { authUrl } = await provider.startLogin()
+          if (pending.get(id) !== flow) throw new Error()
+          return JSON.stringify({ success: true, authUrl, instructions: provider.codeInputMessage })
+        }
+        if (channel === channels.START_DEVICE_FLOW && provider.kind === 'device-code') {
+          flow = start(id)
+          const { userCode, verificationUri } = await provider.startDeviceFlow()
+          if (pending.get(id) !== flow) throw new Error()
+          return JSON.stringify({ success: true, userCode, verificationUri })
+        }
+        let exchange: Promise<OAuthCredentials>
+        if (channel === channels.LOGIN && provider.kind === 'callback') {
+          flow = start(id)
+          flow.finishing = true
+          exchange = provider.login({
+            signal: flow.controller.signal,
+            openUrl: async (url) => {
+              await shell.openExternal(url)
+            },
+          })
+        } else {
+          const previous = pending.get(id)
+          if (!previous || previous.controller.signal.aborted || previous.finishing) {
+            return JSON.stringify({ success: false, error: 'Provider authorization is not awaiting a response.' })
+          }
+          flow = previous
+          flow.finishing = true
+          if (channel === channels.EXCHANGE_CODE && provider.kind === 'code-paste' && typeof code === 'string') {
+            exchange = provider.exchangeCode(code)
+          } else if (channel === channels.WAIT_DEVICE_TOKEN && provider.kind === 'device-code') {
+            exchange = provider.waitForToken(flow.controller.signal)
+          } else {
+            throw new Error()
+          }
+        }
+        const credential = await exchange
+        if (pending.get(id) !== flow || flow.controller.signal.aborted) throw new Error()
+        authority.completeOAuth(id, flow.generation, credential)
+        pending.delete(id)
+        return JSON.stringify({ success: true })
+      } catch {
+        if (flow && pending.get(id) === flow) {
+          flow.controller.abort()
+          pending.delete(id)
+        }
+        return JSON.stringify({ success: false, error: 'Provider authorization could not be completed.' })
+      }
+    })
+  }
+}
+
 /**
  * Register all OAuth IPC handlers.
  * Call this once during app startup in main.ts.
  */
-export function registerOAuthHandlers(): void {
+export function registerOAuthHandlers(
+  authority?: DesktopSettingsAuthority,
+  getOwner: () => WebContents | undefined = () => undefined
+): void {
+  if (authority?.protectsCredentials) registerProtectedProviderFlows(authority, getOwner)
+  else registerLegacyProviderFlows()
+  registerMcpCallback()
+}
+
+function registerLegacyProviderFlows() {
   // Return list of providers with their flow type info
   ipcMain.handle(OAuthIpcChannels.GET_SUPPORTED_PROVIDERS, (): string => {
     const providers: OAuthProviderInfo[] = getRegisteredOAuthProviders().map((p) => ({
@@ -269,7 +397,9 @@ export function registerOAuthHandlers(): void {
       }
     }
   )
+}
 
+function registerMcpCallback() {
   // MCP servers run their OAuth flow in the renderer; main only owns the loopback port that
   // receives the browser redirect. A new wait replaces any pending one so retries never hit EADDRINUSE.
   let mcpCallbackFlow: AbortController | null = null

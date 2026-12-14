@@ -4,6 +4,7 @@ import type { FileEditRequest, FileEditResult } from '@shared/file-edits'
 import type { SessionRowStorePort } from '@chatbox/core/ports'
 import type { AnalyticsEventParams } from '@shared/analytics'
 import type { RawCommandOutputFilter } from '@shared/command-output-filter'
+import { type CommittedSettings, DESKTOP_SETTINGS, type SettingsCommand } from '@shared/desktop-settings'
 import type { ElectronIPC } from '@shared/electron-types'
 import type { RunOpenRequest, RunQuitChoice, RunStopNotice, RunSummary } from '@shared/run-recovery'
 import type {
@@ -151,15 +152,29 @@ export default class DesktopPlatform implements Platform {
   public async getConfig(): Promise<Config> {
     return this.ipc.invoke('getConfig')
   }
+  public readonly desktopSettings = {
+    exportPortable: (credentials: boolean): Promise<Record<string, unknown>> =>
+      this.ipc.invoke(DESKTOP_SETTINGS.portableExport, credentials),
+    read: (): Promise<CommittedSettings> => this.ipc.invoke(DESKTOP_SETTINGS.read),
+    commit: (command: SettingsCommand): Promise<CommittedSettings> =>
+      this.ipc.invoke(DESKTOP_SETTINGS.commit, command),
+  }
+
   public async getSettings(): Promise<Settings> {
-    return this.ipc.invoke('getSettings')
+    return (await this.desktopSettings.read()).settings
+  }
+
+  private async replaceStoredSettings(command: { operation: 'replace'; settings: unknown } | { operation: 'reset' }) {
+    const { epoch, revision } = await this.desktopSettings.read()
+    await this.desktopSettings.commit({ ...command, expected: { epoch, revision } })
   }
 
   private needStoreInFile(key: string): boolean {
-    return key === 'configs' || key === 'settings' || key === 'configVersion'
+    return key === 'configs' || key === 'configVersion'
   }
 
   public async setStoreValue(key: string, value: any) {
+    if (key === 'settings') return this.replaceStoredSettings({ operation: 'replace', settings: value })
     if (this.nativeSessions && key.startsWith('session:')) {
       if (value?.id !== key.slice(8)) throw new Error('Session record identity mismatch')
       return this.nativeSessions.records.setRecord(value)
@@ -180,6 +195,10 @@ export default class DesktopPlatform implements Platform {
     }
   }
   public async getStoreValue(key: string) {
+    if (key === 'settings') {
+      const snapshot = await this.desktopSettings.read()
+      return snapshot.status === 'missing' ? null : snapshot.settings
+    }
     if (this.nativeSessions && key.startsWith('session:')) return this.nativeSessions.records.getRecord(key.slice(8))
     if (this.needStoreInFile(key)) {
       return this.ipc.invoke('getStoreValue', key)
@@ -195,6 +214,7 @@ export default class DesktopPlatform implements Platform {
     }
   }
   public async delStoreValue(key: string) {
+    if (key === 'settings') return this.replaceStoredSettings({ operation: 'reset' })
     if (this.nativeSessions && key.startsWith('session:')) return this.nativeSessions.records.removeRecord(key.slice(8))
     if (this.needStoreInFile(key)) {
       return this.ipc.invoke('delStoreValue', key)
@@ -204,7 +224,10 @@ export default class DesktopPlatform implements Platform {
   }
   public async getAllStoreValues(): Promise<{ [key: string]: any }> {
     const ret: { [key: string]: any } = {}
+    const settings = await this.getStoreValue('settings')
+    if (settings !== null) ret.settings = settings
     await store.iterate((json, key) => {
+      if (key === 'settings') return
       if (this.nativeSessions && key.startsWith('session:')) return
       const value = typeof json === 'string' ? JSON.parse(json) : null
       ret[key] = value
@@ -223,7 +246,8 @@ export default class DesktopPlatform implements Platform {
     return ret
   }
   public async getAllStoreKeys(): Promise<string[]> {
-    const keys = await store.keys()
+    const keys = (await store.keys()).filter((key) => key !== 'settings')
+    if ((await this.desktopSettings.read()).status !== 'missing') keys.push('settings')
     if (this.nativeSessions) {
       const legacyKeys = keys.filter((key) => !key.startsWith('session:'))
       const ids = await this.nativeSessions.records.listIds()

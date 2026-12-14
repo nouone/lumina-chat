@@ -1,5 +1,11 @@
 import { randomUUID } from 'node:crypto'
 import { EventEmitter } from 'node:events'
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { DesktopSettingsAuthority } from './desktop-settings'
+import { DesktopCredentialStore } from './desktop-credential-store'
+import { retireHistoricalBackups } from './desktop-config-backups'
 import { createClient } from '@libsql/client'
 import { BASIC_CHAT_RUNS } from '@shared/basic-chat-runs'
 import type { WebContents } from 'electron'
@@ -8,7 +14,11 @@ import { BasicChatSessionRows } from '@shared/basic-chat-session-rows'
 import { createNativeSessionStore, LibSqlSessionDatabase } from './native-session-store'
 
 const handlers = vi.hoisted(() => new Map<string, (event: unknown, payload: unknown) => unknown>())
-const chatStream = vi.hoisted(() => vi.fn())
+const { chatStream, createModel, authority } = vi.hoisted(() => ({
+  chatStream: vi.fn(),
+  createModel: vi.fn(),
+  authority: { current: undefined as DesktopSettingsAuthority | undefined },
+}))
 
 vi.mock('electron', () => ({
   ipcMain: {
@@ -16,9 +26,12 @@ vi.mock('electron', () => ({
   },
   app: { whenReady: () => Promise.resolve() },
 }))
-vi.mock('./adapters', () => ({ createModel: () => Promise.resolve({ chatStream }) }))
+vi.mock('./adapters', () => ({ createModel }))
 vi.mock('./store-node', () => ({
-  getSettings: () => ({ providers: { shared: { concurrencyLimit: 1 } } }),
+  desktopSettings: {
+    read: () => authority.current!.read(),
+    readForOperation: () => authority.current!.readForOperation(),
+  },
 }))
 vi.mock('./util', () => ({ getLogger: () => ({ error: vi.fn() }) }))
 vi.mock('@/stores/settingsStore', () => ({ settingsStore: {} }))
@@ -26,6 +39,30 @@ vi.mock('@/lib/utils', () => ({ getLogger: () => ({ error: vi.fn() }) }))
 
 it('shares one provider permit between the renderer adapter and main-host basic chat with the flag on', async () => {
   vi.stubEnv('LUMINA_MAIN_BASIC_CHAT', '1')
+  const profile = mkdtempSync(join(tmpdir(), 'lumina-settings-admission-'))
+  const config = join(profile, 'config.json')
+  const historical = join(profile, 'config-backup-2026-12-12T00_00_00.000Z.json')
+  writeFileSync(
+    config,
+    JSON.stringify({ settings: { providers: { shared: { concurrencyLimit: 1, apiKey: 'migration-test-key' } } } })
+  )
+  writeFileSync(historical, JSON.stringify({ settings: { openaiKey: 'backup-only-key' } }))
+  const settings = new DesktopSettingsAuthority(
+    {
+      read: () => JSON.parse(readFileSync(config, 'utf8')).settings,
+      write: (value) => writeFileSync(config, JSON.stringify({ settings: value })),
+      isLegacyProfile: () => true,
+    },
+    new DesktopCredentialStore(profile, {
+      isAvailable: () => true,
+      encrypt: (value) => Buffer.from(Uint8Array.from(Buffer.from(value), (byte) => byte ^ 83)),
+      decrypt: (value) => value.map((byte) => byte ^ 83).toString(),
+    })
+  )
+  authority.current = settings
+  expect(settings.read()).toMatchObject({ credentials: { shared: { apiKey: true } } })
+  expect(retireHistoricalBackups(config, [historical])).toEqual({ pending: false })
+  expect(readFileSync(historical, 'utf8')).not.toContain('backup-only-key')
   const createOwner = () => Object.assign(new EventEmitter(), { mainFrame: {} }) as unknown as WebContents
   let owner: WebContents | undefined = createOwner()
   let sender = owner
@@ -55,6 +92,17 @@ it('shares one provider permit between the renderer adapter and main-host basic 
     async () => new BasicChatSessionRows(store.repository, store.rows)
   )
   const enqueue = vi.spyOn(inferenceScheduler, 'enqueue')
+  const admissionSettings = settings.readForOperation().settings
+  createModel.mockImplementationOnce(async () => {
+    // A newer revision arrives while model construction is awaiting dependencies.
+    const { epoch, revision } = settings.read()
+    settings.commit({
+      operation: 'replace',
+      expected: { epoch, revision },
+      settings: { providers: { shared: { concurrencyLimit: 2 } } },
+    })
+    return { chatStream }
+  })
   const renderer = startInferenceRequest('shared', 'interactive', { sessionKey: 'renderer-session' })
 
   try {
@@ -62,6 +110,8 @@ it('shares one provider permit between the renderer adapter and main-host basic 
     const session = (await invoke(BASIC_CHAT_RUNS.create, { provider: 'shared', modelId: 'test' })) as { id: string }
     const run = await invoke(BASIC_CHAT_RUNS.send, { sessionId: session.id, commandId: randomUUID(), text: 'Hello' })
     expect(run).toMatchObject({ status: 'running' })
+    expect(createModel).toHaveBeenCalledWith({ provider: 'shared', modelId: 'test' }, admissionSettings)
+    expect(settings.read().settings.providers?.shared?.concurrencyLimit).toBe(2)
     expect(enqueue).toHaveBeenCalledTimes(2)
     const [rendererPermit, mainPermit] = enqueue.mock.results.map(({ value }) => value)
     expect(rendererPermit.status().state).toBe('running')
@@ -80,16 +130,18 @@ it('shares one provider permit between the renderer adapter and main-host basic 
     owner = createOwner()
     sender = owner
     const next = startInferenceRequest('shared', 'judge')
-    expect(enqueue.mock.results[2]?.value.status().state).toBe('queued')
+    expect(enqueue.mock.results[2]?.value.status().state).toBe('running')
     finish()
     await next.whenRunning()
-    expect(mainPermit.status().state).toBe('done')
+    await vi.waitFor(() => expect(mainPermit.status().state).toBe('done'))
     await vi.waitFor(async () =>
       expect(await invoke(BASIC_CHAT_RUNS.read, session.id)).toMatchObject({ runs: [{ status: 'completed' }] })
     )
     next.markTerminated()
     await vi.waitFor(() => expect(enqueue.mock.results[2].value.status().state).toBe('done'))
   } finally {
+    authority.current = undefined
+    rmSync(profile, { recursive: true, force: true })
     finish()
     owner?.emit('destroyed')
     await vi.waitFor(() => expect(hasActiveRuns()).toBe(false))

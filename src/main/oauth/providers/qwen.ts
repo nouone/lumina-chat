@@ -181,9 +181,8 @@ export const qwenPortalOAuthProvider: DeviceCodeOAuthProvider = {
     })
 
     if (!response.ok) {
-      const text = await response.text()
-      log.error('[OAuth:Qwen] Token refresh failed:', text)
-      throw new Error(`Token refresh failed: ${text}`)
+      log.error('[OAuth:Qwen] Token refresh failed:', response.status)
+      throw new Error(`Token refresh failed: ${response.status}`)
     }
 
     const payload = (await response.json()) as {

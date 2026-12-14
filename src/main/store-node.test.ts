@@ -1,10 +1,10 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { encodePersistedSettings } from '@chatbox/core/domain/settings'
 import * as defaults from '../shared/defaults'
 
 const mocks = vi.hoisted(() => ({
   persistedSettings: undefined as unknown,
   set: vi.fn(),
-  sentryInit: vi.fn(),
 }))
 
 vi.mock('electron', () => ({
@@ -15,6 +15,7 @@ vi.mock('electron-store', () => ({
   default: class {
     path = '/isolated-profile/config.json'
     get(key: string, fallback?: unknown) {
+      if (key === 'configVersion') return 15
       if (key !== 'settings') throw new Error(`Unexpected key: ${key}`)
       return mocks.persistedSettings === undefined ? fallback : mocks.persistedSettings
     }
@@ -24,7 +25,6 @@ vi.mock('electron-store', () => ({
 }))
 vi.mock('fs-extra', () => ({ existsSync: () => false, readdirSync: () => [] }))
 vi.mock('./util', () => ({ getLogger: () => ({ info: vi.fn(), error: vi.fn() }) }))
-vi.mock('@sentry/node', () => ({ init: mocks.sentryInit }))
 
 beforeEach(() => {
   vi.useFakeTimers()
@@ -52,18 +52,14 @@ describe('main-process settings boundary', () => {
       expect(getSettings()).toEqual({ ...defaults.settings(), allowReportingAndTracking: false })
       expect(mocks.persistedSettings).toBe(value)
       expect(mocks.set).not.toHaveBeenCalled()
-      await expect(import('./adapters/sentry')).resolves.toBeDefined()
-      expect(mocks.sentryInit).not.toHaveBeenCalled()
     }
   )
 
-  it.each([false, true])('preserves valid settings and explicit telemetry consent (%s)', async (enabled) => {
+  it.each([false, true])('preserves valid settings and applies the current telemetry policy for consent %s', async (enabled) => {
     const settings = { ...defaults.settings(), allowReportingAndTracking: enabled, fontSize: 18 }
-    mocks.persistedSettings = settings
+    mocks.persistedSettings = encodePersistedSettings(settings)
     const { getSettings } = await import('./store-node')
-    expect(getSettings()).toBe(settings)
-    await import('./adapters/sentry')
-    expect(mocks.sentryInit).toHaveBeenCalledTimes(enabled ? 1 : 0)
+    expect(getSettings()).toMatchObject({ allowReportingAndTracking: false, fontSize: 18 })
     expect(mocks.set).not.toHaveBeenCalled()
   })
 
@@ -71,18 +67,16 @@ describe('main-process settings boundary', () => {
     const settings = { language: 'zh-Hans', allowReportingAndTracking: false }
     mocks.persistedSettings = settings
     const { getSettings } = await import('./store-node')
-    expect(getSettings()).toBe(settings)
-    expect(mocks.set).not.toHaveBeenCalled()
+    expect(getSettings()).toMatchObject(settings)
+    expect(mocks.set).toHaveBeenCalledWith('settings', expect.objectContaining(settings))
   })
 
-  it('suppresses reporting if settings become null after Sentry initialization', async () => {
-    mocks.persistedSettings = { ...defaults.settings(), allowReportingAndTracking: true }
-    await import('./adapters/sentry')
-    const options = mocks.sentryInit.mock.calls[0][0] as {
-      beforeSend: (event: object, hint: object) => unknown
-    }
+  it('reads the committed snapshot for the lifetime of the host', async () => {
+    mocks.persistedSettings = encodePersistedSettings({ ...defaults.settings(), fontSize: 18 })
+    const { getSettings } = await import('./store-node')
+    expect(getSettings().fontSize).toBe(18)
     mocks.persistedSettings = null
-    expect(options.beforeSend({}, {})).toBeNull()
+    expect(getSettings().fontSize).toBe(18)
     expect(mocks.set).not.toHaveBeenCalled()
   })
 })

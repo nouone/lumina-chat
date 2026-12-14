@@ -89,6 +89,7 @@ import { mainInferenceSchedulingEnabled, registerInferenceSchedulingHandlers } f
 import { NATIVE_SESSION_ARGUMENT } from '@shared/native-sessions'
 import { registerNativeSessionStorage, usesNativeSessionStorage } from './basic-chat-session-storage'
 import { registerBasicChatRunHandlers } from './basic-chat-run-ipc'
+import { registerDesktopSettingsHandlers, registerGenericStoreHandlers } from './desktop-settings-ipc'
 import { registerRunCheckpointHandlers } from './run-checkpoints'
 import { assertDesktopToolPathAllowed } from './desktop-tool-protected-paths'
 import { checkFsSearchBoundary } from './fs-search-boundary'
@@ -101,9 +102,11 @@ import {
   delStoreBlob,
   getConfig,
   getSettings,
+  desktopSettings,
   getStoreBlob,
   listStoreBlobKeys,
   setStoreBlob,
+  startConfigBackups,
   store,
 } from './store-node'
 import * as windowState from './window_state'
@@ -933,6 +936,8 @@ if (quitForInstallRequested) {
   app
     .whenReady()
     .then(async () => {
+      desktopSettings.read()
+      startConfigBackups()
       installSessionPrivacy(session.defaultSession)
       app.on('session-created', installSessionPrivacy)
       await knowledgeBaseInitPromise
@@ -1066,35 +1071,7 @@ app.on('open-url', async (_event, url) => {
 
 registerFileTransferIpc()
 
-ipcMain.handle('getStoreValue', (event, key) => {
-  return store.get(key)
-})
-ipcMain.handle('setStoreValue', (event, key, dataJson) => {
-  // Use JSON serialization only at the transport layer; the storage layer keeps native data, avoiding unrecoverable corruption if stored JSON breaks
-  const data = JSON.parse(dataJson)
-  const result = store.set(key, data)
-  if (key === 'settings') {
-    // The renderer may toggle background mode at runtime; keep tray presence in sync.
-    syncTrayForSettings()
-  }
-  return result
-})
-ipcMain.handle('delStoreValue', (event, key) => {
-  return store.delete(key)
-})
-ipcMain.handle('getAllStoreValues', (event) => {
-  return JSON.stringify(store.store)
-})
-ipcMain.handle('getAllStoreKeys', (event) => {
-  return Object.keys(store.store)
-})
-ipcMain.handle('setAllStoreValues', (event, dataJson) => {
-  const data = JSON.parse(dataJson)
-  store.store = { ...store.store, ...data }
-  if ('settings' in data) {
-    syncTrayForSettings()
-  }
-})
+registerGenericStoreHandlers(store)
 
 ipcMain.handle('getStoreBlob', async (event, key) => {
   return getStoreBlob(key)
@@ -1179,8 +1156,12 @@ ipcMain.handle('getConfig', (event) => {
   return getConfig()
 })
 
-ipcMain.handle('getSettings', (event) => {
-  return getSettings()
+registerDesktopSettingsHandlers(() => mainWindow?.webContents, desktopSettings, () => {
+  try {
+    syncTrayForSettings()
+  } catch {
+    console.error('Could not synchronize the tray after a settings commit.')
+  }
 })
 
 ipcMain.handle('shouldShowAboutDialogWhenStartUp', (event) => {
@@ -1511,7 +1492,7 @@ ipcMain.handle('window:is-maximized', () => {
 registerSandboxHandlers(() => mainWindow)
 registerTerminalHandlers()
 registerSkillsHandlers()
-registerOAuthHandlers()
+registerOAuthHandlers(desktopSettings, () => mainWindow?.webContents)
 registerAgentPersonaHandlers()
 registerSafetyListHandlers(() => mainWindow?.webContents)
 registerRunCheckpointHandlers(() => mainWindow?.webContents)

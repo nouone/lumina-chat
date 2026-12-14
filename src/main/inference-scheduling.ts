@@ -8,7 +8,7 @@ import {
 import { resolveProviderConcurrency } from '@shared/inference/provider-concurrency'
 import { ipcMain, type WebContents } from 'electron'
 import { z } from 'zod'
-import { getSettings } from './store-node'
+import { desktopSettings } from './store-node'
 
 const specSchema = z.object({
   providerId: z.string().min(1),
@@ -62,7 +62,7 @@ export function registerInferenceSchedulingHandlers(getOwner: () => WebContents 
   }
 
   function registerProvider(providerId: string) {
-    const settings = getSettings()
+    const { settings } = desktopSettings.read()
     inferenceScheduler.registerProvider(providerId, {
       name: settings.customProviders?.find((provider) => provider.id === providerId)?.name,
       concurrency: resolveProviderConcurrency(providerId, settings),

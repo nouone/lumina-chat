@@ -52,7 +52,7 @@ export const githubCopilotOAuthProvider: DeviceCodeOAuthProvider = {
     pendingDeviceCode = data.device_code
     pendingInterval = Math.max(data.interval, 5)
 
-    log.info(`[OAuth:Copilot] Device flow started, user_code=${data.user_code}`)
+    log.info('[OAuth:Copilot] Device flow started')
 
     return {
       userCode: data.user_code,

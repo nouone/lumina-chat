@@ -181,3 +181,32 @@ describe('registerOAuthHandlers', () => {
     expect(mockState.deviceProvider.waitForToken).not.toHaveBeenCalled()
   })
 })
+
+it('authorizes protected OAuth in the owner frame and returns only sanitized flow results', async () => {
+  mockState.handlers.clear()
+  const owner = { mainFrame: {} }
+  const event = { sender: owner, senderFrame: owner.mainFrame }
+  const authority = {
+    protectsCredentials: true,
+    oauthGeneration: vi.fn(() => 'test-generation'),
+    completeOAuth: vi.fn(),
+    read: vi.fn(() => ({ credentials: { openai: { oauth: true } } })),
+    signOutOAuth: vi.fn(),
+  }
+  registerOAuthHandlers(
+    authority as unknown as NonNullable<Parameters<typeof registerOAuthHandlers>[0]>,
+    () => owner as unknown as NonNullable<ReturnType<NonNullable<Parameters<typeof registerOAuthHandlers>[1]>>>
+  )
+  const login = mockState.handlers.get(OAuthIpcChannels.LOGIN)!
+  const status = mockState.handlers.get(OAuthIpcChannels.STATUS)!
+  const signOut = mockState.handlers.get(OAuthIpcChannels.SIGN_OUT)!
+  await expect(login({ ...event, senderFrame: {} }, 'openai')).rejects.toThrow('main application window')
+  const credentials = { accessToken: 'fixture-oauth-access', refreshToken: 'fixture-oauth-refresh' }
+  mockState.callbackProvider.login?.mockResolvedValueOnce(credentials)
+  expect(JSON.parse(await login(event, 'openai'))).toEqual({ success: true })
+  expect(authority.completeOAuth).toHaveBeenCalledWith('openai', 'test-generation', credentials)
+  expect(JSON.parse(await status(event, 'openai'))).toEqual({ success: true, signedIn: true })
+  expect(JSON.parse(await signOut(event, 'openai'))).toEqual({ success: true, local: 'cleared', remote: 'unsupported' })
+  mockState.callbackProvider.login?.mockRejectedValueOnce(new Error(credentials.accessToken))
+  expect(await login(event, 'openai')).not.toContain(credentials.accessToken)
+})

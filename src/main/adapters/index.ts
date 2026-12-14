@@ -7,7 +7,8 @@ import type { ModelInterface } from '../../shared/models/types'
 import { createAfetch } from '../../shared/request/request'
 import type { SessionSettings } from '../../shared/types'
 import type { ApiRequestOptions, ModelDependencies } from '../../shared/types/adapters'
-import { getConfig, getSettings } from '../store-node'
+import { desktopSettings, getConfig } from '../store-node'
+import { getOAuthProvider } from '../oauth/registry'
 import { isSubscriptionUrl, subscriptionFetch } from '../chatgpt-subscription-electron'
 import { sentry } from './sentry'
 
@@ -54,7 +55,11 @@ export async function createModelDependencies(): Promise<ModelDependencies> {
       },
       async apiRequest(options: ApiRequestOptions) {
         if (isSubscriptionUrl(options.url)) {
-          return subscriptionFetch(options.url, { method: options.method, body: options.body, signal: options.signal as AbortSignal | undefined })
+          return subscriptionFetch(options.url, {
+            method: options.method,
+            body: options.body,
+            signal: options.signal as AbortSignal | undefined,
+          })
         }
         const response = await fetch(options.url, {
           method: options.method || 'GET',
@@ -66,6 +71,22 @@ export async function createModelDependencies(): Promise<ModelDependencies> {
       },
     },
     sentry,
+    ...(desktopSettings.protectsCredentials
+      ? {
+          platformType: 'desktop' as const,
+          oauth: {
+            async refreshCredential(id: string, admitted: import('@shared/oauth').OAuthCredentials) {
+              const provider = getOAuthProvider(id)
+              if (!provider) throw new Error('Provider OAuth is unavailable.')
+              return desktopSettings.refreshOAuth(id, (credential) => provider.refreshToken(credential), admitted)
+            },
+            persistCredential() {},
+            clearCredential(id: string) {
+              desktopSettings.signOutOAuth(id)
+            },
+          },
+        }
+      : {}),
     getRemoteConfig: () => {
       // Main-process remote config, not needed for now
       throw new Error('Not implemented')
@@ -73,8 +94,10 @@ export async function createModelDependencies(): Promise<ModelDependencies> {
   }
 }
 
-export async function createModel(settings: SessionSettings): Promise<ModelInterface> {
-  const globalSettings = getSettings()
+export async function createModel(
+  settings: SessionSettings,
+  globalSettings = desktopSettings.readForOperation().settings
+): Promise<ModelInterface> {
   const config = getConfig()
   const dependencies = await createModelDependencies()
   return getModel(settings, globalSettings, config, dependencies)

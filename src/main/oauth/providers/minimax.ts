@@ -213,8 +213,8 @@ function createMiniMaxOAuthProvider(config: { providerId: 'minimax' | 'minimax-c
 
       const text = await response.text()
       if (!response.ok) {
-        log.error(`[OAuth:${config.name}] Token refresh failed:`, text)
-        throw new Error(`Token refresh failed: ${text}`)
+        log.error(`[OAuth:${config.name}] Token refresh failed:`, response.status)
+        throw new Error(`Token refresh failed: ${response.status}`)
       }
 
       const payload = JSON.parse(text || '{}') as {
@@ -226,7 +226,7 @@ function createMiniMaxOAuthProvider(config: { providerId: 'minimax' | 'minimax-c
       }
 
       if (payload.status !== 'success' || !payload.access_token) {
-        throw new Error(`Token refresh failed: ${payload.base_resp?.status_msg || text}`)
+        throw new Error('Provider did not return a refreshed token.')
       }
 
       return {

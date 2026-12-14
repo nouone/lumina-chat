@@ -96,13 +96,18 @@ export function createBackupImportTarget(options: BackupHostOptions): BackupImpo
       message: `${issue.entity} ${issue.action}: ${issue.reason}`,
     })
   }
+  let includeImportedCredentials = false
   const publishGlobals = async () => {
     if (!globals) throw new Error('Import has not started')
     if (globalsPublished) return
     const values = await globals.prepare()
     for (const [key, value] of values) {
       throwIfAborted(signal)
-      await storage.set(key, value)
+      if (key === 'settings' && options.importSettings) {
+        await options.importSettings(value, includeImportedCredentials)
+      } else {
+        await storage.set(key, value)
+      }
       summary.importedGlobals++
     }
     globalsPublished = true
@@ -152,6 +157,7 @@ export function createBackupImportTarget(options: BackupHostOptions): BackupImpo
       signal = abortSignal
       reportIssue = onIssue
       throwIfAborted(signal)
+      includeImportedCredentials = manifest.selection.credentials
       globals = new ImportedGlobals(manifest, storage, context)
     },
     async appendRecords(records) {

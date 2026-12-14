@@ -15,6 +15,7 @@ import type {
 } from './terminal'
 
 export interface ElectronIPC {
+  onDesktopSettingsChanged?: (callback: (revision: import('./desktop-settings').SettingsRevision) => void) => () => void
   nativeSessionStorage?: boolean
   onNativeSessionEvent?: (callback: (event: import('@chatbox/core/application/session').SessionApplicationEvent) => void) => () => void
   mainInferenceScheduling?: boolean

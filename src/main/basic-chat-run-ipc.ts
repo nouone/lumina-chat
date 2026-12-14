@@ -5,7 +5,7 @@ import { createModel } from './adapters'
 import { BasicChatRunService } from './basic-chat-run-service'
 import { openBasicChatStorage } from './basic-chat-session-storage'
 import { inferenceScheduler, mainInferenceSchedulingEnabled } from './inference-scheduling'
-import { getSettings } from './store-node'
+import { desktopSettings } from './store-node'
 import { getLogger } from './util'
 
 export function registerBasicChatRunHandlers(
@@ -22,10 +22,13 @@ export function registerBasicChatRunHandlers(
           service = new BasicChatRunService(
             storage,
             inferenceScheduler,
-            async (selection) => ({
-              model: await createModel(selection),
-              concurrency: resolveProviderConcurrency(selection.provider, getSettings()),
-            }),
+            async (selection) => {
+              const { settings } = desktopSettings.readForOperation()
+              return {
+                model: await createModel(selection, settings),
+                concurrency: resolveProviderConcurrency(selection.provider, settings),
+              }
+            },
             () => log.error('A main-host basic chat operation failed')
           )
           return service

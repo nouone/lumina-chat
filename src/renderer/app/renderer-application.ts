@@ -117,9 +117,17 @@ const disconnectStorageEvents =
       })
     : undefined
 
+const disconnectSettingsEvents =
+  typeof window !== 'undefined'
+    ? window.electronAPI?.onDesktopSettingsChanged?.(() => {
+        void rendererApplication.settings.reloadFromStorage().catch(() => {})
+      })
+    : undefined
+
 if (import.meta.hot) {
   import.meta.hot.dispose(() => {
     disconnectStorageEvents?.()
+    disconnectSettingsEvents?.()
     rendererApplication.dispose()
     // This module creates and injects the Renderer QueryClient, so its host
     // lifecycle remains responsible for clearing it after application dispose.
