@@ -62,7 +62,10 @@ export const ProviderModelInfoSchema = z.object({
   apiStyle: z.enum(['google', 'openai', 'openai-responses', 'anthropic']).optional().catch(undefined),
   // Explicit opt-in: reasoning capability alone does not establish an endpoint's wire protocol.
   reasoningControl: z.literal('strata').optional().catch(undefined),
-  reasoningEfforts: z.array(z.enum(['none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'])).optional().catch(undefined),
+  reasoningEfforts: z
+    .array(z.enum(['none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max']))
+    .optional()
+    .catch(undefined),
   nickname: z.string().optional().catch(undefined),
   labels: z.array(z.string()).optional().catch([]),
   capabilities: z
@@ -103,6 +106,8 @@ export const ProviderSettingsSchema = z.object({
   modelGroups: z.array(ProviderModelGroupSchema).optional().catch(undefined),
   excludedModels: z.array(z.string()).optional().catch(undefined),
   useProxy: z.boolean().optional().catch(undefined),
+  /** Max concurrent in-flight inference requests for this provider. */
+  concurrencyLimit: z.number().int().positive().optional().catch(undefined),
 
   // oauth
   oauth: OAuthCredentialsSchema.optional().catch(undefined),
@@ -725,12 +730,15 @@ export const SettingsSchema = GlobalSessionSettingsSchema.extend({
   // Global default for the tool-call-limit confirmation. Individual sessions
   // can override it via SessionSettingsSchema.pauseOnToolCallLimit.
   pauseOnToolCallLimit: z.boolean().default(true),
-  runBudgets: z.object({
-    approvalMinutes: z.number().int().min(1).max(1440).optional(),
-    interactive: RunBudgetLimitsSchema.optional(),
-    unattended: RunBudgetLimitsSchema.optional(),
-    copilots: z.record(z.string(), RunBudgetLimitsSchema).optional(),
-  }).optional().catch(undefined),
+  runBudgets: z
+    .object({
+      approvalMinutes: z.number().int().min(1).max(1440).optional(),
+      interactive: RunBudgetLimitsSchema.optional(),
+      unattended: RunBudgetLimitsSchema.optional(),
+      copilots: z.record(z.string(), RunBudgetLimitsSchema).optional(),
+    })
+    .optional()
+    .catch(undefined),
 
   autoLaunch: z.boolean().default(false),
   // Background mode: when true, closing the main window hides it and keeps the app alive

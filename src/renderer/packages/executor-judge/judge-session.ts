@@ -28,30 +28,31 @@ import {
   getReasoningControlCapabilities,
   getReasoningControlOptions,
   getReasoningProviderOptions,
-  resolveJudgeReasoningLevel,
   type ReasoningControlLevel,
+  resolveJudgeReasoningLevel,
 } from '@shared/utils/reasoning-control'
 import type { ToolSet } from 'ai'
 import { createModelDependencies } from '@/adapters'
 import { languageNameMap } from '@/i18n/locales'
-import platform from '@/platform'
+import { startInferenceRequest } from '@/packages/inference-scheduling'
+import { createToolAdmission } from '@/packages/model-calls/tool-admission'
 import { buildFilesystemTools } from '@/packages/model-calls/toolsets/filesystem'
+import { enrichModelsFromRegistry } from '@/packages/model-registry/enrich'
+import platform from '@/platform'
+import { initializeRunLedger, runHistoryEnabled } from '@/stores/run-history'
+import { createRunInferenceBudget } from '@/stores/run-inference-budget'
 import { settingsStore } from '@/stores/settingsStore'
+import { classifyRunCommandReadOnly } from './command-policy'
+import { buildJudgeToolset } from './judge-tools'
 import {
   EJ_MAX_CYCLES_DEFAULT,
-  normalizeMaxCycles,
-  runExecutorJudge,
   type EjPorts,
   type EjRoleTiming,
   type EjRunRecord,
   type EjUsage,
+  normalizeMaxCycles,
+  runExecutorJudge,
 } from './orchestrator'
-import { enrichModelsFromRegistry } from '@/packages/model-registry/enrich'
-import { createToolAdmission } from '@/packages/model-calls/tool-admission'
-import { buildJudgeToolset } from './judge-tools'
-import { initializeRunLedger, runHistoryEnabled } from '@/stores/run-history'
-import { createRunInferenceBudget } from '@/stores/run-inference-budget'
-import { classifyRunCommandReadOnly } from './command-policy'
 
 export type { ExecutorJudgeMode }
 
@@ -219,7 +220,8 @@ function resolveJudgeModelInfo(providerId: string, modelId: string): ProviderMod
       ...(SystemProviders() as NamedProvider[]),
       ...(state.customProviders ?? []),
     ].find((provider) => provider.id === providerId)
-    const models = state.providers?.[providerId]?.models ?? (base?.defaultSettings?.models as ProviderModelInfo[] | undefined) ?? []
+    const models =
+      state.providers?.[providerId]?.models ?? (base?.defaultSettings?.models as ProviderModelInfo[] | undefined) ?? []
     return models.find((model) => model.modelId === modelId)
   } catch {
     return undefined
@@ -372,6 +374,22 @@ export class JudgeSessionController {
     options: { maxCycles: number; gated: boolean; seedIssues?: string[] }
   ): Promise<EjRunRecord | null> {
     if (this.busy) return null
+    // Judge reviews take a provider slot for the duration of the review loop;
+    // the Judge's own provider wins over the session's default provider.
+    const providerId = resolveJudgeSelection(this.sessionSettings).provider ?? 'default'
+    const slot = startInferenceRequest(providerId, 'judge')
+    try {
+      return await this.runReviewCycles(request, mode, options)
+    } finally {
+      slot.markTerminated()
+    }
+  }
+
+  private async runReviewCycles(
+    request: JudgeReviewRequest,
+    mode: ExecutorJudgeMode,
+    options: { maxCycles: number; gated: boolean; seedIssues?: string[] }
+  ): Promise<EjRunRecord | null> {
     this.busy = true
     this.steeringNotes = []
     this.paused = false
@@ -390,8 +408,10 @@ export class JudgeSessionController {
       try {
         const [executor, judge] = await Promise.all([deps.createExecutor(), deps.createJudge()])
         const judgeTools = request.allowWorkspaceTools === false ? undefined : await deps.buildJudgeTools?.()
-        const ledger = !this.depsOverride && request.replyId && runHistoryEnabled ? await initializeRunLedger() : undefined
-        const linked = ledger && request.replyId ? await ledger.findByReply(request.sessionId, request.replyId) : undefined
+        const ledger =
+          !this.depsOverride && request.replyId && runHistoryEnabled ? await initializeRunLedger() : undefined
+        const linked =
+          ledger && request.replyId ? await ledger.findByReply(request.sessionId, request.replyId) : undefined
         if (linked?.budgetStop) return undefined
         const tracked = linked?.status === 'completed' ? linked : undefined
         if (tracked && (!ledger || !(await ledger.beginReview(tracked.id)))) return undefined
@@ -433,8 +453,13 @@ export class JudgeSessionController {
           const decision = await new Promise<'continue' | 'stop'>((resolve) => this.gateResolvers.push(resolve))
           await waitForResume()
           if (controller.signal.aborted) return 'stop'
-          if (decision === 'continue' && tracked?.replyId && ledger &&
-            !(await ledger.resumeRun([request.sessionId, tracked.replyId])).allowed) return 'stop'
+          if (
+            decision === 'continue' &&
+            tracked?.replyId &&
+            ledger &&
+            !(await ledger.resumeRun([request.sessionId, tracked.replyId])).allowed
+          )
+            return 'stop'
           emit({ status: 'running', cycle: lastCycle || 1 })
           return decision
         }
@@ -445,13 +470,21 @@ export class JudgeSessionController {
     const ports: EjPorts = {
       executor,
       judge: judge.model,
-      inferenceBudget: tracked?.replyId ? async (role) => {
-        const selection = role === 'judge' ? resolveJudgeSelection(this.sessionSettings) : this.sessionSettings
-        const { provider, modelId } = selection
-        if (!request.replyId || !provider || !modelId) return
-        const globalSettings = settingsStore.getState().getSettings()
-        return createRunInferenceBudget(request.sessionId, request.replyId, provider, modelId, globalSettings.providers?.[provider]?.apiHost)
-      } : undefined,
+      inferenceBudget: tracked?.replyId
+        ? async (role) => {
+            const selection = role === 'judge' ? resolveJudgeSelection(this.sessionSettings) : this.sessionSettings
+            const { provider, modelId } = selection
+            if (!request.replyId || !provider || !modelId) return
+            const globalSettings = settingsStore.getState().getSettings()
+            return createRunInferenceBudget(
+              request.sessionId,
+              request.replyId,
+              provider,
+              modelId,
+              globalSettings.providers?.[provider]?.apiHost
+            )
+          }
+        : undefined,
       // Judge-only reasoning parameters; the Executor's chatStream keeps its
       // own empty options, so the roles' reasoning settings stay independent.
       ...(judge.providerOptions ? { judgeProviderOptions: judge.providerOptions } : {}),
@@ -532,12 +565,8 @@ export class JudgeSessionController {
       ...(record.status === 'pass' || record.status === 'unverified'
         ? { summary: record.cycles.at(-1)?.verdict?.summary }
         : {}),
-      ...(record.cycles.at(-1)?.verdict?.evidence?.length
-        ? { evidence: record.cycles.at(-1)!.verdict!.evidence }
-        : {}),
-      ...(record.cycles.at(-1)?.verdict?.notes?.length
-        ? { notes: record.cycles.at(-1)!.verdict!.notes }
-        : {}),
+      ...(record.cycles.at(-1)?.verdict?.evidence?.length ? { evidence: record.cycles.at(-1)!.verdict!.evidence } : {}),
+      ...(record.cycles.at(-1)?.verdict?.notes?.length ? { notes: record.cycles.at(-1)!.verdict!.notes } : {}),
       ...(record.error ? { error: record.error } : {}),
       executorUsage: record.executorUsage,
       judgeUsage: record.judgeUsage,
@@ -671,7 +700,11 @@ function defaultDeps(sessionSettings: SessionSettings, sessionId: string, replyI
  * Exported for direct testing of the workspace-inheritance wiring: the Judge
  * boundary roots ARE the Executor session's granted working directories.
  */
-export function buildDefaultJudgeToolset(workingDirectories?: string[], sessionId?: string, replyId?: string): ToolSet | undefined {
+export function buildDefaultJudgeToolset(
+  workingDirectories?: string[],
+  sessionId?: string,
+  replyId?: string
+): ToolSet | undefined {
   if (!platform?.sandboxPtcExec || !platform.sandboxPtcAttach) return undefined
   // Inherit the Executor's authorized working directories: the boundary roots
   // ARE the session's granted directories. Empty means no workspace is

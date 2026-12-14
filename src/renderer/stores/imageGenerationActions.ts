@@ -5,26 +5,22 @@ import {
   type StartImageGenerationOptions,
 } from '@chatbox/core/application/image-generation'
 import { getImageGenerationQueryBridge, type ImageGenerationQueryBridge } from '@chatbox/react'
+import { ESRGAN_CHANNELS, type EsrganStatus, type EsrganUpscaleRequest, type EsrganUpscaleResult } from '@shared/esrgan'
 import { getModel } from '@shared/providers'
 import { validateImageGenerationRequest } from '@shared/providers/definitions/image-models'
 import type { ImageGeneration } from '@shared/types'
-import {
-  ESRGAN_CHANNELS,
-  type EsrganStatus,
-  type EsrganUpscaleRequest,
-  type EsrganUpscaleResult,
-} from '@shared/esrgan'
-import { getEsrganPreferences } from '@/packages/esrgan-preferences'
 import { createModelDependencies } from '@/adapters'
 import { currentBlobStorage } from '@/adapters/CurrentBlobStorage'
 import { normalizePlausibleModel, normalizePlausibleProvider } from '@/analytics/plausible'
 import { getLogger } from '@/lib/utils'
+import { getEsrganPreferences } from '@/packages/esrgan-preferences'
 import { getImageModelCapabilities } from '@/packages/image-model-catalog'
 import { imageProgressSupport, upscaleProviderImage } from '@/packages/image-progress'
-import { publishImageGenerationProgress } from '@/stores/imageGenerationProgress'
+import { startInferenceRequest } from '@/packages/inference-scheduling'
 import { pollImageTask, submitImageGeneration } from '@/packages/remote'
 import platform from '@/platform'
 import { StorageKeyGenerator } from '@/storage/StoreStorage'
+import { publishImageGenerationProgress } from '@/stores/imageGenerationProgress'
 import { trackEvent } from '@/utils/track'
 import { imageGenerationStore } from './imageGenerationStore'
 import { queryClient } from './queryClient'
@@ -117,9 +113,19 @@ export async function startImageGeneration(
   params: GenerateImageParams,
   options: StartImageGenerationOptions = {}
 ): Promise<ImageGenerationHandle> {
-  const handle = await getImageGenerationService().start(params, options)
-  imageGenerationStore.getState().setCurrentRecordId(handle.recordId)
-  return handle
+  // Image generation takes a provider slot until the job reaches a terminal
+  // state; queued jobs behind the provider's concurrency limit wait in the
+  // scheduler rather than holding provider resources.
+  const slot = startInferenceRequest(params.model.provider, 'image')
+  try {
+    const handle = await getImageGenerationService().start(params, options)
+    void handle.completion.finally(() => slot.markTerminated())
+    imageGenerationStore.getState().setCurrentRecordId(handle.recordId)
+    return handle
+  } catch (error) {
+    slot.markTerminated()
+    throw error
+  }
 }
 
 export async function createAndGenerate(

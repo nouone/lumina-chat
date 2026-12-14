@@ -1,7 +1,7 @@
 import { createForkCommandIdentity } from '@chatbox/core/application/session'
+import { withSessionGenerationLock } from '@chatbox/core/generation'
 import type { SessionHeader } from '@chatbox/core/ports'
 import { SessionActionBlockedError } from '@chatbox/core/session/action-gates'
-import { withSessionGenerationLock } from '@chatbox/core/generation'
 import { isActionAvailableInMode, resolveSessionMode } from '@chatbox/core/session/mode-policy'
 import { buildContext } from '@shared/context'
 import type { AttachmentResolver } from '@shared/context/types'
@@ -11,6 +11,7 @@ import { countMessageWords } from '@shared/utils/message'
 import { v4 as uuidv4 } from 'uuid'
 import { currentGenerationService } from '@/adapters/CurrentGenerationService'
 import { rendererApplication } from '@/app/renderer-application'
+import { startInferenceRequest } from '@/packages/inference-scheduling'
 import { estimateTokensFromMessages } from '@/packages/token'
 import { guardSessionAction } from './action-guard'
 import { createAttachmentResolver } from './attachment-resolver'
@@ -38,7 +39,15 @@ export async function _generateWithoutSessionLock(
     return
   }
 
-  await currentGenerationService.orchestrate(sessionId, targetMsg, options)
+  // Interactive chat takes a provider slot for the duration of the generation;
+  // the session id serializes same-session requests independently of slots.
+  const providerId = session.settings?.provider ?? 'default'
+  const slot = startInferenceRequest(providerId, 'interactive', { sessionKey: sessionId })
+  try {
+    await currentGenerationService.orchestrate(sessionId, targetMsg, options)
+  } finally {
+    slot.markTerminated()
+  }
 
   // Executor-Judge Phase 2: automatic review of the completed reply when the
   // session has Judge enabled in Supervised/Autonomous mode. Fire-and-forget:

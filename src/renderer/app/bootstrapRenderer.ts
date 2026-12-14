@@ -5,6 +5,7 @@ import type { Settings } from '@shared/types'
 import { getDefaultStore } from 'jotai'
 import i18n from '@/i18n'
 import { getLogger } from '@/lib/utils'
+import { syncInferenceProviders } from '@/packages/inference-scheduling'
 import { sessionStartupRecovery } from '@/packages/session-startup-recovery'
 import platform from '@/platform'
 import { router } from '@/router'
@@ -22,8 +23,8 @@ import { getMigrationErrorContext } from '@/stores/migration-error'
 import { initOnboardingStore } from '@/stores/onboardingStore'
 import { initLoginLicenseStateReconciliation } from '@/stores/premiumActions'
 import { initRecentDirectoriesStore } from '@/stores/recentDirectoriesStore'
-import { isSessionGenerating } from '@/stores/sessionActivityStore'
 import { initializeRunLedger, runHistoryEnabled } from '@/stores/run-history'
+import { isSessionGenerating } from '@/stores/sessionActivityStore'
 import { initSettingsStore } from '@/stores/settingsStore'
 import { initUpdateListeners } from '@/stores/updateStore'
 import { reportError } from '@/utils/sentry'
@@ -91,6 +92,9 @@ export async function bootstrapRenderer(application: RendererApplication): Promi
   ])
 
   if (runHistoryEnabled) void initializeRunLedger().catch((error) => log.error('Run ledger recovery failed', error))
+  // Register configured providers with the inference scheduler at startup;
+  // the adapter re-syncs on provider settings changes.
+  syncInferenceProviders()
   void i18n.changeLanguage(settings.language)
   initLoginLicenseStateReconciliation()
 
