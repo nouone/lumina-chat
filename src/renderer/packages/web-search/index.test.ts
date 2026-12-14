@@ -1,5 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
+vi.mock('@/stores/run-history', () => ({ runHistoryEnabled: true }))
+
 // Mock the settings actions before importing the module under test
 vi.mock('@/stores/settingActions', () => ({
   getExtensionSettings: vi.fn(),
@@ -69,6 +71,11 @@ const mockGetExtensionSettings = vi.mocked(getExtensionSettings)
 describe('webSearchExecutor', () => {
   beforeEach(() => {
     vi.clearAllMocks()
+  })
+
+  it('rejects a query naming a blocked site before consulting provider settings', async () => {
+    await expect(webSearchExecutor({ query: 'site:chase.com' }, {})).rejects.toThrow('Blocked site')
+    expect(mockGetExtensionSettings).not.toHaveBeenCalled()
   })
 
   it('returns different results for different providers with same query', async () => {

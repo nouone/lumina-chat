@@ -10,7 +10,7 @@ import {
 } from '@shared/command-output-filter'
 import { classifyRunCommandReadOnly } from '@/packages/executor-judge/command-policy'
 import { runHistoryEnabled } from '@/stores/run-history'
-import { mentionsForbiddenToolEffect, mentionsProtectedToolResource, UNVERIFIABLE_EFFECTS_WARNING } from '@shared/unverifiable-tool-policy'
+import { mentionsForbiddenToolEffect, mentionsProtectedToolResource, SHELL_NETWORK_WARNING, UNVERIFIABLE_EFFECTS_WARNING } from '@shared/unverifiable-tool-policy'
 import type { SandboxProvider } from '@shared/sandbox-provider'
 import type { CommandApprovalMode, RunCommandShell } from '@shared/types/command-execution'
 import type { UserExecApprovalSource } from '@shared/types/user-exec'
@@ -307,7 +307,7 @@ ${executionGuidance}
           }
           if (mentionsForbiddenToolEffect(input.command)) throw new Error('The command references a prohibited action.')
           if (!admittedRead && (!alreadyApproved || approvalContext.approvalWorkdir !== cwd)) {
-            throw new UserExecApprovalPausedError(toolOptions.toolCallId, input.command, UNVERIFIABLE_EFFECTS_WARNING, undefined, cwd)
+            throw new UserExecApprovalPausedError(toolOptions.toolCallId, input.command, `${UNVERIFIABLE_EFFECTS_WARNING}\n\n${SHELL_NETWORK_WARNING}`, undefined, cwd)
           }
         }
         let retryOf: string | undefined

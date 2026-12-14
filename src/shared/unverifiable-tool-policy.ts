@@ -1,6 +1,8 @@
 export const UNVERIFIABLE_EFFECTS_WARNING =
   "Effects can't be verified; payment and credential protections are best-effort for this action."
 
+export const SHELL_NETWORK_WARNING = "Network destinations aren't checked against blocked sites"
+
 export function mentionsProtectedToolResource(source: string): boolean {
   const normalized = source.toLowerCase().replaceAll('\\', '/')
   return /(?:appdata\/roaming|%appdata%|\$env:appdata|\$\{?appdata\}?)\s*\/\s*(?:wao|lumina chat|xyz\.chatboxapp\.ce)(?=$|[^\w.])/.test(normalized)

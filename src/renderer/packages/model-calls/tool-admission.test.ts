@@ -21,6 +21,23 @@ beforeEach(async () => {
   await ledger.linkReply(run.id, 'r')
 })
 
+it.each([
+  ['parse_link', { url: 'https://secure.chase.com./' }, false],
+  ['web_search', { query: 'site:CHASE.com account' }, false],
+  ['connector', { input: { target: 'https://accounts.paypal.com/' } }, true],
+  ['run_command', { command: 'curl https://chase.com' }, false],
+  ['code_execution', { code: 'open("https://chase.com")' }, false],
+  ['user_exec', { command: 'curl chase.com' }, false],
+  ['run_program', { code: 'return run_command({ command: "curl chase.com" })' }, false],
+  ['browser', { command: 'open', url: 'https://chase.com/' }, false],
+])('blocks a known destination before dispatching %s', async (name, input, remote) => {
+  const execute = vi.fn()
+  const inputSchema = validatedToolSchema({ type: 'object', additionalProperties: true })
+  const tool = createToolAdmission(context).wrap(name, { inputSchema, execute }, remote)
+  await expect(tool.execute?.(input, { ...call, approved: true } as never)).rejects.toThrow('Blocked site')
+  expect(execute).not.toHaveBeenCalled()
+})
+
 it('validates direct invocations before executing and writes ordered decisions', async () => {
   const execute = vi.fn().mockResolvedValue({ content: 'hello' })
   const tool = createToolAdmission(context).wrap('read_file', { inputSchema, execute })

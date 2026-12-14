@@ -24,11 +24,13 @@ export class ChatboxSearch extends WebSearch {
     // Single implementation shared with the native shell. The request seam injects an
     // afetch fetchFn (retry + Chatbox error parsing) plus the Chatbox platform headers,
     // preserving the behavior of the old `webBrowsing` remote call.
+    const request = await getChatboxWebSearchRequestOptions()
     const items = await searchNativeWeb(query, {
       provider: 'build-in',
       licenseKey: this.licenseKey,
       signal,
-      ...(await getChatboxWebSearchRequestOptions()),
+      ...request,
+      fetchFn: this.searchFetch(request.fetchFn),
     })
     return { items }
   }

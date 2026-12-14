@@ -1,6 +1,8 @@
 import { CapacitorHttp } from '@capacitor/core'
 import type { SearchResult } from '@shared/types'
 import { type FetchOptions, ofetch } from 'ofetch'
+import { guardSiteFetch, requireAllowedSite } from '@/packages/model-calls/blocked-sites'
+import { runHistoryEnabled } from '@/stores/run-history'
 import platform from '@/platform'
 import { CHATBOX_BUILD_PLATFORM } from '@/variables'
 
@@ -77,6 +79,10 @@ abstract class WebSearch {
     return new Response(text, { status: 200, headers: { 'content-type': 'application/json' } })
   }
 
+  protected searchFetch(fetcher?: typeof fetch): typeof fetch | undefined {
+    return runHistoryEnabled ? guardSiteFetch(fetcher) : fetcher
+  }
+
   async fetch(url: string, options: FetchOptions) {
     if (platform.type === 'mobile') {
       const method = options.method ?? 'GET'
@@ -97,6 +103,10 @@ abstract class WebSearch {
       })
       return response.data
     } else {
+      if (runHistoryEnabled) {
+        await requireAllowedSite(url)
+        return ofetch(url, { ...options, redirect: 'error' })
+      }
       return ofetch(url, options)
     }
   }

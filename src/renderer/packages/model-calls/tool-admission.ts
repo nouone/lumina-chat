@@ -1,3 +1,5 @@
+import { mentionsBlockedSite } from '@shared/blocked-sites'
+import { getBlockedSiteDomains } from './blocked-sites'
 import { asSchema, type ToolSet } from 'ai'
 import { parseChatboxCliInput } from '@/packages/chatbox-cli/parser'
 import { isRunActive } from '@/storage/RunLedger'
@@ -6,7 +8,7 @@ import { classifyRunCommandReadOnly } from '@/packages/executor-judge/command-po
 import { UserExecApprovalPausedError } from '@/packages/user-exec-approval'
 import type { ToolActionClass, ToolAdmissionDecision } from '@shared/tool-admission'
 import type { Message } from '@shared/types'
-import { mentionsForbiddenToolEffect, mentionsProtectedToolResource, UNVERIFIABLE_EFFECTS_WARNING } from '@shared/unverifiable-tool-policy'
+import { mentionsForbiddenToolEffect, mentionsProtectedToolResource, SHELL_NETWORK_WARNING, UNVERIFIABLE_EFFECTS_WARNING } from '@shared/unverifiable-tool-policy'
 import { validatedToolSchema } from '@shared/validated-tool-schema'
 
 const READ_TOOLS = new Set([
@@ -95,16 +97,21 @@ export function createToolAdmission(context: AdmissionContext) {
           throw new Error(reason)
         }
         if (!run || (!context.judge && !isRunActive(run.status))) return deny('This tool requires a tracked active run.')
-        if (unclassified) return deny('This remote tool has no reviewed action policy.')
         const validation = await validateToolValue(tool.inputSchema, input).catch(() => undefined)
         if (!validation?.success) return deny('Invalid tool arguments. The tool was not executed.')
 
         const args = toolRecord(validation.value)
+        const command = args.command ?? args.code
+        const source = typeof args.code === 'string' ? args.code : command
+        const networkInput = unclassified || ['browser', 'parse_link', 'web_search', 'run_command', 'code_execution', 'user_exec', 'run_program', 'chatbox_cli', 'install_skill'].includes(name)
+        if (networkInput && mentionsBlockedSite(typeof source === 'string' ? source + '\n' + JSON.stringify(args) : JSON.stringify(args), await getBlockedSiteDomains())) {
+          return deny('Blocked site.')
+        }
+        if (unclassified) return deny('This remote tool has no reviewed action policy.')
         const classified = classify(name, args)
         if (!classified) return deny('This tool has no reviewed action policy.')
         actionClass = classified
         const approved = (options as typeof options & { approved?: boolean }).approved === true
-        const command = args.command ?? args.code
         if ((actionClass === 'unverifiable' || name === 'run_command') && name !== 'browser') {
           if (typeof command !== 'string' || mentionsProtectedToolResource(command) || mentionsForbiddenToolEffect(command)) {
             return deny('The command references a protected resource or prohibited action.')
@@ -124,7 +131,7 @@ export function createToolAdmission(context: AdmissionContext) {
         }
         if (actionClass === 'unverifiable' && ['code_execution', 'user_exec'].includes(name) && !approved) {
           await record('approval-required', 'Explicit approval is required for this command.')
-          throw new UserExecApprovalPausedError(options.toolCallId, String(command), UNVERIFIABLE_EFFECTS_WARNING)
+          throw new UserExecApprovalPausedError(options.toolCallId, String(command), `${UNVERIFIABLE_EFFECTS_WARNING}\n\n${SHELL_NETWORK_WARNING}`)
         }
         const readsUntrusted = actionClass === 'read' && name !== 'run_program'
         if (approved) await record('approved')

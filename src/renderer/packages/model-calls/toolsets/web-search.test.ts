@@ -1,5 +1,9 @@
+// @vitest-environment jsdom
 import { ChatboxAIAPIError } from '@shared/models/errors'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+
+const policy = vi.hoisted(() => ({ enabled: false }))
+vi.mock('@/stores/run-history', () => ({ get runHistoryEnabled() { return policy.enabled } }))
 
 const getLicenseKeyMock = vi.fn()
 const getExtensionSettingsMock = vi.fn()
@@ -84,7 +88,20 @@ describe('parseLinkTool', () => {
   })
 
   afterEach(() => {
+    policy.enabled = false
+    vi.unstubAllGlobals()
     vi.clearAllMocks()
+  })
+
+  it('uses a redirect-disabled local transport for managed page fetches', async () => {
+    policy.enabled = true
+    const transport = vi.fn().mockResolvedValue(new Response('<title>Example</title><p>Readable</p><script>ignore()</script>'))
+    vi.stubGlobal('fetch', transport)
+    await expect(execParseLink({ url: 'https://chase.com/' })).rejects.toThrow('Blocked site')
+    expect(transport).not.toHaveBeenCalled()
+    await expect(execParseLink({ url: 'https://example.com/' })).resolves.toMatchObject({ title: 'Example', content: 'Readable' })
+    expect(transport).toHaveBeenCalledWith(new URL('https://example.com/'), expect.objectContaining({ redirect: 'error' }))
+    expect(parseUserLinkFreeMock).not.toHaveBeenCalled()
   })
 
   it('maps parsed page content to readable model text', async () => {

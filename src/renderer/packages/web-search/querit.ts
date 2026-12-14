@@ -26,6 +26,7 @@ export class QueritSearch extends WebSearch {
         maxResults: this.maxResults,
         queritTimeRange: this.timeRange,
         signal,
+        fetchFn: this.searchFetch(),
       })
       return { items }
     } catch (error) {

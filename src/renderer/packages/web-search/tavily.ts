@@ -17,7 +17,7 @@ export class TavilySearch extends WebSearch {
   async search(query: string, signal?: AbortSignal): Promise<SearchResult> {
     try {
       // Shared implementation, also used by the native mobile shell.
-      const items = await searchNativeWeb(query, { provider: 'tavily', apiKey: this.apiKey, signal })
+      const items = await searchNativeWeb(query, { provider: 'tavily', apiKey: this.apiKey, signal, fetchFn: this.searchFetch() })
       return { items }
     } catch (error) {
       console.error('Tavily search error:', error)

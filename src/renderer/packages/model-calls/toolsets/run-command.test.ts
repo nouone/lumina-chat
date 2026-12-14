@@ -107,7 +107,7 @@ describe('run_command', () => {
     await expect(execute({ command }, { toolCallId: 'explicit-approval', messages: [] } as never)).rejects.toMatchObject({
       name: 'UserExecApprovalPausedError',
       command,
-      explanation: "Effects can't be verified; payment and credential protections are best-effort for this action.",
+      explanation: "Effects can't be verified; payment and credential protections are best-effort for this action.\n\nNetwork destinations aren't checked against blocked sites",
     })
     expect(userExecMock).not.toHaveBeenCalled()
   })

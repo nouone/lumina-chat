@@ -2,6 +2,8 @@ import { validatedToolSchema } from '@shared/validated-tool-schema'
 import { ChatboxAIAPIError } from '@shared/models/errors'
 import { createWebSearchTool } from '@shared/web-search-tool'
 import type { ToolSet } from 'ai'
+import { guardSiteFetch } from '@/packages/model-calls/blocked-sites'
+import { runHistoryEnabled } from '@/stores/run-history'
 import * as remote from '@/packages/remote'
 import { getParseLinkProvider, webSearchExecutor } from '@/packages/web-search'
 import platform from '@/platform'
@@ -75,6 +77,35 @@ export const parseLinkTool: ToolSet[string] = {
     const parseInput = input as { url: string; maxLength?: number }
     const maxLength = parseInput.maxLength ?? DEFAULT_PARSE_LINK_MAX_CHARS
     const normalizedMaxLength = Math.min(Math.max(maxLength, 500), 50_000)
+
+    if (runHistoryEnabled) {
+      const url = new URL(parseInput.url)
+      if (!['http:', 'https:'].includes(url.protocol) || url.username || url.password) {
+        throw new Error('Page fetch requires an HTTP(S) URL without credentials.')
+      }
+      // Hosted parsers follow redirects on a server Lumina cannot control.
+      const response = await guardSiteFetch()(url, { signal: abortSignal, credentials: 'omit' })
+      if (!response.ok) throw new Error(`Page fetch failed (HTTP ${response.status}).`)
+      const reader = response.body?.getReader()
+      const decoder = new TextDecoder()
+      let html = ''
+      try {
+        while (reader && html.length < 1_000_000) {
+          const { done, value } = await reader.read()
+          if (done) break
+          html += decoder.decode(value.subarray(0, 1_000_000 - html.length), { stream: true })
+        }
+        html += decoder.decode()
+      } finally {
+        await reader?.cancel().catch(() => {})
+      }
+      // Template contents remain inert, including embedded resource URLs.
+      const template = document.createElement('template')
+      template.innerHTML = html
+      const title = template.content.querySelector('title')?.textContent ?? ''
+      template.content.querySelectorAll('title, script, style, noscript, template').forEach((element) => element.remove())
+      return buildParseLinkResult({ url: url.href, title, content: template.content.textContent ?? '', maxLength: normalizedMaxLength })
+    }
 
     const searchProvider = settingActions.getExtensionSettings().webSearch.provider
 

@@ -1,3 +1,6 @@
+import { isBlockedSiteUrl, mentionsBlockedSite } from '@shared/blocked-sites'
+import { BlockedSiteError, getBlockedSiteDomains } from '@/packages/model-calls/blocked-sites'
+import { runHistoryEnabled } from '@/stores/run-history'
 import { cachified } from '@epic-web/cachified'
 import type { SearchResultItem } from '@shared/types'
 import { truncate } from 'lodash'
@@ -96,7 +99,7 @@ async function _searchRelatedResults(query: string, signal?: AbortSignal, fallba
   try {
     return await searchWith(providers, query, signal)
   } catch (error) {
-    if (!canFallBack || signal?.aborted) throw error
+    if (!canFallBack || signal?.aborted || error instanceof BlockedSiteError) throw error
     console.warn(`web search: ${configured} failed, falling back to Bing`, error)
     return searchWith([new BingSearch()], query, signal)
   }
@@ -116,6 +119,8 @@ async function searchWith(providers: WebSearch[], query: string, signal?: AbortS
     })
   )
 
+  const denied = results.find((entry) => entry.error instanceof BlockedSiteError)?.error
+  if (denied) throw denied
   const successfulResults = results.flatMap((entry) => (entry.result ? [entry.result] : []))
   if (successfulResults.length === 0) {
     throw results[0]?.error ?? new Error('Web search failed')
@@ -159,6 +164,8 @@ export const webSearchExecutor = async (
   { query }: { query: string },
   { abortSignal }: { abortSignal?: AbortSignal }
 ) => {
+  const domains = runHistoryEnabled ? await getBlockedSiteDomains() : []
+  if (mentionsBlockedSite(query, domains)) throw new BlockedSiteError()
   const webSearch = getExtensionSettings().webSearch
   const provider = webSearch.provider
   const cacheIdentity =
@@ -169,7 +176,7 @@ export const webSearchExecutor = async (
     ttl: 1000 * 60 * 5,
     getFreshValue: () => _searchRelatedResults(query, abortSignal),
   })
-  return { query, searchResults }
+  return { query, searchResults: searchResults.filter((item: SearchResultItem) => !isBlockedSiteUrl(item.link, domains)) }
 }
 
 /**
