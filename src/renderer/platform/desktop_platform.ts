@@ -5,6 +5,7 @@ import type { SessionRowStorePort } from '@chatbox/core/ports'
 import type { AnalyticsEventParams } from '@shared/analytics'
 import type { RawCommandOutputFilter } from '@shared/command-output-filter'
 import { type CommittedSettings, DESKTOP_SETTINGS, type SettingsCommand } from '@shared/desktop-settings'
+import { LIST_PROVIDER_MODELS, type ProviderDiscoveryResult } from '@shared/provider-discovery'
 import type { ElectronIPC } from '@shared/electron-types'
 import type { RunOpenRequest, RunQuitChoice, RunStopNotice, RunSummary } from '@shared/run-recovery'
 import type {
@@ -152,6 +153,12 @@ export default class DesktopPlatform implements Platform {
   public async getConfig(): Promise<Config> {
     return this.ipc.invoke('getConfig')
   }
+  async listProviderModels(providerId: string) {
+    const result: ProviderDiscoveryResult = await this.ipc.invoke(LIST_PROVIDER_MODELS, providerId)
+    if (!result.ok) throw new Error(result.error)
+    return result.models
+  }
+
   public readonly desktopSettings = {
     exportPortable: (credentials: boolean): Promise<Record<string, unknown>> =>
       this.ipc.invoke(DESKTOP_SETTINGS.portableExport, credentials),

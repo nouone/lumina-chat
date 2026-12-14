@@ -1,7 +1,4 @@
-import CustomClaude from '@shared/providers/definitions/models/custom-claude'
-import CustomGemini from '@shared/providers/definitions/models/custom-gemini'
-import CustomOpenAI from '@shared/providers/definitions/models/custom-openai'
-import CustomOpenAIResponses from '@shared/providers/definitions/models/custom-openai-responses'
+import { listCustomProviderModels } from '@shared/providers/list-models'
 import {
   type ModelProvider,
   ModelProviderType,
@@ -11,6 +8,7 @@ import {
   type SessionType,
 } from '@shared/types'
 import { createModelDependencies } from '@/adapters'
+import platform from '@/platform'
 import BaseConfig from './base-config'
 import type { ModelSettingUtil } from './interface'
 
@@ -53,79 +51,8 @@ export default class CustomProviderSettingUtil extends BaseConfig implements Mod
     }
   }
 
-  private getDefaultModelId(): string {
-    switch (this.customProviderType) {
-      case ModelProviderType.Claude:
-        return 'claude-3-5-sonnet-20241022'
-      case ModelProviderType.Gemini:
-        return 'gemini-2.0-flash-exp'
-      case ModelProviderType.OpenAIResponses:
-      case ModelProviderType.OpenAI:
-      default:
-        return 'gpt-4o-mini'
-    }
-  }
-
   protected async listProviderModels(settings: ProviderSettings): Promise<ProviderModelInfo[]> {
-    const model = settings.models?.[0] || { modelId: this.getDefaultModelId() }
-    const dependencies = await createModelDependencies()
-
-    switch (this.customProviderType) {
-      case ModelProviderType.Claude: {
-        const customClaude = new CustomClaude(
-          {
-            apiHost: settings.apiHost!,
-            apiKey: settings.apiKey!,
-            model,
-            temperature: 0,
-            useProxy: settings.useProxy,
-          },
-          dependencies
-        )
-        return customClaude.listModels()
-      }
-      case ModelProviderType.Gemini: {
-        const customGemini = new CustomGemini(
-          {
-            apiHost: settings.apiHost!,
-            apiKey: settings.apiKey!,
-            model,
-            temperature: 0,
-            useProxy: settings.useProxy,
-          },
-          dependencies
-        )
-        return customGemini.listModels()
-      }
-      case ModelProviderType.OpenAIResponses: {
-        const customOpenAIResponses = new CustomOpenAIResponses(
-          {
-            apiHost: settings.apiHost || '',
-            apiKey: settings.apiKey || '',
-            apiPath: settings.apiPath || '',
-            model,
-            temperature: 0,
-            useProxy: settings.useProxy,
-          },
-          dependencies
-        )
-        return customOpenAIResponses.listModels()
-      }
-      case ModelProviderType.OpenAI:
-      default: {
-        const customOpenAI = new CustomOpenAI(
-          {
-            apiHost: settings.apiHost!,
-            apiKey: settings.apiKey!,
-            apiPath: settings.apiPath!,
-            model,
-            temperature: 0,
-            useProxy: settings.useProxy,
-          },
-          dependencies
-        )
-        return customOpenAI.listModels()
-      }
-    }
+    if (platform.listProviderModels) return platform.listProviderModels(this.provider)
+    return listCustomProviderModels(this.customProviderType, settings, await createModelDependencies())
   }
 }

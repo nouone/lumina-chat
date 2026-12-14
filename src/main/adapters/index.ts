@@ -12,7 +12,9 @@ import { getOAuthProvider } from '../oauth/registry'
 import { isSubscriptionUrl, subscriptionFetch } from '../chatgpt-subscription-electron'
 import { sentry } from './sentry'
 
-export async function createModelDependencies(): Promise<ModelDependencies> {
+export async function createModelDependencies(
+  useSettingsOAuth = desktopSettings.protectsCredentials
+): Promise<ModelDependencies> {
   // Main-process platform info
   const platformInfo = {
     type: 'desktop',
@@ -71,7 +73,7 @@ export async function createModelDependencies(): Promise<ModelDependencies> {
       },
     },
     sentry,
-    ...(desktopSettings.protectsCredentials
+    ...(useSettingsOAuth
       ? {
           platformType: 'desktop' as const,
           oauth: {

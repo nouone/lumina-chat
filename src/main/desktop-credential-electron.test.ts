@@ -22,17 +22,19 @@ it.skipIf(process.platform === 'linux' && !process.env.DISPLAY)(
           resolveDir: root,
           loader: 'ts',
           contents: `
-            import { app } from 'electron'
+            import { app, BrowserWindow } from 'electron'
             import { readFileSync, writeFileSync } from 'node:fs'
             import { join } from 'node:path'
             import { DesktopCredentialStore } from './src/main/desktop-credential-store'
             import { desktopCredentialEncryption } from './src/main/desktop-credential-encryption'
+            import { LIST_PROVIDER_MODELS } from './src/shared/provider-discovery'
+            import { registerProviderDiscoveryHandler } from './src/main/provider-discovery-ipc'
             import { DesktopSettingsAuthority } from './src/main/desktop-settings'
             import { readSanitizedConfig, retireHistoricalBackups } from './src/main/desktop-config-backups'
             const profile = process.env.LUMINA_CREDENTIAL_PROBE_PROFILE
             app.setPath('userData', profile)
             app.setPath('sessionData', profile)
-            app.whenReady().then(() => {
+            app.whenReady().then(async () => {
               const file = join(profile, 'probe-config.json')
               const historical = join(profile, 'config-backup-2026-12-12T00_00_00.000Z.json')
               const baseline = join(profile, 'config-backup-2026-12-14T00_00_00.000Z.json')
@@ -59,6 +61,29 @@ it.skipIf(process.platform === 'linux' && !process.env.DISPLAY)(
                   operational.concurrencyLimit !== 2 || Boolean(operational.oauth) !== (stage === 'seed')) {
                 throw new Error('OS credential readback failed: ' + projection.status + ' ' + projection.credentialProblem)
               }
+              const owner = new BrowserWindow({
+                show: false,
+                webPreferences: { preload: join(profile, 'discovery-preload.cjs') },
+              })
+              registerProviderDiscoveryHandler(() => owner.webContents, authority, async () => ({
+                platformType: 'desktop',
+                request: {
+                  async apiRequest({ url, headers }) {
+                    if (url !== 'https://probe.invalid/v1/models' || headers.Authorization !== 'Bearer ' + expectedKey) {
+                      throw new Error('Discovery did not use committed settings')
+                    }
+                    return Response.json({ data: [{ id: 'probe-model', apiKey: expectedKey }] })
+                  },
+                },
+              }))
+              await owner.loadURL('about:blank')
+              const discovered = await owner.webContents.executeJavaScript(
+                'window.discover(' + JSON.stringify(LIST_PROVIDER_MODELS) + ')'
+              )
+              owner.destroy()
+              if (JSON.stringify(discovered) !== JSON.stringify({
+                ok: true, models: [{ modelId: 'probe-model', type: 'chat' }],
+              })) throw new Error('Desktop discovery did not return model metadata')
               if (stage === 'seed') {
                 writeFileSync(baseline, JSON.stringify({ settings: JSON.parse(readFileSync(file, 'utf8')) }))
                 const cleanup = retireHistoricalBackups(baseline, [historical])
@@ -91,6 +116,11 @@ it.skipIf(process.platform === 'linux' && !process.env.DISPLAY)(
       await writeFile(
         join(directory, 'package.json'),
         JSON.stringify({ name: 'lumina-credential-probe', main: 'credential-probe.cjs' })
+      )
+      await writeFile(
+        join(directory, 'discovery-preload.cjs'),
+        `const { contextBridge, ipcRenderer } = require('electron')
+         contextBridge.exposeInMainWorld('discover', (channel) => ipcRenderer.invoke(channel, 'openai'))`
       )
       const electron: unknown = require('electron')
       if (typeof electron !== 'string') throw new Error('Could not resolve the Electron executable.')

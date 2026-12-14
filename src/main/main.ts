@@ -79,6 +79,8 @@ import { isQuitForInstallRequested } from './installer-command'
 import Locale from './locales'
 import * as mcpIpc from './mcp/ipc-stdio-transport'
 import MenuBuilder from './menu'
+import { registerProviderDiscoveryHandler } from './provider-discovery-ipc'
+import { createDiscoveryDependencies } from './provider-discovery-transport'
 import { registerOAuthHandlers } from './oauth'
 import * as proxy from './proxy'
 import { getMainRuntimePolicy } from './qa-runtime'
@@ -1498,6 +1500,7 @@ registerSafetyListHandlers(() => mainWindow?.webContents)
 registerRunCheckpointHandlers(() => mainWindow?.webContents)
 registerInferenceSchedulingHandlers(() => mainWindow?.webContents)
 registerNativeSessionStorage(() => mainWindow?.webContents)
+registerProviderDiscoveryHandler(() => mainWindow?.webContents, desktopSettings, createDiscoveryDependencies)
 const hasActiveBasicChatRuns = registerBasicChatRunHandlers(() => mainWindow?.webContents)
 if (!IS_HARMONY_BUILD) {
   registerSubscriptionHandlers(() => mainWindow?.webContents)

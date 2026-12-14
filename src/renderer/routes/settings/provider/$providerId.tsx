@@ -66,7 +66,7 @@ import { isLoopbackHost, resolveProviderConcurrency } from '@/packages/inference
 import { enrichModelsFromRegistry, forceRefreshRegistry, useModelRegistryVersion } from '@/packages/model-registry'
 import { getModelSettingUtil } from '@/packages/model-setting-utils'
 import platform from '@/platform'
-import { settingsStore, useLanguage, useProviderSettings, useSettingsStore } from '@/stores/settingsStore'
+import { settingsService, settingsStore, useLanguage, useProviderSettings, useSettingsStore } from '@/stores/settingsStore'
 import { add as addToast } from '@/stores/toastActions'
 import { type ModelTestState, testModelCapabilities } from '@/utils/model-tester'
 
@@ -387,6 +387,7 @@ function ProviderSettings({ providerId }: { providerId: string }) {
       if (providerDefinition?.modelsDevProviderId) {
         await forceRefreshRegistry()
       }
+      if (platform.listProviderModels) await settingsService.flushPersistence()
       const modelConfig = getModelSettingUtil(baseInfo.id, baseInfo.isCustom ? baseInfo.type : undefined)
       const modelList = await modelConfig.getMergeOptionGroups({
         ...baseInfo?.defaultSettings,
