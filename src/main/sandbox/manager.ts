@@ -1585,6 +1585,10 @@ function checkpointPathGuard(session: SandboxSession, requested: string) {
   }
 }
 
+export function purgeSessionFileCheckpoints(sessionId: string) {
+  return getCheckpointJournal().purgeSession(sessionId)
+}
+
 export async function rewindRunFiles(sessionId: string, runId: string) {
   const session = getSession(sessionId)
   if (!session?.workingDirectory) throw new Error('Sandbox not initialized')

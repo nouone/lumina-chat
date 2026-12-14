@@ -1,4 +1,4 @@
-import { mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, readFile, readdir, realpath, rename, rm, symlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { expect, it } from 'vitest'
@@ -25,15 +25,57 @@ it('rewinds repeated edits and creates after reopening, preserving an external c
     await writeFile(conflict, 'external')
 
     const reopened = new FileCheckpoints(directory)
-    expect(await reopened.rewind('session', 'other-run', validate)).toEqual({ restored: [], conflicts: [] })
+    expect(await reopened.rewind('session', 'other-run', validate)).toEqual({ restored: [], conflicts: [], unavailable: [] })
     expect(await reopened.rewind('session', 'run', validate)).toEqual({
       restored: expect.arrayContaining([created, edited]),
       conflicts: [conflict],
+      unavailable: [],
     })
     expect(await readFile(edited, 'utf8')).toBe('before')
     await expect(readFile(created)).rejects.toMatchObject({ code: 'ENOENT' })
     expect(await readFile(conflict, 'utf8')).toBe('external')
-    expect(await reopened.rewind('session', 'run', validate)).toEqual({ restored: [], conflicts: [conflict] })
+    expect(await reopened.rewind('session', 'run', validate)).toEqual({ restored: [], conflicts: [conflict], unavailable: [] })
+  } finally {
+    await rm(root, { recursive: true, force: true })
+  }
+})
+
+it('recovers a prepared write and refuses a substituted workspace directory', async () => {
+  const root = await realpath(await mkdtemp(path.join(tmpdir(), 'lumina-checkpoint-recovery-')))
+  try {
+    const directory = path.join(root, 'journal')
+    const workspace = path.join(root, 'workspace')
+    const outside = path.join(root, 'outside')
+    await mkdir(workspace)
+    await mkdir(outside)
+    const target = path.join(workspace, 'file.txt')
+    const identity = { sessionId: 'session', runId: 'run', toolCallId: 'tool' }
+    const validate = async (file: string) => path.dirname(file) === workspace
+    const journal = new FileCheckpoints(directory)
+    await writeFile(target, 'before')
+    await withFileMutation(target, () => journal.write(identity, target, 'after', validate))
+    const [name] = await readdir(directory)
+    const entry = path.join(directory, name)
+    const checkpoint = JSON.parse(await readFile(entry, 'utf8'))
+    await writeFile(entry, JSON.stringify({ ...checkpoint, state: 'prepared' }))
+    await rename(workspace, path.join(root, 'original'))
+    await writeFile(path.join(outside, 'file.txt'), 'after')
+    await symlink(outside, workspace, 'junction')
+    const reopened = new FileCheckpoints(directory)
+    expect((await reopened.rewind('session', 'run', validate)).conflicts).toEqual([target])
+    expect(await readFile(path.join(outside, 'file.txt'), 'utf8')).toBe('after')
+    await rm(workspace)
+    await rename(path.join(root, 'original'), workspace)
+    expect((await reopened.rewind('session', 'run', validate)).restored).toEqual([target])
+    expect(await readFile(target, 'utf8')).toBe('before')
+
+    await writeFile(entry, JSON.stringify(checkpoint))
+    const expired = path.join(directory, '1000000000000-expired.json')
+    await rename(entry, expired)
+    expect((await reopened.rewind('session', 'run', validate)).unavailable).toEqual([target])
+    expect(JSON.parse(await readFile(expired, 'utf8'))).toMatchObject({ state: 'expired', before: null })
+    await reopened.purgeSession('session')
+    expect(await readdir(directory)).toEqual([])
   } finally {
     await rm(root, { recursive: true, force: true })
   }

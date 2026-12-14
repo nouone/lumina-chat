@@ -15,7 +15,7 @@ interface Checkpoint extends CheckpointIdentity {
   path: string
   before: string | null
   after: string
-  state: 'prepared' | 'committed' | 'rewinding' | 'restored'
+  state: 'prepared' | 'committed' | 'rewinding' | 'restored' | 'expired'
 }
 
 type ValidatePath = (target: string) => Promise<boolean>
@@ -62,13 +62,66 @@ async function atomicWrite(
   }
 }
 
+const RETENTION_MS = 30 * 24 * 60 * 60 * 1000
+const MAX_JOURNAL_BYTES = 2 * 1024 ** 3
+
 export class FileCheckpoints {
-  private sequence = 0
+  private lastTime = 0
+  private readonly deletedSessions = new Set<string>()
 
   constructor(private readonly directory: string) {}
 
   private save(entry: string, checkpoint: Checkpoint) {
     return atomicWrite(entry, JSON.stringify(checkpoint), 0o600, async () => true)
+  }
+
+  private async entries() {
+    const names = await readdir(this.directory).catch((error: unknown) => {
+      if (missing(error)) return []
+      throw error
+    })
+    return names.filter((name) => name.endsWith('.json')).sort()
+  }
+
+  private async load(entry: string): Promise<Checkpoint | undefined> {
+    try {
+      return JSON.parse(await readFile(entry, 'utf8')) as Checkpoint
+    } catch (error) {
+      if (!missing(error)) throw error
+    }
+  }
+
+  private async prune(reserve = 0) {
+    const names = await this.entries()
+    let bytes = reserve
+    const files = []
+    for (const name of names) {
+      const entry = path.join(this.directory, name)
+      const size = (await lstat(entry)).size
+      bytes += size
+      files.push({ name, entry, size })
+    }
+    const cutoff = Date.now() - RETENTION_MS
+    for (const file of files) {
+      if (Number(file.name.split('-')[0]) >= cutoff && bytes <= MAX_JOURNAL_BYTES) break
+      const checkpoint = await this.load(file.entry)
+      if (!checkpoint || checkpoint.state === 'expired') continue
+      const expired: Checkpoint = { ...checkpoint, before: null, state: 'expired' }
+      await this.save(file.entry, expired)
+      bytes += Buffer.byteLength(JSON.stringify(expired)) - file.size
+    }
+    if (bytes > MAX_JOURNAL_BYTES) throw new Error('Checkpoint journal is full')
+    return Number(names.at(-1)?.split('-')[0] ?? 0)
+  }
+
+  async purgeSession(sessionId: string): Promise<void> {
+    this.deletedSessions.add(sessionId)
+    await withFileMutation(this.directory, async () => {
+      for (const name of await this.entries()) {
+        const entry = path.join(this.directory, name)
+        if ((await this.load(entry))?.sessionId === sessionId) await unlink(entry)
+      }
+    })
   }
 
   /** The managed writer holds the canonical path's mutation lock. */
@@ -88,7 +141,6 @@ export class FileCheckpoints {
     const after = hash(bytes)
     if (before?.hash === after) return
     await mkdir(this.directory, { recursive: true, mode: 0o700 })
-    const entry = path.join(this.directory, `${Date.now()}-${String(this.sequence++).padStart(10, '0')}-${randomUUID()}.json`)
     const checkpoint: Checkpoint = {
       ...identity,
       path: target,
@@ -96,32 +148,39 @@ export class FileCheckpoints {
       after,
       state: 'prepared',
     }
-    await this.save(entry, checkpoint)
-    await atomicWrite(target, bytes, before?.mode ?? 0o666, async () => {
-      if ((await current(target, validate))?.hash !== before?.hash) throw new Error('File changed before write')
-      return before !== null
+    await withFileMutation(this.directory, async () => {
+      if (this.deletedSessions.has(identity.sessionId)) throw new Error('Checkpoint session was deleted')
+      const newest = await this.prune(Buffer.byteLength(JSON.stringify(checkpoint)) + 16)
+      this.lastTime = Math.max(Date.now(), this.lastTime + 1, newest + 1)
+      const entry = path.join(this.directory, [String(this.lastTime), randomUUID()].join('-') + '.json')
+      await this.save(entry, checkpoint)
+      await atomicWrite(target, bytes, before?.mode ?? 0o666, async () => {
+        if ((await current(target, validate))?.hash !== before?.hash) throw new Error('File changed before write')
+        return before !== null
+      })
+      if ((await current(target, validate))?.hash !== after) throw new Error('File changed during write')
+      await this.save(entry, { ...checkpoint, state: 'committed' })
     })
-    if ((await current(target, validate))?.hash !== after) throw new Error('File changed during write')
-    await this.save(entry, { ...checkpoint, state: 'committed' })
   }
 
   async rewind(sessionId: string, runId: string, validate: ValidatePath) {
     const restored = new Set<string>()
     const conflicts = new Set<string>()
-    const entries = await readdir(this.directory).catch((error: unknown) => {
-      if (missing(error)) return []
-      throw error
-    })
-    for (const name of entries.sort().reverse()) {
-      if (!name.endsWith('.json')) continue
+    const unavailable = new Set<string>()
+    await withFileMutation(this.directory, () => this.prune())
+    for (const name of (await this.entries()).reverse()) {
       const entry = path.join(this.directory, name)
-      const checkpoint = JSON.parse(await readFile(entry, 'utf8')) as Checkpoint
-      if (checkpoint.runId !== runId || checkpoint.sessionId !== sessionId || conflicts.has(checkpoint.path)) continue
+      const checkpoint = await this.load(entry)
+      if (!checkpoint || checkpoint.runId !== runId || checkpoint.sessionId !== sessionId) continue
+      if (conflicts.has(checkpoint.path) || unavailable.has(checkpoint.path)) continue
       const target = checkpoint.path
-      await withFileMutation(target, async () => {
-        // Re-read after acquiring the lock so concurrent rewinds do not replay an entry.
-        const latest = JSON.parse(await readFile(entry, 'utf8')) as Checkpoint
-        if (latest.state === 'restored') return
+      await withFileMutation(target, () => withFileMutation(this.directory, async () => {
+        const latest = await this.load(entry)
+        if (!latest || latest.state === 'restored' || this.deletedSessions.has(sessionId)) return
+        if (latest.state === 'expired') {
+          unavailable.add(target)
+          return
+        }
         try {
           const before = latest.before === null ? null : new Uint8Array(Buffer.from(latest.before, 'base64'))
           const beforeHash = before === null ? undefined : hash(before)
@@ -147,8 +206,8 @@ export class FileCheckpoints {
         } catch {
           conflicts.add(target)
         }
-      })
+      }))
     }
-    return { restored: [...restored], conflicts: [...conflicts] }
+    return { restored: [...restored], conflicts: [...conflicts], unavailable: [...unavailable] }
   }
 }

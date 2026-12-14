@@ -17,6 +17,7 @@ import {
   initSandboxWithTempDir,
   killRunningCommand,
   listDir,
+  purgeSessionFileCheckpoints,
   readFile,
   resetSandbox,
   resolveSandboxWorkingDir,
@@ -315,9 +316,10 @@ export function registerSandboxIPCHandlers() {
     return { has: hasSessionArtifacts(params.sessionId) }
   })
 
-  ipcMain.handle('sandbox:remove-artifacts', (_event, params: { sessionId: string }) => {
+  ipcMain.handle('sandbox:remove-artifacts', async (_event, params: { sessionId: string }) => {
     try {
       log.debug(`sandbox:remove-artifacts session=${params.sessionId}`)
+      await purgeSessionFileCheckpoints(params.sessionId)
       return removeSessionArtifacts(params.sessionId)
     } catch (error: unknown) {
       const msg = error instanceof Error ? error.message : String(error)

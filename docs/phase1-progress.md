@@ -62,4 +62,6 @@
 - Completed the app-private journal engine for staged text writes and run-scoped rewind. It records before-images and expected hashes, resumes interrupted journal entries, and preserves conflicting paths.
 - Verified the checkpoint and file-mutation suites.
 - Managed desktop workspace writes and edits carry tracked run and tool IDs into the journal. The sandbox backend rechecks active workspace grants before restoring files. Windows sandbox and admission tests passed.
-- Next: bound journal retention, purge checkpoints on session deletion, and verify interrupted operations and path substitution.
+- Journal access expires before-images after 30 days and evicts oldest snapshots to stay within 2 GB. Session deletion purges checkpoint entries. Rewind reports unavailable snapshots alongside restored and conflicted paths.
+- Verified 46 focused checkpoint, mutation, Windows sandbox, and admission tests, plus 74 renderer filesystem cases. One platform-gated mutation test and three POSIX renderer fixtures were skipped on Windows.
+- Next: run a flagged isolated Electron smoke test that performs a managed edit and create, then calls rewind for that run and checks the restored, removed, and externally changed files.
