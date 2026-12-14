@@ -7,6 +7,7 @@ import {
   Button,
   Flex,
   Loader,
+  NumberInput,
   PasswordInput,
   SegmentedControl,
   Stack,
@@ -61,6 +62,7 @@ import { SettingRow, SettingSwitchRow, SettingsPage, SettingsSection } from '@/c
 import { AppTooltip as Tooltip } from '@/components/ui/tooltip'
 import { useOAuth } from '@/hooks/useOAuth'
 import { useOAuthProviders } from '@/hooks/useOAuthProviders'
+import { isLoopbackHost, resolveProviderConcurrency } from '@/packages/inference-scheduling'
 import { enrichModelsFromRegistry, forceRefreshRegistry, useModelRegistryVersion } from '@/packages/model-registry'
 import { getModelSettingUtil } from '@/packages/model-setting-utils'
 import platform from '@/platform'
@@ -172,6 +174,7 @@ function ProviderSettings({ providerId }: { providerId: string }) {
   const { t } = useTranslation()
   const setSettings = useSettingsStore((state) => state.setSettings)
   const customProviders = useSettingsStore((state) => state.customProviders)
+  const providers = useSettingsStore((state) => state.providers)
 
   const language = useLanguage()
 
@@ -929,6 +932,60 @@ function ProviderSettings({ providerId }: { providerId: string }) {
               </SettingRow>
             </>
           )}
+
+          {/* Provider concurrency limit */}
+          {(() => {
+            const concurrencyDefault = resolveProviderConcurrency(providerId, { providers })
+            const ownHost = providerSettings?.apiHost || baseInfo.defaultSettings?.apiHost
+            const ownIsLoopback = isLoopbackHost(ownHost)
+            const suggestLoopbackCap =
+              ownIsLoopback &&
+              providerSettings?.concurrencyLimit !== 1 &&
+              Object.entries(providers ?? {}).some(
+                ([otherId, other]) =>
+                  otherId !== providerId && other?.concurrencyLimit === 1 && isLoopbackHost(other?.apiHost)
+              )
+            return (
+              <SettingRow
+                id="provider-concurrency-limit"
+                label={t('Concurrency limit')}
+                description={t(
+                  'How many requests to this provider can run at once. Extra requests wait their turn. Leave blank to use the default ({{default}}).',
+                  { default: concurrencyDefault }
+                )}
+                controlLayout="block"
+                control={(fieldId) => (
+                  <Stack gap={4}>
+                    <NumberInput
+                      id={fieldId}
+                      data-testid={TestId.settings.providerConcurrencyLimit}
+                      aria-label={t('Concurrency limit') ?? undefined}
+                      value={providerSettings?.concurrencyLimit ?? ''}
+                      placeholder={String(concurrencyDefault)}
+                      min={1}
+                      max={1000}
+                      decimalScale={0}
+                      clampBehavior="strict"
+                      allowNegative={false}
+                      onChange={(value) => {
+                        if (typeof value === 'string' && value !== '') return
+                        setProviderSettings({
+                          concurrencyLimit: value === null || value === '' ? undefined : (value as number),
+                        })
+                      }}
+                    />
+                    {suggestLoopbackCap && (
+                      <Text span fz={12} c="chatbox-tertiary">
+                        {t(
+                          'Another provider on this same machine is capped at 1 to avoid contending for the same local GPU. Consider setting this one to 1 too.'
+                        )}
+                      </Text>
+                    )}
+                  </Stack>
+                )}
+              />
+            )
+          })()}
 
           {baseInfo.id === ModelProviderEnum.Azure && (
             <>

@@ -3,9 +3,11 @@ import { IconArrowLeft, IconCheck, IconClockPause, IconPointFilled, IconX } from
 import { defaultParseSearch, defaultStringifySearch, useRouter, useRouterState } from '@tanstack/react-router'
 import { useEffect, useState } from 'react'
 import { useTranslation } from 'react-i18next'
+import type { SchedulerStatus } from '@shared/inference/local-scheduler'
 import { getMessageText } from '@shared/utils/message'
 import { rendererApplication } from '@/app/renderer-application'
 import { useSessionPresentation } from '@/hooks/useSessionPresentation'
+import { getSessionRequestHandle, getSessionRequestStatus } from '@/packages/inference-scheduling'
 import { budgetStopText, sumInference } from '@/storage/RunBudget'
 import { countAdmittedRunCalls, getActiveRunElapsed, isRunActive, type Run, type RunEventKind, type RunStatus } from '@/storage/RunLedger'
 import { cancelTrackedRun, initializeRunLedger } from '@/stores/run-history'
@@ -79,6 +81,74 @@ function useRunDuration(run?: Run) {
     : `${seconds}s`
 }
 
+// Live provider-wait status for a session's current interactive request.
+// Polled (the scheduler has no change events); only meaningful while the
+// request is still queued, since running/done carry nothing to show.
+function useProviderWaitStatus(sessionId: string | undefined): SchedulerStatus | undefined {
+  const [status, setStatus] = useState<SchedulerStatus>()
+  useEffect(() => {
+    if (!sessionId) {
+      setStatus(undefined)
+      return
+    }
+    const read = () => {
+      const current = getSessionRequestStatus(sessionId)
+      setStatus(current?.state === 'queued' ? current : undefined)
+    }
+    read()
+    const timer = setInterval(read, 1000)
+    return () => clearInterval(timer)
+  }, [sessionId])
+  return status
+}
+
+function ProviderWaitBadge({ sessionId }: { sessionId: string }) {
+  const { t } = useTranslation()
+  const status = useProviderWaitStatus(sessionId)
+  if (!status) return null
+  return (
+    <Badge color="orange" variant="light" size="md" tt="none" role="status"
+      leftSection={<IconClockPause size={13} aria-hidden />}>
+      {status.providerName
+        ? t('Waiting — {{provider}} busy', { provider: status.providerName })
+        : t('Waiting for provider')}
+      {status.queuePosition != null && ` · ${t('position {{n}}', { n: status.queuePosition })}`}
+    </Badge>
+  )
+}
+
+function ProviderWaitCancelButton({ sessionId }: { sessionId: string }) {
+  const { t } = useTranslation()
+  const status = useProviderWaitStatus(sessionId)
+  if (!status) return null
+  return (
+    <Button size="compact-xs" variant="subtle" onClick={() => getSessionRequestHandle(sessionId)?.cancel()}>
+      {t('Cancel')}
+    </Button>
+  )
+}
+
+// Fuller status, for the Run History detail view (vs. the compact header badge).
+function ProviderWaitDetail({ sessionId }: { sessionId: string }) {
+  const { t } = useTranslation()
+  const status = useProviderWaitStatus(sessionId)
+  if (!status) return null
+  return (
+    <Paper withBorder p="sm" radius="md">
+      <Stack gap={4}>
+        <Group gap="xs">
+          <ProviderWaitBadge sessionId={sessionId} />
+        </Group>
+        <Text size="xs" c="dimmed">
+          {status.queuePosition != null
+            ? t('Queued behind other work on the same provider; position {{n}} in line.', { n: status.queuePosition })
+            : t('Queued; waiting for the provider to free a slot.')}
+        </Text>
+      </Stack>
+    </Paper>
+  )
+}
+
 export function useRuns(enabled = true) {
   const [state, setState] = useState<{ runs?: Run[]; error?: boolean }>({})
   useEffect(() => {
@@ -129,8 +199,10 @@ export function RunHeader({ run, onView }: { run?: Run; onView: (id: string) => 
       <Text size="sm" c="dimmed" aria-hidden>·</Text>
       <Text size="sm" c="dimmed" style={{ fontVariantNumeric: 'tabular-nums' }}>{duration}</Text>
       {active && <NearestRunLimit run={run} />}
+      {active && <ProviderWaitBadge sessionId={run.sessionId} />}
       {run.budgetStop && <Text size="xs" c="orange">{t(budgetStopText[run.budgetStop])}</Text>}
       {active && run.replyId && Object.keys(run.limits ?? {}).length > 0 && <CancelRunButton run={run} />}
+      {active && <ProviderWaitCancelButton sessionId={run.sessionId} />}
       {!active && (
         <>
           <Text size="sm" c="dimmed" aria-hidden>·</Text>
@@ -219,6 +291,7 @@ function RunDetail({ run, onOpenChat }: { run: Run; onOpenChat?: (sessionId: str
           <Text fw={600}>{header?.name || (isFetching ? t('Loading chat…') : t('Chat unavailable'))}</Text>
         </Group>
         {isRunActive(run.status) && run.replyId && <CancelRunButton run={run} />}
+        {isRunActive(run.status) && <ProviderWaitCancelButton sessionId={run.sessionId} />}
         {header && onOpenChat && (
           <Button size="compact-sm" variant="subtle" onClick={() => onOpenChat(run.sessionId)}>{t('Open in chat')}</Button>
         )}
@@ -231,6 +304,7 @@ function RunDetail({ run, onOpenChat }: { run: Run; onOpenChat?: (sessionId: str
           </Paper>
         ))}
       </SimpleGrid>
+      {isRunActive(run.status) && <ProviderWaitDetail sessionId={run.sessionId} />}
       {Object.keys(limits).length === 0 ? (
         <Text size="xs" c="dimmed">{t('No hard task budget for interactive runs.')}</Text>
       ) : (

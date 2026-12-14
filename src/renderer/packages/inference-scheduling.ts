@@ -9,7 +9,12 @@
  * background runs (scheduled), and image generation (image).
  */
 
-import { type InferencePriority, InferenceScheduler, type ScheduledHandle } from '@shared/inference/local-scheduler'
+import {
+  type InferencePriority,
+  InferenceScheduler,
+  type ScheduledHandle,
+  type SchedulerStatus,
+} from '@shared/inference/local-scheduler'
 import type { Settings } from '@shared/types'
 import { getLogger } from '@/lib/utils'
 import { settingsStore } from '@/stores/settingsStore'
@@ -24,6 +29,17 @@ const LOOPBACK_HOSTS = ['localhost', '127.0.0.1', '0.0.0.0', '::1']
 /** Shared scheduler instance for all renderer workload call sites. */
 export const inferenceScheduler = new InferenceScheduler()
 
+/** Whether an API host string points at a loopback (local-machine) address. */
+export function isLoopbackHost(apiHost: string | undefined): boolean {
+  if (!apiHost) return false
+  try {
+    const hostname = new URL(apiHost).hostname.toLowerCase().replace(/^\[|\]$/g, '')
+    return LOOPBACK_HOSTS.includes(hostname)
+  } catch {
+    return false
+  }
+}
+
 /**
  * Resolve the concurrency limit for a provider: the explicit
  * concurrencyLimit setting wins; otherwise local loopback hosts get 1 and
@@ -34,15 +50,7 @@ export function resolveProviderConcurrency(providerId: string, settings: Pick<Se
   if (providerSettings?.concurrencyLimit !== undefined) {
     return providerSettings.concurrencyLimit
   }
-  const host = providerSettings?.apiHost
-  if (host) {
-    try {
-      const hostname = new URL(host).hostname.toLowerCase().replace(/^\[|\]$/g, '')
-      if (LOOPBACK_HOSTS.includes(hostname)) return 1
-    } catch {
-      // Malformed host: fall through to the remote default.
-    }
-  }
+  if (isLoopbackHost(providerSettings?.apiHost)) return 1
   return REMOTE_DEFAULT_CONCURRENCY
 }
 
@@ -90,5 +98,23 @@ export function startInferenceRequest(
   priority: InferencePriority,
   keys?: { sessionKey?: string; cacheKey?: string }
 ): ScheduledHandle {
-  return inferenceScheduler.enqueue({ providerId, priority, ...keys })
+  const handle = inferenceScheduler.enqueue({ providerId, priority, ...keys })
+  if (keys?.sessionKey) activeBySession.set(keys.sessionKey, handle)
+  return handle
+}
+
+/**
+ * The most recent interactive request's handle for a chat session, for live
+ * status display. Overwritten by the next call for that session; a session
+ * runs at most one interactive request at a time, so this is never stale in
+ * a way that matters (a finished request simply reports state 'done').
+ */
+const activeBySession = new Map<string, ScheduledHandle>()
+
+export function getSessionRequestHandle(sessionKey: string): ScheduledHandle | undefined {
+  return activeBySession.get(sessionKey)
+}
+
+export function getSessionRequestStatus(sessionKey: string): SchedulerStatus | undefined {
+  return activeBySession.get(sessionKey)?.status()
 }

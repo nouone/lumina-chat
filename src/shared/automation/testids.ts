@@ -212,6 +212,7 @@ export const TestId = {
     providerApiKey: 'settings-provider-api-key',
     providerApiHost: 'settings-provider-api-host',
     providerApiPath: 'settings-provider-api-path',
+    providerConcurrencyLimit: 'settings-provider-concurrency-limit',
     providerAzureEndpoint: 'settings-provider-azure-endpoint',
     providerAzureApiVersion: 'settings-provider-azure-api-version',
     providerCheck: 'settings-provider-check',
