@@ -6,9 +6,10 @@ import { useTranslation } from 'react-i18next'
 import { getMessageText } from '@shared/utils/message'
 import { rendererApplication } from '@/app/renderer-application'
 import { useSessionPresentation } from '@/hooks/useSessionPresentation'
-import { budgetStopText, continuationProposal, sumInference } from '@/storage/RunBudget'
+import { budgetStopText, sumInference } from '@/storage/RunBudget'
 import { countAdmittedRunCalls, getActiveRunElapsed, isRunActive, type Run, type RunEventKind, type RunStatus } from '@/storage/RunLedger'
 import { cancelTrackedRun, initializeRunLedger } from '@/stores/run-history'
+import { BudgetContinuation } from './BudgetContinuation'
 
 const labels: Record<RunEventKind, string> = {
   running: 'Running',
@@ -241,7 +242,6 @@ function RunDetail({ run, onOpenChat }: { run: Run; onOpenChat?: (sessionId: str
       {subscriptionRequests > 0 && <Text size="xs">{t('Subscription requests {{count}}', { count: subscriptionRequests })}</Text>}
       {gpuEstimateMs > 0 && <Text size="xs">{t('GPU reservation estimate {{seconds}} s', { seconds: (gpuEstimateMs / 1000).toFixed(1) })}</Text>}
       {sources && <Text size="xs" c="dimmed">{t('Inference usage sources {{sources}}', { sources })}</Text>}
-      {run.budgetStop && <Text size="sm" role="status">{t(budgetStopText[run.budgetStop])}</Text>}
       {run.status === 'budget-exhausted' && <BudgetContinuation key={run.id} run={run} />}
       {run.finishedAt !== undefined && Date.now() - run.finishedAt >= detailRetentionMs ? (
         <Text size="sm">{t('Detailed events are available for 90 days. This is the run summary.')}</Text>
@@ -266,45 +266,6 @@ function RunDetail({ run, onOpenChat }: { run: Run; onOpenChat?: (sessionId: str
       )}
     </>
   )
-}
-
-function BudgetContinuation({ run }: { run: Run }) {
-  const { t } = useTranslation()
-  const [boundary, setBoundary] = useState<'checking' | 'safe' | 'unavailable'>('checking')
-  const [confirm, setConfirm] = useState(false)
-  const [busy, setBusy] = useState(false)
-  const proposal = continuationProposal(run.limits, run.budgetStop)
-  useEffect(() => {
-    if (!proposal) return
-    let current = true
-    void import('@/stores/continue-budgeted-run').then(({ findSafeRunReply }) => findSafeRunReply(run))
-      .then((reply) => { if (current) setBoundary(reply ? 'safe' : 'unavailable') })
-      .catch(() => { if (current) setBoundary('unavailable') })
-    return () => { current = false }
-  }, [run, proposal?.dimension, proposal?.next])
-  if (!proposal) return <Text size="xs">{t('Continuation is unavailable until the provider has a known price.')}</Text>
-  if (boundary === 'checking') return <Text size="xs">{t('Checking the continuation point…')}</Text>
-  if (boundary === 'unavailable') return <Text size="xs">{t('Continuation requires the latest reply and settled tool results. Review this run’s timeline before starting a new turn.')}</Text>
-
-  const { dimension, previous, next } = proposal
-  const scale = dimension === 'activeMs' ? 60_000 : dimension === 'costMicros' ? 1_000_000 : 1
-  const label = { activeMs: t('Minutes'), toolCalls: t('Tool calls'), tokens: t('Tokens'), costMicros: t('USD') }[dimension]
-  return confirm ? (
-    <Paper withBorder p="sm">
-      <Text size="sm">{t('{{unit}} · current limit {{old}} · extension {{extra}} · new limit {{total}}', {
-        unit: label, old: previous / scale, extra: (next - previous) / scale, total: next / scale,
-      })}</Text>
-      <Group mt="xs">
-        <Button size="xs" loading={busy} onClick={() => {
-          setBusy(true)
-          void import('@/stores/continue-budgeted-run').then(({ continueBudgetedRun }) => continueBudgetedRun(run, proposal))
-            .then((continued) => { if (!continued) setBoundary('unavailable') })
-            .catch(() => setBoundary('unavailable')).finally(() => setBusy(false))
-        }}>{t('Confirm and continue')}</Button>
-        <Button size="xs" variant="subtle" disabled={busy} onClick={() => setConfirm(false)}>{t('Cancel')}</Button>
-      </Group>
-    </Paper>
-  ) : <Button size="xs" variant="light" onClick={() => setConfirm(true)}>{t('Continue with more budget')}</Button>
 }
 
 function RunHistoryRow({ run, onSelect }: { run: Run; onSelect: (id: string) => void }) {

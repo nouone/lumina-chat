@@ -75,6 +75,7 @@ import { AssistantAvatar, SystemAvatar, UserAvatar } from '../common/Avatar'
 import { ICON_SIZE, ICON_STROKE_WIDTH } from '../common/IconButton'
 import { ScalableIcon } from '../common/ScalableIcon'
 import ReplyWaiting from './ReplyWaiting'
+import { BudgetContinuationForReply } from '../session/BudgetContinuation'
 import { ReasoningContentUI, StepTimelineUI } from '../message-parts/StepTimelineUI'
 import { ExecutorJudgePartUI } from '../message-parts/ExecutorJudgePartUI'
 import { MessageArtifactsUI, ToolCallPartUI } from '../message-parts/ToolCallPartUI'
@@ -1469,6 +1470,9 @@ const _Message: FC<Props> = (props) => {
             {stackedAssistantAvatar}
             {messageContent}
             {(msg.files || msg.links) && <MessageAttachmentGrid files={msg.files} links={msg.links} align="start" />}
+            {msg.role === 'assistant' && !msg.generating && (
+              <BudgetContinuationForReply sessionId={sessionId} messageId={msg.id} />
+            )}
             {meta}
             {messageActions}
           </Flex>
@@ -1540,6 +1544,9 @@ const _Message: FC<Props> = (props) => {
             {messageContent}
             {(msg.files || msg.links) && (
               <MessageAttachmentGrid files={msg.files} links={msg.links} align={isUserBubble ? 'end' : 'start'} />
+            )}
+            {msg.role === 'assistant' && !msg.generating && (
+              <BudgetContinuationForReply sessionId={sessionId} messageId={msg.id} />
             )}
             {meta}
             {messageActions}
