@@ -1,0 +1,463 @@
+import { createHash } from 'node:crypto'
+import { promises as fs } from 'node:fs'
+import path from 'node:path'
+import type { BasicChatFileApprovalInput, BasicChatFileApprovalResult, BasicChatToolExecutionInput } from './basic-chat-approval'
+import {
+  applyCommandOutputFilter,
+  normalizeCommandOutputFilter,
+  type RawCommandOutputFilter,
+} from '@shared/command-output-filter'
+import { compactFileEditSummary } from '@shared/file-edit-summary'
+import { type FileEditResult, type TextEdit } from '@shared/file-edits'
+import { buildEditStats, buildWriteStats } from '@shared/file-mutation-stats'
+import { normalizeEditArguments, RUN_COMMAND_MAX_TIMEOUT_MS, runCommandShell } from '@shared/main-host-tools'
+import type { CommandApprovalMode } from '@shared/types/command-execution'
+import { resolveFailedCommandRetry } from './command-execution-policy'
+import { editTextFile, writeTextFile } from './file-mutations'
+import { runRipgrepSearch } from './ripgrep-search'
+import { effectiveProtectedFolders } from './safety-list-settings'
+import {
+  editFile,
+  getStatus,
+  initSandboxWithTempDir,
+  listDir,
+  readFile,
+  resolveSandboxWorkingDir,
+  runSandboxCommand,
+  searchFiles,
+  writeFile,
+} from './sandbox/manager'
+import { executeUserExecCommand } from './skills/user-exec-runner'
+import { assertToolPathAllowed } from './tool-protected-paths'
+
+const READ_MAX_LINES = 2000
+const READ_DEFAULT_LINES = 500
+const READ_MAX_LINE_LENGTH = 2000
+const LIST_MAX_ENTRIES = 200
+const MAX_INLINE_OUTPUT_LENGTH = 12_000
+const DEFAULT_TIMEOUT_MS = 120_000
+
+function isAbsoluteToolPath(filePath: string): boolean {
+  return path.isAbsolute(filePath) || filePath.startsWith('/')
+}
+
+function isInsideDirectory(directory: string | null | undefined, target: string): boolean {
+  if (!directory) return false
+  const relative = path.relative(path.resolve(directory), path.resolve(target))
+  return relative === '' || (!relative.startsWith('..') && !path.isAbsolute(relative))
+}
+
+/** Whether a file-tool path is routed through the session sandbox rather than the host filesystem. */
+export function mainHostFileUsesSandbox(
+  sessionId: string,
+  filePath: string,
+  workingDirectories: readonly string[] | undefined = []
+): boolean {
+  if (!isAbsoluteToolPath(filePath)) return true
+  const sandboxRoot = getStatus(sessionId).workingDirectory ?? resolveSandboxWorkingDir(sessionId)
+  if (isInsideDirectory(sandboxRoot, filePath)) return true
+  return workingDirectories.some((directory) => directory.trim().length > 0 && isInsideDirectory(directory, filePath))
+}
+
+async function ensureSandbox(
+  sessionId: string,
+  workingDirectories: readonly string[] | undefined
+): Promise<{ workingDirectory?: string; error?: string }> {
+  const status = getStatus(sessionId)
+  if (status.state === 'initialized' && status.workingDirectory) return { workingDirectory: status.workingDirectory }
+  const result = await initSandboxWithTempDir(
+    sessionId,
+    (workingDirectories ?? []).filter((directory) => directory.trim().length > 0)
+  )
+  return result.success ? { workingDirectory: result.workingDirectory } : { error: result.error ?? 'Sandbox setup failed' }
+}
+
+function assertHostPathAllowed(resolved: string): void {
+  assertToolPathAllowed(resolved, effectiveProtectedFolders())
+}
+
+function editToolResult(result: FileEditResult, filePath: string) {
+  if (!result.success) return result
+  const { version: _version, ...summary } = result
+  return { ...compactFileEditSummary(summary), file_path: filePath }
+}
+
+async function readHostFile(
+  filePath: string,
+  offset: number | undefined,
+  limit: number | undefined
+): Promise<unknown> {
+  try {
+    const resolved = path.resolve(filePath)
+    assertHostPathAllowed(resolved)
+    const stat = await fs.stat(resolved)
+    if (!stat.isFile()) return { success: false, error: 'Path is not a file' }
+    const text = await fs.readFile(resolved, 'utf8')
+    const lines = text.split('\n')
+    const startLine = Math.max(1, Math.floor(offset ?? 1))
+    const safeLimit = Math.min(READ_MAX_LINES, Math.max(1, Math.floor(limit ?? READ_DEFAULT_LINES)))
+    const selected = lines.slice(startLine - 1, startLine - 1 + safeLimit)
+    const truncatedLineCount = selected.filter((line) => line.length > READ_MAX_LINE_LENGTH).length
+    return {
+      success: true,
+      content: selected
+        .map((line) => (line.length > READ_MAX_LINE_LENGTH ? `${line.slice(0, READ_MAX_LINE_LENGTH - 3)}...` : line))
+        .join('\n'),
+      startLine,
+      endLine: selected.length > 0 ? startLine + selected.length - 1 : startLine,
+      totalLines: lines.length,
+      ...(truncatedLineCount > 0 ? { truncatedLineCount } : {}),
+    }
+  } catch (error) {
+    return { success: false, error: error instanceof Error ? error.message : String(error) }
+  }
+}
+
+async function listHostDirectory(dirPath: string): Promise<unknown> {
+  try {
+    const resolved = path.resolve(dirPath)
+    assertHostPathAllowed(resolved)
+    const entries = await fs.readdir(resolved, { withFileTypes: true })
+    const rows = await Promise.all(
+      entries.slice(0, LIST_MAX_ENTRIES).map(async (entry) => {
+        const entryPath = path.join(resolved, entry.name)
+        const stat = await fs.stat(entryPath).catch(() => null)
+        const type = entry.isDirectory() ? 'dir' : entry.isFile() ? 'file' : 'other'
+        return `${type}\t${stat?.size ?? 0}\t${entry.name}`
+      })
+    )
+    const suffix =
+      entries.length > LIST_MAX_ENTRIES ? `\n... ${entries.length - LIST_MAX_ENTRIES} more entries` : ''
+    return { success: true, content: rows.join('\n') + suffix }
+  } catch (error) {
+    return { success: false, error: error instanceof Error ? error.message : String(error) }
+  }
+}
+
+async function searchHostFiles(input: {
+  dirPath: string
+  pattern: string
+  regex?: boolean
+  include?: string
+}): Promise<unknown> {
+  try {
+    const resolved = path.resolve(input.dirPath)
+    assertHostPathAllowed(resolved)
+    return await runRipgrepSearch({
+      root: resolved,
+      pattern: input.pattern,
+      regex: input.regex,
+      include: input.include,
+    })
+  } catch (error) {
+    return { success: false, error: error instanceof Error ? error.message : String(error) }
+  }
+}
+
+function normalizeTimeout(timeout: unknown): number {
+  if (timeout === undefined) return DEFAULT_TIMEOUT_MS
+  if (typeof timeout !== 'number' || !Number.isFinite(timeout) || timeout <= 0) {
+    throw new Error('timeout must be a positive number')
+  }
+  return Math.min(Math.floor(timeout), RUN_COMMAND_MAX_TIMEOUT_MS)
+}
+
+function compactCommandOutput(stdout: string, stderr: string): { stdout: string; stderr: string } {
+  if (stdout.length + stderr.length <= MAX_INLINE_OUTPUT_LENGTH) return { stdout, stderr }
+  const stdoutBudget = stderr ? Math.floor(MAX_INLINE_OUTPUT_LENGTH / 2) : MAX_INLINE_OUTPUT_LENGTH
+  const stderrBudget = stdout ? MAX_INLINE_OUTPUT_LENGTH - stdoutBudget : MAX_INLINE_OUTPUT_LENGTH
+  return { stdout: stdout.slice(0, stdoutBudget), stderr: stderr.slice(0, stderrBudget) }
+}
+
+function nativeEdits(args: Record<string, unknown>): TextEdit[] {
+  const normalized = normalizeEditArguments(args) as { edits?: Array<{ old_text?: unknown; new_text?: unknown }> }
+  return (normalized.edits ?? [])
+    .filter(
+      (edit): edit is { old_text: string; new_text: string } =>
+        !!edit && typeof edit.old_text === 'string' && typeof edit.new_text === 'string'
+    )
+    .map((edit) => ({ search: edit.old_text, replace: edit.new_text }))
+}
+
+/**
+ * Previews and classifies a main-host file mutation. Sandbox-routed paths and
+ * Full Access need no approval; a host write needs one, and a host edit binds
+ * the previewed content version so a stale review cannot modify a changed file.
+ */
+export async function mainHostFileMutationAdmission(
+  input: BasicChatFileApprovalInput
+): Promise<BasicChatFileApprovalResult> {
+  if (input.toolName !== 'write_file' && input.toolName !== 'edit_file') return { status: 'allowed' }
+  if (input.approvalMode === 'full_access') return { status: 'allowed' }
+  const filePath = input.args.file_path
+  if (typeof filePath !== 'string' || !filePath.trim()) return { status: 'allowed' }
+  if (mainHostFileUsesSandbox(input.sessionId, filePath, input.workingDirectories)) return { status: 'allowed' }
+  if (input.toolName === 'write_file') {
+    return {
+      status: 'approval-required',
+      payload: {
+        type: 'file_mutation_approval',
+        title: `Write file: ${filePath}`,
+        preview: '',
+        stats: buildWriteStats(typeof input.args.content === 'string' ? input.args.content : ''),
+      },
+    }
+  }
+  const edits = nativeEdits(input.args)
+  if (edits.length === 0) return { status: 'allowed' }
+  const resolved = path.resolve(filePath)
+  try {
+    assertHostPathAllowed(resolved)
+  } catch (error) {
+    return { status: 'error', result: { error: error instanceof Error ? error.message : String(error) } }
+  }
+  const preview = await editTextFile({ filePath: resolved, edits, dryRun: true })
+  if (!preview.success) return { status: 'error', result: preview }
+  if (!preview.changed) return { status: 'allowed' }
+  if (!preview.version) {
+    return { status: 'error', result: { error: 'This platform cannot bind an edit approval to the file version.' } }
+  }
+  const stats =
+    preview.addedLines !== undefined && preview.removedLines !== undefined
+      ? { mode: 'edit' as const, edits: edits.length, addedLines: preview.addedLines, removedLines: preview.removedLines }
+      : { ...buildEditStats(edits.map((edit) => ({ old_text: edit.search, new_text: edit.replace }))), approximate: true }
+  return {
+    status: 'approval-required',
+    payload: {
+      type: 'file_mutation_approval',
+      title: `Edit file: ${filePath}`,
+      preview: preview.diff ?? '',
+      stats,
+      editPreview: { version: preview.version, ...(preview.diffTruncated ? { diffTruncated: true } : {}) },
+    },
+  }
+}
+
+/** Main-side check that the file still has the content version the user reviewed. */
+export async function mainHostFileVersionMatches(input: {
+  filePath: string
+  workingDirectory: string
+  version: string
+}): Promise<boolean> {
+  try {
+    const resolved = path.resolve(input.workingDirectory, input.filePath)
+    const content = await fs.readFile(resolved, 'utf8')
+    return createHash('sha256').update(content).digest('hex') === input.version
+  } catch {
+    return false
+  }
+}
+
+function approvalModeFor(input: BasicChatToolExecutionInput): CommandApprovalMode {
+  return input.approvalMode ?? 'smart'
+}
+
+async function executeRunCommand(input: BasicChatToolExecutionInput): Promise<unknown> {
+  const args = input.args
+  const command = typeof args.command === 'string' ? args.command : ''
+  if (!command.trim()) throw new Error('command must not be empty')
+  const platformShell = runCommandShell(process.platform)
+  if (args.shell !== undefined && args.shell !== platformShell) {
+    throw new Error(`run_command uses ${platformShell} on this platform`)
+  }
+  if (args.workdir !== undefined && (typeof args.workdir !== 'string' || !args.workdir.trim())) {
+    throw new Error('workdir must not be empty')
+  }
+  const timeout = normalizeTimeout(args.timeout)
+  const workingDirectories = input.workingDirectories ?? []
+  const baseCwd = workingDirectories[0] ?? input.workingDirectory
+  const cwd = args.workdir
+    ? path.resolve(baseCwd, args.workdir as string)
+    : path.resolve(baseCwd)
+  const fullAccess = approvalModeFor(input) === 'full_access'
+  const approvedRetryOf =
+    input.uiPayload?.type === 'command_escalation_approval' ? input.uiPayload.retryOf : undefined
+  const rawFilter = args.output_filter as RawCommandOutputFilter | undefined
+  const outputFilter = rawFilter === undefined ? undefined : normalizeCommandOutputFilter(rawFilter)
+  let result: unknown
+  if (process.platform !== 'win32' && !fullAccess && !approvedRetryOf) {
+    const sandbox = await ensureSandbox(input.sessionId, workingDirectories)
+    if (sandbox.workingDirectory) {
+      try {
+        const sandboxWorkdir = (args.workdir as string | undefined) ?? workingDirectories[0] ?? sandbox.workingDirectory
+        const sandboxed = await runSandboxCommand({
+          command,
+          shell: platformShell,
+          workdir: sandboxWorkdir,
+          timeout,
+          sessionId: input.sessionId,
+          toolCallId: input.toolCallId,
+        })
+        const output = outputFilter
+          ? applyCommandOutputFilter(sandboxed.stdout, sandboxed.stderr, outputFilter)
+          : undefined
+        result = {
+          success: sandboxed.exitCode === 0,
+          exitCode: sandboxed.exitCode,
+          stdout: output?.stdout ?? sandboxed.stdout,
+          stderr: output?.stderr ?? sandboxed.stderr,
+          cwd: sandboxed.cwd ?? cwd,
+          sandboxed: true,
+          ...(output ? { outputFilter: output.summary } : {}),
+          ...(sandboxed.sandbox?.denied ? { sandboxDenied: true } : {}),
+          ...(sandboxed.retryOf ? { retryAvailable: true } : {}),
+        }
+      } catch {
+        // A sandbox runtime failure is recoverable through the host path below.
+      }
+    }
+  }
+  if (result === undefined) {
+    const host = await executeUserExecCommand({
+      command,
+      cwd,
+      baseCwd,
+      timeout,
+      sessionId: input.sessionId,
+      toolCallId: input.toolCallId,
+      approvalSource: fullAccess ? 'full_access' : 'user',
+      shell: platformShell,
+      ...(approvedRetryOf ? { retryOf: approvedRetryOf } : {}),
+      ...(outputFilter ? { outputFilter: rawFilter } : {}),
+      injectBundledNode: true,
+    })
+    const output = compactCommandOutput(host.stdout, host.stderr)
+    const escalationRequested =
+      args.sandbox_permissions === 'danger-full-access' || args.justification !== undefined
+    result = {
+      success: host.success,
+      exitCode: host.exitCode,
+      stdout: output.stdout,
+      stderr: output.stderr,
+      cwd: host.cwd ?? cwd,
+      sandboxed: false,
+      ...(host.cancelled ? { cancelled: true } : {}),
+      ...(host.outputFile ? { outputFile: host.outputFile } : {}),
+      ...(host.outputFilter ? { outputFilter: host.outputFilter } : {}),
+      ...(escalationRequested && !approvedRetryOf
+        ? { escalationIgnored: fullAccess ? 'full_access' : 'no_matching_failure' }
+        : {}),
+    }
+  }
+  return result
+}
+
+async function executeFileTool(input: BasicChatToolExecutionInput): Promise<unknown> {
+  const args = input.args
+  const workingDirectories = input.workingDirectories ?? []
+  const sandboxRoute = (filePath: string) => mainHostFileUsesSandbox(input.sessionId, filePath, workingDirectories)
+  switch (input.toolName) {
+    case 'read_file': {
+      const filePath = typeof args.file_path === 'string' ? args.file_path : ''
+      if (!filePath.trim()) return { error: 'file_path must be a non-empty string.' }
+      const offset = typeof args.offset === 'number' ? args.offset : undefined
+      const limit = typeof args.limit === 'number' ? args.limit : undefined
+      if (!sandboxRoute(filePath)) return await readHostFile(filePath, offset, limit)
+      const sandbox = await ensureSandbox(input.sessionId, workingDirectories)
+      if (!sandbox.workingDirectory) return { error: sandbox.error ?? 'Sandbox setup failed' }
+      const result = await readFile(filePath, input.sessionId, {
+        ...(offset !== undefined ? { offset } : {}),
+        ...(limit !== undefined ? { limit } : {}),
+      })
+      return result.success ? result : { error: result.error ?? `File not found: ${filePath}` }
+    }
+    case 'list_files': {
+      const dirPath = typeof args.path === 'string' ? args.path : ''
+      if (!dirPath.trim()) return { error: 'path must be a non-empty string.' }
+      if (!sandboxRoute(dirPath)) return await listHostDirectory(dirPath)
+      const sandbox = await ensureSandbox(input.sessionId, workingDirectories)
+      if (!sandbox.workingDirectory) return { error: sandbox.error ?? 'Sandbox setup failed' }
+      const result = await listDir(dirPath, input.sessionId)
+      return result.success ? { content: result.content ?? '' } : { error: result.error }
+    }
+    case 'search_files': {
+      const dirPath = typeof args.path === 'string' ? args.path : ''
+      const query = typeof args.query === 'string' ? args.query : ''
+      if (!dirPath.trim()) return { error: 'path must be a non-empty string.' }
+      const regex = typeof args.regex === 'boolean' ? args.regex : undefined
+      const include = typeof args.include === 'string' ? args.include : undefined
+      if (!sandboxRoute(dirPath)) {
+        return await searchHostFiles({ dirPath, pattern: query, regex, include })
+      }
+      const sandbox = await ensureSandbox(input.sessionId, workingDirectories)
+      if (!sandbox.workingDirectory) return { error: sandbox.error ?? 'Sandbox setup failed' }
+      const result = await searchFiles(query, dirPath, { regex, include }, input.sessionId)
+      return result.success ? { content: result.content ?? '' } : { error: result.error }
+    }
+    case 'write_file': {
+      const filePath = typeof args.file_path === 'string' ? args.file_path : ''
+      const content = typeof args.content === 'string' ? args.content : ''
+      if (!filePath.trim()) return { error: 'file_path must be a non-empty string.' }
+      if (sandboxRoute(filePath)) {
+        const sandbox = await ensureSandbox(input.sessionId, workingDirectories)
+        if (!sandbox.workingDirectory) return { error: sandbox.error ?? 'Sandbox setup failed' }
+        const result = await writeFile(filePath, content, input.sessionId)
+        return result.success ? { success: true, file_path: filePath } : { error: result.error }
+      }
+      try {
+        const resolved = path.resolve(filePath)
+        assertHostPathAllowed(resolved)
+        await writeTextFile(resolved, content)
+        return { success: true, file_path: filePath }
+      } catch (error) {
+        return { error: error instanceof Error ? error.message : String(error) }
+      }
+    }
+    case 'edit_file': {
+      const filePath = typeof args.file_path === 'string' ? args.file_path : ''
+      if (!filePath.trim()) {
+        return { success: false, errorCode: 'INVALID_EDIT', error: 'file_path must be a non-empty string.' }
+      }
+      const edits = nativeEdits(args)
+      if (edits.length === 0) return { error: 'Provide edits[] or both old_text and new_text.' }
+      const expectedVersion =
+        input.uiPayload?.type === 'file_mutation_approval' ? input.uiPayload.editPreview?.version : undefined
+      const request = { edits, ...(expectedVersion ? { expectedVersion } : {}) }
+      if (sandboxRoute(filePath)) {
+        const sandbox = await ensureSandbox(input.sessionId, workingDirectories)
+        if (!sandbox.workingDirectory) {
+          return { success: false, errorCode: 'SANDBOX_UNAVAILABLE' }
+        }
+        return editToolResult(await editFile(filePath, request, input.sessionId), filePath)
+      }
+      try {
+        const resolved = path.resolve(filePath)
+        assertHostPathAllowed(resolved)
+        return editToolResult(await editTextFile({ ...request, filePath: resolved }), filePath)
+      } catch (error) {
+        return { error: error instanceof Error ? error.message : String(error) }
+      }
+    }
+    default:
+      throw new Error(`Tool "${input.toolName}" is not available`)
+  }
+}
+
+/** Real main-host executors behind the pass 2 `executeTool` seam; no preload IPC. */
+export async function executeMainHostTool(input: BasicChatToolExecutionInput): Promise<unknown> {
+  if (input.toolName === 'run_command') return await executeRunCommand(input)
+  return await executeFileTool(input)
+}
+
+export function mainHostResolveCommandRetry(input: {
+  sessionId: string
+  command: string
+  cwd: string
+  shell: 'bash' | 'powershell'
+}) {
+  return resolveFailedCommandRetry({
+    sessionId: input.sessionId,
+    command: input.command,
+    cwd: input.cwd,
+    shell: input.shell,
+  })
+}
+
+export function mainHostCheckFileVersion(input: {
+  filePath: string
+  workingDirectory: string
+  version: string
+}): Promise<boolean> {
+  return mainHostFileVersionMatches(input)
+}
+

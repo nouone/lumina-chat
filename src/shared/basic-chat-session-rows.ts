@@ -471,6 +471,11 @@ export class BasicChatSessionRows implements BasicChatStorage {
     await this.service.updateMessage(sessionId, messageId, bridge)
   }
 
+  async readSessionIds(): Promise<string[]> {
+    await this.service.initialize()
+    return await this.rows.listSessionIds()
+  }
+
   async readApprovalSessionIds(): Promise<string[]> {
     await this.service.initialize()
     const ids: string[] = []

@@ -357,6 +357,8 @@ export interface BasicChatStorage {
   updateMessage?(sessionId: string, messageId: string, updater: (message: Message | undefined) => Message): Promise<void>
   /** Sessions whose durable settings carry approval requests. */
   readApprovalSessionIds?(): Promise<string[]>
+  /** Every durable chat session id; restart reconciliation scans interrupted tool calls. */
+  readSessionIds?(): Promise<string[]>
 }
 
 export const basicChatStorageArgument = '--lumina-basic-chat-storage'

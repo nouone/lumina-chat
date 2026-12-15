@@ -5,6 +5,7 @@ import {
   classifyVitestRunCommand,
   evaluateToolCallPolicy,
   isCommandAutoApprovable,
+  mentionsProtectedToolResource,
   requiresCommandApproval,
   type ToolPolicyDecision,
 } from '@shared/tool-policy'
@@ -42,6 +43,19 @@ export function evaluateMainHostToolPolicy(input: {
   approved?: boolean
 }): ToolPolicyDecision {
   const actionClass = classifyMainHostToolAction(input.toolName, input.args)
+  // File tools address their target through a path argument, which the shared
+  // source check (command/code) does not see; deny protected locations here.
+  if (input.toolName !== 'run_command') {
+    const filePath = input.args.file_path ?? input.args.path
+    if (typeof filePath === 'string' && mentionsProtectedToolResource(filePath, input.safety.protectedFolders)) {
+      return {
+        outcome: 'denied',
+        actionClass: actionClass ?? 'unverifiable',
+        localOnly: false,
+        reason: 'protected tool location',
+      }
+    }
+  }
   return evaluateToolCallPolicy({
     toolName: input.toolName,
     args: input.args,

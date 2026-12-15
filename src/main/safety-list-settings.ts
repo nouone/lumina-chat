@@ -56,6 +56,15 @@ export function effectiveProtectedFolders(profile?: string): readonly string[] {
   return [...new Set([...defaultProtectedFolders(profile), ...userEntries().protectedFolders])]
 }
 
+/** The effective lists main-host admission reads; never supplied by a renderer. */
+export function effectiveSafetyLists(): SafetyLists {
+  return {
+    blockedSites: [...effectiveBlockedSites()],
+    protectedFolders: [...effectiveProtectedFolders()],
+    alwaysAskCommands: [...new Set([...DEFAULT_ALWAYS_ASK_COMMANDS, ...userEntries().alwaysAskCommands])],
+  }
+}
+
 function settingsSnapshot(): SafetyListSnapshot {
   const user = userEntries()
   return {

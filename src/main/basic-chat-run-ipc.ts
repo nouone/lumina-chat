@@ -8,6 +8,13 @@ import { BasicChatPromptPreparer, createBasicChatPromptHostRepository } from './
 import { BasicChatRunService } from './basic-chat-run-service'
 import { openBasicChatStorage } from './basic-chat-session-storage'
 import { inferenceScheduler, mainInferenceSchedulingEnabled } from './inference-scheduling'
+import {
+  executeMainHostTool,
+  mainHostCheckFileVersion,
+  mainHostFileMutationAdmission,
+  mainHostResolveCommandRetry,
+} from './main-host-tool-executor'
+import { effectiveSafetyLists } from './safety-list-settings'
 import { desktopSettings, store } from './store-node'
 import { getLogger } from './util'
 import { loadWorkspaceInstructions } from './workspace-instructions'
@@ -97,6 +104,15 @@ export function registerBasicChatRunHandlers(
             (event) => {
               const owner = getOwner()
               if (owner && !owner.isDestroyed()) owner.send(basicChatCompactionMirror, event)
+            },
+            // Main-host work-mode tool execution (Slice 7f pass 3): real
+            // executors and main-side admission behind the approval service.
+            {
+              readSafetyLists: effectiveSafetyLists,
+              executeTool: executeMainHostTool,
+              resolveCommandRetry: mainHostResolveCommandRetry,
+              fileMutationAdmission: mainHostFileMutationAdmission,
+              checkFileVersion: mainHostCheckFileVersion,
             }
           )
           // A restart must re-drive whatever the durable queue still holds.

@@ -7,7 +7,7 @@ import {
 } from '@shared/basic-chat-approvals'
 import type { SafetyLists } from '@shared/safety-lists'
 import type { SessionSettings, Settings } from '@shared/types'
-import { resolveCommandApprovalMode } from '@shared/types/command-execution'
+import { type CommandApprovalMode, resolveCommandApprovalMode, type RunCommandShell } from '@shared/types/command-execution'
 
 export interface BasicChatToolCallAdmissionInput {
   sessionId: string
@@ -30,9 +30,39 @@ export interface BasicChatToolExecutionInput {
   toolName: string
   args: Record<string, unknown>
   workingDirectory: string
+  /** Durable session grants used for the sandbox route, never renderer-supplied. */
+  workingDirectories?: string[]
+  approvalMode?: CommandApprovalMode
+  /** The reviewed UI payload of an approved call (carries the bound file version / retry reference). */
+  uiPayload?: BasicChatApprovalUiPayload
 }
 
 export type BasicChatToolExecutor = (input: BasicChatToolExecutionInput) => Promise<unknown>
+
+export type BasicChatCommandRetryResolution =
+  | { valid: true; retryOf: string }
+  | { valid: false; error: string }
+
+export type BasicChatCommandRetryResolver = (input: {
+  sessionId: string
+  command: string
+  cwd: string
+  shell: RunCommandShell
+}) => BasicChatCommandRetryResolution
+
+export interface BasicChatFileApprovalInput {
+  sessionId: string
+  toolName: string
+  args: Record<string, unknown>
+  workingDirectory: string
+  workingDirectories: string[]
+  approvalMode: CommandApprovalMode
+}
+
+export type BasicChatFileApprovalResult =
+  | { status: 'allowed' }
+  | { status: 'approval-required'; payload: BasicChatApprovalUiPayload }
+  | { status: 'error'; result: unknown }
 
 export interface BasicChatApprovalOptions {
   /** Main effective safety lists; never supplied by a renderer for a main-host run. */
@@ -40,6 +70,17 @@ export interface BasicChatApprovalOptions {
   /** Tool execution seam; pass 2 tests inject a fake tool, pass 3 the real dispatcher. */
   executeTool?: BasicChatToolExecutor
   now?: () => number
+  /** Main command-escalation reference lookup for a host-retry request. */
+  resolveCommandRetry?: BasicChatCommandRetryResolver
+  /** Main file-mutation admission: sandbox-routed and full-access writes need no approval. */
+  fileMutationAdmission?: (input: BasicChatFileApprovalInput) => Promise<BasicChatFileApprovalResult> | BasicChatFileApprovalResult
+  /** Revalidates that a previewed file edit is still bound to the current file version. */
+  checkFileVersion?: (input: {
+    sessionId: string
+    filePath: string
+    workingDirectory: string
+    version: string
+  }) => Promise<boolean> | boolean
 }
 
 export function canonicalWorkingDirectory(directory: string): string {
@@ -112,12 +153,36 @@ export function resolveApprovalWorkingDirectory(
 export function approvalUiPayload(
   toolName: string,
   args: Record<string, unknown>,
-  workingDirectory: string
+  workingDirectory: string,
+  escalation?: { sessionId: string; shell: RunCommandShell; resolveCommandRetry?: BasicChatCommandRetryResolver }
 ): BasicChatApprovalUiPayload {
   if (toolName === 'run_command') {
+    const command = typeof args.command === 'string' ? args.command : ''
+    const justification = typeof args.justification === 'string' ? args.justification : ''
+    if (
+      escalation?.resolveCommandRetry &&
+      args.sandbox_permissions === 'danger-full-access' &&
+      justification.trim().length > 0
+    ) {
+      const resolution = escalation.resolveCommandRetry({
+        sessionId: escalation.sessionId,
+        command,
+        cwd: workingDirectory,
+        shell: escalation.shell,
+      })
+      if (resolution.valid) {
+        return {
+          type: 'command_escalation_approval',
+          command,
+          retryOf: resolution.retryOf,
+          justification,
+          workdir: workingDirectory,
+        }
+      }
+    }
     return {
       type: 'user_exec_approval',
-      command: typeof args.command === 'string' ? args.command : '',
+      command,
       workdir: workingDirectory,
     }
   }
