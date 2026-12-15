@@ -3,8 +3,7 @@
 import type { FileMutationApprovalStats } from '@shared/types'
 import type { UserExecApprovalSource } from '@shared/types/user-exec'
 import type { CommandExplanationResult } from '@/packages/model-calls/command-explanation'
-import { getAiAutoApprovalEligibility } from './user-exec-ai-policy'
-import { isCommandAutoApprovable } from './user-exec-whitelist'
+import { getAiAutoApprovalEligibility, isCommandAutoApprovable } from '@shared/tool-policy'
 
 export interface ExplanationContext {
   userContext: string

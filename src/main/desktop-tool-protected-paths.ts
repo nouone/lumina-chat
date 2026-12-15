@@ -1,6 +1,5 @@
-import { mentionsBlockedSite } from '@shared/blocked-sites'
 import { ToolPolicyError } from '@shared/tool-admission'
-import { mentionsProtectedToolResource } from '@shared/unverifiable-tool-policy'
+import { mentionsBlockedSite, mentionsProtectedToolResource } from '@shared/tool-policy'
 import { effectiveBlockedSites, effectiveProtectedFolders } from './safety-list-settings'
 import { assertToolPathAllowed } from './tool-protected-paths'
 

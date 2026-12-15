@@ -2,8 +2,8 @@ import { mkdtempSync, mkdirSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { afterEach, expect, it, vi } from 'vitest'
-import { BLOCKED_SITE_DOMAINS_CHANNEL } from '@shared/blocked-sites'
-import { requiresCommandApproval, SAFETY_LISTS_CHANNEL, SAFETY_SETTINGS_FILE, type SafetyListSnapshot } from '@shared/safety-lists'
+import { SAFETY_LISTS_CHANNEL, SAFETY_SETTINGS_FILE, type SafetyListSnapshot } from '@shared/safety-lists'
+import { BLOCKED_SITE_DOMAINS_CHANNEL, requiresCommandApproval } from '@shared/tool-policy'
 
 const fixture = vi.hoisted(() => ({ profile: '', handlers: new Map<string, (...args: any[]) => any>(), write: vi.fn(), log: vi.fn() }))
 vi.mock('electron', () => ({

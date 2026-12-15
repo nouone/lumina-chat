@@ -1,5 +1,5 @@
 import { DEFAULT_ALWAYS_ASK_COMMANDS, type SafetyLists } from '@shared/safety-lists'
-import { DEFAULT_BLOCKED_DOMAINS } from '@shared/blocked-sites'
+import { DEFAULT_BLOCKED_DOMAINS } from '@shared/tool-policy'
 import { safetyLists } from '@/platform/safety-lists'
 
 export async function getEffectiveToolSafetyLists(): Promise<SafetyLists> {

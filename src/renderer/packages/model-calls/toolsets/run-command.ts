@@ -8,11 +8,9 @@ import {
   type RawCommandOutputFilter,
   readCommandOutputFilterSummary,
 } from '@shared/command-output-filter'
-import { classifyRunCommandReadOnly, classifyVitestRunCommand } from '@/packages/executor-judge/command-policy'
 import { runHistoryEnabled } from '@/stores/run-history'
-import { requiresCommandApproval } from '@shared/safety-lists'
 import { getEffectiveToolSafetyLists } from '@/packages/model-calls/safety-policy-settings'
-import { mentionsForbiddenToolEffect, mentionsProtectedToolResource, SHELL_NETWORK_WARNING, UNVERIFIABLE_EFFECTS_WARNING } from '@shared/unverifiable-tool-policy'
+import { classifyRunCommandReadOnly, classifyVitestRunCommand, mentionsForbiddenToolEffect, mentionsProtectedToolResource, requiresCommandApproval, SHELL_NETWORK_WARNING, UNVERIFIABLE_EFFECTS_WARNING } from '@shared/tool-policy'
 import type { SandboxProvider } from '@shared/sandbox-provider'
 import type { CommandApprovalMode, RunCommandShell } from '@shared/types/command-execution'
 import type { UserExecApprovalSource } from '@shared/types/user-exec'

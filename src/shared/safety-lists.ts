@@ -7,14 +7,6 @@ export type SafetyLists = Record<SafetyListKey, readonly string[]>
 
 export const DEFAULT_ALWAYS_ASK_COMMANDS: readonly string[] = Object.freeze(['rm', 'rmdir', 'remove-item', 'del'])
 
-export function requiresCommandApproval(source: string, entries: readonly string[]): boolean {
-  const text = source.toLowerCase().replace(/\s+/g, ' ')
-  return entries.some((entry) => {
-    const escaped = entry.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
-    return new RegExp(`(?:^|[^\\w.-])${escaped}(?=$|[^\\w.-])`).test(text)
-  })
-}
-
 export interface SafetyListSnapshot {
   defaults: SafetyLists
   user: SafetyLists

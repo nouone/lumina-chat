@@ -1,4 +1,4 @@
-import { BLOCKED_SITE_DOMAINS_CHANNEL, DEFAULT_BLOCKED_DOMAINS, isBlockedSiteUrl } from '@shared/blocked-sites'
+import { BLOCKED_SITE_DOMAINS_CHANNEL, DEFAULT_BLOCKED_DOMAINS, isBlockedSiteUrl } from '@shared/tool-policy'
 
 import { ToolPolicyError } from '@shared/tool-admission'
 

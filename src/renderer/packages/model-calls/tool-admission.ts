@@ -1,16 +1,21 @@
-import { mentionsBlockedSite } from '@shared/blocked-sites'
 import { RunBudgetError } from '@/storage/RunBudget'
-import { requiresCommandApproval } from '@shared/safety-lists'
 import { getEffectiveToolSafetyLists } from './safety-policy-settings'
 import { asSchema, type ToolSet } from 'ai'
 import { parseChatboxCliInput } from '@/packages/chatbox-cli/parser'
 import { isRunActive, type UnknownOutcomeReason } from '@/storage/RunLedger'
 import { initializeRunLedger, runHistoryEnabled } from '@/stores/run-history'
-import { classifyLocalRunCommand, classifyRunCommandReadOnly } from '@/packages/executor-judge/command-policy'
 import { UserExecApprovalPausedError } from '@/packages/user-exec-approval'
 import { ToolPolicyError, type ToolActionClass, type ToolAdmissionDecision } from '@shared/tool-admission'
 import type { Message } from '@shared/types'
-import { mentionsForbiddenToolEffect, mentionsProtectedToolResource, SHELL_NETWORK_WARNING, UNVERIFIABLE_EFFECTS_WARNING } from '@shared/unverifiable-tool-policy'
+import {
+  classifyRunCommandReadOnly,
+  evaluateToolCallPolicy,
+  isUntrustedRead,
+  runEventsTaintRun,
+  sourceTaintsRun,
+  SHELL_NETWORK_WARNING,
+  UNVERIFIABLE_EFFECTS_WARNING,
+} from '@shared/tool-policy'
 import { validatedToolSchema } from '@shared/validated-tool-schema'
 
 const READ_TOOLS = new Set([
@@ -80,7 +85,7 @@ async function validateToolValue(schema: ToolSet[string]['inputSchema'], value: 
 export function createToolAdmission(context: AdmissionContext) {
   const guarded = new WeakSet<object>()
   let identifiedRun: string | undefined
-  let tainted = context.source?.some((message) => message.files?.length || message.links?.length) ?? false
+  let tainted = sourceTaintsRun(context.source)
 
   function wrap(name: string, tool: ToolSet[string], unclassified = false): ToolSet[string] {
     if (!runHistoryEnabled || guarded.has(tool) || !tool.execute) return tool
@@ -96,7 +101,7 @@ export function createToolAdmission(context: AdmissionContext) {
           (context.judge || isRunActive(candidate.status) || isFinishedInteractive(candidate))
         )?.id
         const run = runs.find((candidate) => candidate.id === identifiedRun)
-        tainted ||= run?.events.some((event) => event.admission?.taints) ?? false
+        tainted ||= runEventsTaintRun(run?.events)
 
         let actionClass: ToolActionClass = 'unverifiable'
         const record = async (outcome: ToolAdmissionDecision['outcome'], reason?: string, pausedExecution = false) => {
@@ -119,47 +124,28 @@ export function createToolAdmission(context: AdmissionContext) {
 
         const args = toolRecord(validation.value)
         const command = args.command ?? args.code
-        const source = typeof args.code === 'string' ? args.code : command
         const networkInput = unclassified || ['browser', 'parse_link', 'web_search', 'run_command', 'code_execution', 'user_exec', 'run_program', 'chatbox_cli', 'install_skill'].includes(name)
         const safety = networkInput ? await getEffectiveToolSafetyLists() : undefined
-        if (safety && mentionsBlockedSite(typeof source === 'string' ? source + '\n' + JSON.stringify(args) : JSON.stringify(args), safety.blockedSites)) {
-          return deny('blocked site')
-        }
-        if (unclassified) return deny('This remote tool has no reviewed action policy.')
-        const classified = classify(name, args)
-        if (!classified) return deny('This tool has no reviewed action policy.')
-        actionClass = name === 'run_command' && typeof command === 'string' && safety &&
-          requiresCommandApproval(command, safety.alwaysAskCommands) ? 'unverifiable' : classified
         const approved = (options as typeof options & { approved?: boolean }).approved === true
-        if (typeof source === 'string' && safety && mentionsProtectedToolResource(source, safety.protectedFolders)) {
-          return deny('protected tool location')
-        }
-        if ((actionClass === 'unverifiable' || name === 'run_command') && name !== 'browser') {
-          if (typeof command !== 'string' || mentionsForbiddenToolEffect(command)) {
-            return deny('The command references a protected resource or prohibited action.')
-          }
-        }
-        if (context.judge && actionClass !== 'read') return deny('The Judge has read-only tool access.')
-        if (actionClass === 'unverifiable' && (context.autonomous || run.origin === 'autonomous' || run.origin === 'scheduled')) {
-          return deny('Unverifiable tools are unavailable to unattended runs.')
-        }
-        // Local test, typecheck, lint and git add/commit commands never reach the network, so reading
-        // untrusted content does not make them unverifiable. Commands on the user's always-ask list do not qualify.
-        const localOnly = name === 'run_command' && typeof command === 'string' && !!safety &&
-          !requiresCommandApproval(command, safety.alwaysAskCommands) && classifyLocalRunCommand(command).allowed
-        if (tainted && actionClass === 'unverifiable' && name !== 'browser' && !localOnly) {
-          return deny('This command cannot verify outbound destinations after reading untrusted content.')
-        }
-        // The current browser upload and external tool contracts do not bind the ultimate destination.
-        // A file picker or opaque CLI argument cannot stand in for an approved network destination.
-        if (actionClass === 'irreversible-external' && !((name === 'chatbox_cli' && !tainted) || (name === 'browser' && args.command === 'upload'))) {
-          return deny('This action has no deterministically verified destination and approval contract.')
-        }
-        if (actionClass === 'unverifiable' && ['code_execution', 'user_exec'].includes(name) && !approved) {
-          await record('approval-required', 'Explicit approval is required for this command.')
+        const classified = unclassified ? undefined : classify(name, args)
+        const policy = evaluateToolCallPolicy({
+          toolName: name,
+          args,
+          ...(classified === undefined ? {} : { actionClass: classified }),
+          unclassified,
+          ...(safety === undefined ? {} : { safety }),
+          tainted,
+          unattended: Boolean(context.autonomous || run.origin === 'autonomous' || run.origin === 'scheduled'),
+          judge: context.judge === true,
+          approved,
+        })
+        actionClass = policy.actionClass
+        if (policy.outcome === 'denied') return deny(policy.reason ?? '')
+        if (policy.outcome === 'approval-required') {
+          await record('approval-required', policy.reason ?? 'Explicit approval is required for this command.')
           throw new UserExecApprovalPausedError(options.toolCallId, String(command), `${UNVERIFIABLE_EFFECTS_WARNING}\n\n${SHELL_NETWORK_WARNING}`)
         }
-        const readsUntrusted = actionClass === 'read' && name !== 'run_program'
+        const readsUntrusted = isUntrustedRead(name, actionClass)
         if (approved) await record('approved')
         // Tool implementations with their own preflight pause still record a distinct approval
         // outcome below. Mark a potential external read before invoking it so failure/restart

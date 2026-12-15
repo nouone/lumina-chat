@@ -1,4 +1,4 @@
-import { isBlockedSiteUrl, mentionsBlockedSite } from '@shared/blocked-sites'
+import { isBlockedSiteUrl, mentionsBlockedSite } from '@shared/tool-policy'
 import { BlockedSiteError, getBlockedSiteDomains } from '@/packages/model-calls/blocked-sites'
 import { runHistoryEnabled } from '@/stores/run-history'
 import { cachified } from '@epic-web/cachified'

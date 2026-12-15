@@ -1,6 +1,6 @@
 import type { BrowserPartitionRequest } from './action-origin-policy'
 
-export { createBrowserSitePolicy } from '@shared/blocked-sites'
+export { createBrowserSitePolicy } from '@shared/tool-policy'
 
 export function installBrowserRequestBlock(
   webRequest: { onBeforeRequest: (listener: (details: BrowserPartitionRequest, reply: (response: { cancel: boolean }) => void) => void) => void },
