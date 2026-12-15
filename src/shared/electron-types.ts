@@ -35,6 +35,10 @@ export interface ElectronIPC {
   onBasicChatRunMirror?: (
     callback: (event: import('./basic-chat-runs').BasicChatRunMirrorEvent) => void
   ) => () => void
+  /** Persisted approval request created or resolved on the main host. */
+  onBasicChatApprovalMirror?: (
+    callback: (event: import('./basic-chat-runs').BasicChatApprovalMirrorEvent) => void
+  ) => () => void
   onLocalChatApiRequest: (handler: (call: LocalChatCall) => Promise<LocalChatResult>) => () => void
   invoke: (channel: string, ...args: any[]) => Promise<any>
   getPathForFile: (file: File) => string

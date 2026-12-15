@@ -1,4 +1,12 @@
-import { BASIC_CHAT_RUNS, basicChatCompactionMirror, basicChatImagePaintProgress, basicChatRunMirror } from '@shared/basic-chat-runs'
+import {
+  BASIC_CHAT_RUNS,
+  basicChatApprovalMirror,
+  basicChatCompactionMirror,
+  basicChatImagePaintProgress,
+  basicChatRunMirror,
+} from '@shared/basic-chat-runs'
+import { BasicChatApprovalDecisionSchema } from '@shared/basic-chat-approvals'
+import { z } from 'zod'
 import type { KeyValueStoragePort } from '@chatbox/core/ports'
 import { resolveProviderConcurrency } from '@shared/inference/provider-concurrency'
 import { app, ipcMain, type WebContents } from 'electron'
@@ -25,6 +33,18 @@ import { loadWorkspaceInstructions } from './workspace-instructions'
  * runs never depend on renderer storage. Only the renderer's UI mirrors are
  * renderer-only; the durable values live here.
  */
+// The renderer sends only the request identity and the decision; client id,
+// command, directory and approval data stay service-owned.
+const approvalAnswerPayloadSchema = z
+  .object({
+    sessionId: z.string().min(1).max(256),
+    requestId: z.string().min(1).max(256),
+    decision: BasicChatApprovalDecisionSchema,
+  })
+  .strict()
+const approvalSessionIdSchema = z.string().min(1).max(256)
+const APPROVAL_CLIENT_ID = 'desktop-main-window'
+
 function basicChatMemoryStorage(): Pick<KeyValueStoragePort, 'get' | 'set'> {
   return {
     get: async <T>(key: string) => (store.get(key) ?? null) as T | null,
@@ -113,6 +133,11 @@ export function registerBasicChatRunHandlers(
               resolveCommandRetry: mainHostResolveCommandRetry,
               fileMutationAdmission: mainHostFileMutationAdmission,
               checkFileVersion: mainHostCheckFileVersion,
+            },
+            // Approval request push: created and resolved requests reach the renderer.
+            (event) => {
+              const owner = getOwner()
+              if (owner && !owner.isDestroyed()) owner.send(basicChatApprovalMirror, event)
             }
           )
           // A restart must re-drive whatever the durable queue still holds.
@@ -146,6 +171,8 @@ export function registerBasicChatRunHandlers(
       'clearQueued',
       'resumeQueue',
       'migrateQueue',
+      'readApprovals',
+      'answerApproval',
     ] as const) {
       ipcMain.handle(BASIC_CHAT_RUNS[operation], async (event, raw: unknown) => {
         const owner = getOwner()
@@ -158,6 +185,13 @@ export function registerBasicChatRunHandlers(
           return service.imagePaint(raw, (progress) => {
             if (!event.sender.isDestroyed()) event.sender.send(basicChatImagePaintProgress, progress)
           })
+        }
+        if (operation === 'readApprovals') {
+          return service.readApprovals({ sessionId: approvalSessionIdSchema.parse(raw) })
+        }
+        if (operation === 'answerApproval') {
+          const command = approvalAnswerPayloadSchema.parse(raw)
+          return service.answerApproval({ ...command, clientId: APPROVAL_CLIENT_ID })
         }
         if (operation === 'migrateQueue') {
           const result = await service.migrateQueue(raw)

@@ -6,6 +6,7 @@ import {
   basicChatImagePaintProgress,
   basicChatRunMirror,
   basicChatCompactionMirror,
+  basicChatApprovalMirror,
   basicChatStorageArgument,
   basicChatStorageReady,
   basicChatStorageRequest,
@@ -63,6 +64,7 @@ const electronHandler: ElectronIPC = {
   onImagePaintProgress: createListener(basicChatImagePaintProgress),
   onBasicChatCompactionMirror: createListener(basicChatCompactionMirror),
   onBasicChatRunMirror: createListener(basicChatRunMirror),
+  onBasicChatApprovalMirror: createListener(basicChatApprovalMirror),
   getPathForFile: (file: File) => webUtils.getPathForFile(file),
   onSystemThemeChange: (callback: () => void) => {
     ipcRenderer.on('system-theme-updated', callback)

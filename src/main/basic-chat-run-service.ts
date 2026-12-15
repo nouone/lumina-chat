@@ -29,6 +29,7 @@ import {
 import { validatedToolSchema } from '@chatbox/core/mcp/schema'
 import type {
   BasicChatAuxiliaryCommand,
+  BasicChatApprovalMirrorEvent,
   BasicChatAuxiliaryPurpose,
   BasicChatAuxiliaryResult,
   BasicChatCompactionMirrorEvent,
@@ -356,8 +357,14 @@ export class BasicChatRunService {
     private readonly mirrorRun?: (event: BasicChatRunMirrorEvent) => void,
     private readonly mirrorCompaction?: (event: BasicChatCompactionMirrorEvent) => void,
     /** Main-side admission/safety/clock and the tool executor seam. */
-    private readonly approvals?: BasicChatApprovalOptions
+    private readonly approvals?: BasicChatApprovalOptions,
+    /** Pushes created and resolved approval requests to the renderer. */
+    private readonly mirrorApproval?: (event: BasicChatApprovalMirrorEvent) => void
   ) {}
+
+  private emitApproval(request: BasicChatApprovalRequest | undefined): void {
+    if (request) this.mirrorApproval?.({ sessionId: request.sessionId, request })
+  }
 
   private approvalNow(): number {
     return this.approvals?.now?.() ?? Date.now()
@@ -1001,7 +1008,9 @@ export class BasicChatRunService {
   ): Promise<BasicChatApprovalRequest | undefined> {
     if (!this.store.updateApprovalRequest) throw new Error('Approval request storage is unavailable')
     const result = await this.store.updateApprovalRequest(sessionId, requestId, update)
-    return result.applied ? result.request : undefined
+    if (!result.applied) return undefined
+    this.emitApproval(result.request)
+    return result.request
   }
 
   private async completeExecution(
@@ -1075,6 +1084,7 @@ export class BasicChatRunService {
         })
       )
     })
+    this.emitApproval(request)
   }
 
   /**

@@ -1,4 +1,4 @@
-import type { BasicChatApprovalRequest } from '@shared/basic-chat-approvals'
+import type { BasicChatApprovalDecision, BasicChatApprovalRequest } from '@shared/basic-chat-approvals'
 import type { CompactionServiceResult } from '@chatbox/core/application/context'
 import type {
   SessionContextRequest,
@@ -25,7 +25,30 @@ export const BASIC_CHAT_RUNS = {
   clearQueued: 'basic-chat:clear-queued',
   resumeQueue: 'basic-chat:resume-queue',
   migrateQueue: 'basic-chat:migrate-queue',
+  readApprovals: 'basic-chat:read-approvals',
+  answerApproval: 'basic-chat:answer-approval',
 } as const
+
+/** Answering a persisted approval carries only the request identity and the decision. */
+export interface BasicChatApprovalAnswerCommand {
+  sessionId: string
+  requestId: string
+  decision: BasicChatApprovalDecision
+}
+
+export type BasicChatApprovalAnswerOutcome =
+  | { status: 'approved'; request: BasicChatApprovalRequest; result?: unknown; error?: string }
+  | { status: 'denied'; request: BasicChatApprovalRequest; reason?: string }
+  | { status: 'expired'; request: BasicChatApprovalRequest }
+  | { status: 'conflict'; request: BasicChatApprovalRequest }
+
+/** Push channel: a persisted approval request was created or resolved. */
+export const basicChatApprovalMirror = 'basic-chat:approval-mirror'
+
+export interface BasicChatApprovalMirrorEvent {
+  sessionId: string
+  request: BasicChatApprovalRequest
+}
 
 export interface BasicChatSelection {
   provider: string
