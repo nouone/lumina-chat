@@ -141,6 +141,12 @@ Per the design doc's runtime-placement coupling table and implementation-order r
 - Pass 4 is the cutover rehearsal: a real-Electron acceptance test (crash mid-summary with a killed child, fresh-process recovery, no-immediate-re-trigger after restart, two simultaneous clients with one summary write and one reservation) written and committed but not yet executed, so cutover readiness is not yet confirmed. Production activation review stays with the slice-7 integration gate (7j).
 - Next: 7e (queue and steering).
 
+## Backlog — RunLedger / SQLite cleanup
+
+- `src/renderer/storage/RunLedger.ts` (the IndexedDB `lumina-run-ledger` database backing the Running badge, Run History and Rewind) has no session-scoped delete method at all — confirmed by reading every exported function (`start`, `update`, `setStatus`, `settleToolExecutions`, `list`, etc.). `src/renderer/stores/session/crud.ts`'s `deleteSession`/`deleteSessions` never reference it. Deleting a chat today leaves every run row and its event history for that chat's turns orphaned in IndexedDB permanently.
+- `docs/Slice-7b-scoping.md` already flagged this store as recovery evidence needing explicit handling ("Explicitly carry or reconcile ledger/recovery evidence for sessions crossing the boundary... Preserve recovery for unmigrated execution paths through the main command adapter"), consistent with the broader desktop direction away from renderer IndexedDB (`IndexedDBSessionRowStore`, `IndexedDBSessionMetaStorage`) and toward the SQLite stores already in use elsewhere (main-host `native-session-store.ts`/`basic-chat-session-storage.ts`; mobile's `SQLiteSessionRowStore`; renderer's own not-yet-cutover `SQLiteSessionRowStorage.ts`/`SQLiteSessionMetaStorage.ts`).
+- Decision (Dec 14): don't patch delete-cleanup into the current IndexedDB implementation as throwaway work. Fold it into whichever slice migrates RunLedger to SQLite — not yet numbered — so the delete-on-session-removal behavior gets built once, against the real final shape, instead of twice.
+
 ## Out-of-slice bug-fix round (Dec 14)
 
 Six commits landed outside slice 7 (five bugs plus one pure layout follow-on), verified by static diff review only, no tests executed:
