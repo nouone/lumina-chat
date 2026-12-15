@@ -108,7 +108,12 @@ export function createToolAdmission(context: AdmissionContext) {
           await record('denied', reason)
           throw new ToolPolicyError(reason)
         }
-        if (!run || (!context.judge && !isRunActive(run.status) && !isFinishedInteractive(run))) return deny('This tool requires a tracked active run.')
+        if (!run || (!context.judge && !isRunActive(run.status) && !isFinishedInteractive(run))) {
+          const facts = run
+            ? `status=${run.status},origin=${run.origin ?? 'interactive'},limits=${Object.keys(run.limits ?? {}).join('+') || 'none'},replyId=${run.replyId ?? 'unlinked'},contextReplyId=${context.replyId ?? 'none'}`
+            : `no matching run (session=${context.sessionId ?? 'none'},replyId=${context.replyId ?? 'none'},sessionRuns=${runs.filter((candidate) => candidate.sessionId === context.sessionId).map((candidate) => `${candidate.status}:${candidate.replyId ?? 'unlinked'}`).join(',') || 'none'})`
+          return deny(`This tool requires a tracked active run. (${facts})`)
+        }
         const validation = await validateToolValue(tool.inputSchema, input).catch(() => undefined)
         if (!validation?.success) return deny('Invalid tool arguments. The tool was not executed.')
 
