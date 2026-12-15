@@ -115,7 +115,7 @@ export function registerBasicChatRunHandlers(
       .then(getService)
       .catch(() => log.error('Could not initialize basic chat session storage'))
 
-    for (const operation of ['create', 'send', 'read', 'cancel', 'auxiliary', 'imagePaint', 'compact'] as const) {
+    for (const operation of ['create', 'send', 'requestSteer', 'read', 'cancel', 'auxiliary', 'imagePaint', 'compact'] as const) {
       ipcMain.handle(BASIC_CHAT_RUNS[operation], async (event, raw: unknown) => {
         const owner = getOwner()
         if (!owner || event.sender !== owner || event.senderFrame !== owner.mainFrame) {

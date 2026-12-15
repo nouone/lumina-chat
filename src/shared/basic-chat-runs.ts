@@ -12,6 +12,7 @@ import type { Message, SessionSettings } from './types'
 export const BASIC_CHAT_RUNS = {
   create: 'basic-chat:create',
   send: 'basic-chat:send',
+  requestSteer: 'basic-chat:request-steer',
   read: 'basic-chat:read',
   cancel: 'basic-chat:cancel',
   auxiliary: 'basic-chat:auxiliary',
@@ -29,6 +30,12 @@ export interface BasicChatCommand {
   commandId: string
   text: string
   suppressDesktopAutoRead?: boolean
+}
+
+export interface BasicChatSteerCommand {
+  sessionId: string
+  /** The queued message entry to consume mid-generation (its queue entry id). */
+  entryId: string
 }
 
 export interface BasicChatRun {
@@ -236,6 +243,32 @@ export interface BasicChatStorage {
    * retries the item instead of losing it.
    */
   markQueuedRequestInFlight(sessionId: string, entryId: string, inFlight: boolean): Promise<void>
+  /**
+   * Sets or clears the user's explicit mid-stream steer request on one queued
+   * message. Absent on hosts that do not support steering; its presence is
+   * what enables the main-host steering consumer.
+   */
+  setQueuedRequestSteerRequested?(sessionId: string, entryId: string, requested: boolean): Promise<void>
+  /**
+   * Clears unconsumed steer requests when the generation they targeted ends.
+   * Consumed (in-flight) items keep their state; they were already removed on
+   * success or released on failure.
+   */
+  clearQueuedSteerRequests?(sessionId: string): Promise<void>
+  /**
+   * Durably inserts a steered user message after its anchor. Fails closed when
+   * the anchor is missing or outside the active path.
+   */
+  insertMessageAfter?(sessionId: string, message: Message, afterMessageId: string): Promise<void>
+  /**
+   * Atomically finalizes the streaming reply as `prefix` and inserts the
+   * `continuation` assistant segment after `afterMessageId`, preserving true
+   * causal order across a mid-stream steer.
+   */
+  splitGeneratingReply?(
+    sessionId: string,
+    split: { prefix: Message; continuation: Message; afterMessageId: string }
+  ): Promise<void>
   /** Sessions whose durable queue still holds accepted-while-busy requests. */
   readQueuedSessionIds(): Promise<string[]>
 }

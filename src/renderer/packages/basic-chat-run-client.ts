@@ -7,6 +7,7 @@ import {
   type BasicChatCompactionResult,
   type BasicChatRun,
   type BasicChatSelection,
+  type BasicChatSteerCommand,
   type BasicChatSession,
 } from '@shared/basic-chat-runs'
 
@@ -20,6 +21,10 @@ export function createBasicChatRunClient(invoke: (channel: string, payload: unkn
       const run = (await invoke(BASIC_CHAT_RUNS.send, command)) as BasicChatRun
       onAdmitted?.()
       return run
+    },
+    /** Flag a queued message to jump the queue into the running generation. */
+    requestSteer(command: BasicChatSteerCommand): Promise<boolean> {
+      return invoke(BASIC_CHAT_RUNS.requestSteer, command) as Promise<boolean>
     },
     read(sessionId: string): Promise<BasicChatSession | undefined> {
       return invoke(BASIC_CHAT_RUNS.read, sessionId) as Promise<BasicChatSession | undefined>

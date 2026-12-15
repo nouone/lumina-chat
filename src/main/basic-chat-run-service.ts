@@ -13,7 +13,13 @@ import {
   getCompactionBudget,
   OUTPUT_RESERVE_TOKENS,
 } from '@chatbox/core/application/token-estimation/math'
-import { createInitialState, processStreamChunk, hasPendingSessionGeneration, withSessionGenerationLock } from '@chatbox/core/generation'
+import {
+  createInitialState,
+  processStreamChunk,
+  hasPendingSessionGeneration,
+  withSessionGenerationLock,
+  type GenerationSteeringConsumer,
+} from '@chatbox/core/generation'
 import { validatedToolSchema } from '@chatbox/core/mcp/schema'
 import type {
   BasicChatAuxiliaryCommand,
@@ -46,6 +52,7 @@ import { getMessageText } from '@shared/utils/message'
 import type { ModelMessage, ToolSet } from 'ai'
 import { z } from 'zod'
 import type { BasicChatPromptPreparation, BasicChatPromptPreparationInput } from './basic-chat-prompt-preparation'
+import { registerBasicChatSteeringConsumer } from './basic-chat-steering'
 
 const readId = z
   .string()
@@ -71,6 +78,12 @@ const commandSchema = z
       .max(100_000)
       .refine((text) => Boolean(text.trim())),
     suppressDesktopAutoRead: z.boolean().optional(),
+  })
+  .strict()
+const steerCommandSchema = z
+  .object({
+    sessionId: sessionIdSchema,
+    entryId: z.string().min(1).max(256),
   })
   .strict()
 const compactionCommandSchema = z
@@ -206,6 +219,11 @@ export class BasicChatRunService {
 
   private compaction?: CompactionService
   private readonly restoredBaselines = new Set<string>()
+  // In-process wakeups for a durable steer request. The durable flag on the
+  // queue entry remains the source of truth; this only tells the running
+  // generation to check at its next safe chunk boundary. A restart has no
+  // running generation, so the entry simply delivers in order.
+  private readonly steerSignals = new Set<string>()
 
   async create(raw: unknown): Promise<BasicChatSession> {
     const input = selectionSchema
@@ -289,6 +307,34 @@ export class BasicChatRunService {
       }
     )
     return await admission
+  }
+
+  /**
+   * Flags one queued message as an explicit mid-stream steer request ("Send
+   * now"). The durable flag is what the generation's steering boundary acts
+   * on; this method only validates the request and wakes the active run.
+   */
+  async requestSteer(raw: unknown): Promise<boolean> {
+    const command = steerCommandSchema.parse(raw)
+    if (this.queuedPaused.has(command.sessionId)) return false
+    // Only a running generation can consume a steer; an idle session's queued
+    // item simply delivers in order when its turn comes.
+    if (!hasPendingSessionGeneration(command.sessionId)) return false
+    const setSteerRequested = this.store.setQueuedRequestSteerRequested?.bind(this.store)
+    if (
+      !setSteerRequested ||
+      !this.store.insertMessageAfter ||
+      !this.store.splitGeneratingReply ||
+      !this.store.clearQueuedSteerRequests
+    ) {
+      return false
+    }
+    const queued = await this.store.readQueuedRequests(command.sessionId)
+    const entry = queued.find((candidate) => candidate.kind === 'message' && candidate.id === command.entryId)
+    if (!entry || entry.inFlight) return false
+    await setSteerRequested(command.sessionId, entry.id, true)
+    this.steerSignals.add(command.sessionId)
+    return true
   }
 
   /**
@@ -745,7 +791,9 @@ export class BasicChatRunService {
           ? [{ role: message.role, content: getMessageText(message) }]
           : []
       )
-    await this.generate(session, { ...run, status: 'running' }, provider, prompt, new AbortController().signal)
+    const replyIndex = read.messages.findIndex((message) => message.id === run.reply.id)
+    const preSteerAnchorId = (replyIndex > 0 ? read.messages[replyIndex - 1]?.id : undefined) ?? run.user.id
+    await this.generate(session, { ...run, status: 'running' }, provider, prompt, new AbortController().signal, preSteerAnchorId)
   }
 
   private async queueCompaction(command: z.infer<typeof compactionCommandSchema>): Promise<string> {
@@ -1120,12 +1168,17 @@ export class BasicChatRunService {
     run: BasicChatRun,
     provider: BasicChatProvider,
     prompt: ModelMessage[],
-    signal: AbortSignal
+    signal: AbortSignal,
+    preSteerAnchorId: string = run.user.id
   ): Promise<void> {
     let handle: ReturnType<InferenceScheduler['enqueue']> | undefined
     const cancelQueued = () => {
       if (handle?.status().state === 'queued') handle.cancel()
     }
+    let steering: GenerationSteeringConsumer | undefined
+    // The consumer's synchronous release() fires the durable steer-request
+    // clear; finally awaits this exact write.
+    let pendingSteerClear: Promise<void> | undefined
     try {
       this.scheduler.registerProvider(session.selection.provider, { concurrency: provider.concurrency })
       handle = this.scheduler.enqueue({
@@ -1137,40 +1190,170 @@ export class BasicChatRunService {
       signal.addEventListener('abort', cancelQueued, { once: true })
       await handle.whenRunning()
       signal.throwIfAborted()
-      const stream = provider.model.chatStream(prompt, {
-        sessionId: session.id,
-        conversationCacheKey: true,
-        signal,
-        agentMode: false,
-      })
-      let state = createInitialState()
+      // Main-host steering is only available when the durable store exposes the
+      // transactional primitives it needs; otherwise the loop behaves exactly
+      // as pass 1 (no injection, queued sends wait for the turn to settle).
+      const insertMessageAfter = this.store.insertMessageAfter?.bind(this.store)
+      const splitGeneratingReply = this.store.splitGeneratingReply?.bind(this.store)
+      const setSteerRequested = this.store.setQueuedRequestSteerRequested?.bind(this.store)
+      const clearSteerRequests = this.store.clearQueuedSteerRequests?.bind(this.store)
+      const initialReplyId = run.reply.id
+      if (insertMessageAfter && splitGeneratingReply && setSteerRequested && clearSteerRequests) {
+        const clearSteerRequestsForSession = () => {
+          const write = clearSteerRequests(session.id).catch(this.reportError)
+          let tracked: Promise<void>
+          tracked = write.finally(() => {
+            if (pendingSteerClear === tracked) pendingSteerClear = undefined
+          })
+          pendingSteerClear = tracked
+          return write
+        }
+        steering = registerBasicChatSteeringConsumer({
+          sessionId: session.id,
+          store: this.store,
+          conversationScope: async () => {
+            const source = await this.store.readSessionContextSource({
+              sessionId: session.id,
+              targetMessageId: initialReplyId,
+              includeConversationIds: true,
+            })
+            return source?.conversationMessageIds ? new Set(source.conversationMessageIds) : null
+          },
+          persistSteeredMessage: insertMessageAfter,
+          setSteerRequested: (entryId, requested) => setSteerRequested(session.id, entryId, requested),
+          clearSteerRequests: clearSteerRequestsForSession,
+          reportError: this.reportError,
+        })
+      }
       const callbacks = {
         onFileReceived: () => Promise.reject(new Error('Basic chat does not support generated attachments')),
       }
+      let requestPrompt = prompt
+      // Id of the message the current assistant segment is anchored after when
+      // the segment has produced no output yet.
+      let steerAnchorId = preSteerAnchorId
       let lastCheckpoint = 0
-      for await (const part of stream) {
-        signal.throwIfAborted()
-        if (part.type === 'error') throw part.error
-        if (part.type === 'finish' && part.finishReason === 'error')
-          throw new Error('Provider reported a failed response')
-        if (
-          part.type !== 'text-start' &&
-          part.type !== 'text-delta' &&
-          part.type !== 'text-end' &&
-          part.type !== 'tool-call' &&
-          part.type !== 'finish'
-        ) {
-          continue
+      for (;;) {
+        const stream = provider.model.chatStream(requestPrompt, {
+          sessionId: session.id,
+          conversationCacheKey: true,
+          signal,
+          agentMode: false,
+        })
+        let state = createInitialState()
+        let steer:
+          | {
+              consumed: Message[]
+              messages: ModelMessage[] | undefined
+              hasOutput: boolean
+              contentParts: MessageContentParts
+              usage: Message['usage']
+            }
+          | undefined
+        for await (const part of stream) {
+          signal.throwIfAborted()
+          if (part.type === 'error') throw part.error
+          if (part.type === 'finish' && part.finishReason === 'error')
+            throw new Error('Provider reported a failed response')
+          if (
+            part.type !== 'text-start' &&
+            part.type !== 'text-delta' &&
+            part.type !== 'text-end' &&
+            part.type !== 'tool-call' &&
+            part.type !== 'finish'
+          ) {
+            continue
+          }
+          const result = await processStreamChunk(part, state, callbacks)
+          state = result.state
+          if (!result.skipUpdate) {
+            run.reply.contentParts = state.contentParts
+            run.reply.usage = state.usage
+            if (Date.now() - lastCheckpoint >= 500) {
+              await this.store.checkpoint(session.id, run)
+              lastCheckpoint = Date.now()
+            }
+          }
+          // Steering boundary: the chunk was fully applied to `state`, the
+          // in-memory reply and (when due) the durable checkpoint, and the
+          // iterator has not pulled the next chunk yet. Breaking here loses no
+          // received content and duplicates none of it. The stream is finished
+          // once finishReason is set, so a request arriving then simply waits
+          // for turn-end delivery instead of splitting a completed reply.
+          if (
+            steering &&
+            state.finishReason === undefined &&
+            !signal.aborted &&
+            this.steerSignals.delete(session.id)
+          ) {
+            const hasOutput = state.contentParts.length > 0
+            const anchor = hasOutput ? run.reply.id : steerAnchorId
+            if (anchor) {
+              const base: ModelMessage[] = hasOutput
+                ? [
+                    ...requestPrompt,
+                    {
+                      role: 'assistant',
+                      content: getMessageText({ ...run.reply, contentParts: state.contentParts }),
+                    },
+                  ]
+                : [...requestPrompt]
+              let outcome: Awaited<ReturnType<GenerationSteeringConsumer['inject']>> | undefined
+              try {
+                outcome = await steering.inject(base, anchor)
+              } catch (error) {
+                this.reportError(error)
+              }
+              if (outcome?.consumed.length) {
+                steer = {
+                  consumed: outcome.consumed,
+                  messages: outcome.messages,
+                  hasOutput,
+                  contentParts: state.contentParts,
+                  usage: state.usage,
+                }
+                break
+              }
+            }
+          }
         }
-        const result = await processStreamChunk(part, state, callbacks)
-        state = result.state
-        if (result.skipUpdate) continue
-        run.reply.contentParts = state.contentParts
-        run.reply.usage = state.usage
-        if (Date.now() - lastCheckpoint >= 500) {
-          await this.store.checkpoint(session.id, run)
-          lastCheckpoint = Date.now()
+        if (!steer) break
+        const lastSteered = steer.consumed[steer.consumed.length - 1]
+        if (steer.hasOutput) {
+          const prefix: Message = {
+            ...run.reply,
+            generating: false,
+            contentParts: steer.contentParts,
+            status: [],
+            finishReason: 'steered',
+            usage: steer.usage ?? run.reply.usage,
+          }
+          const continuation: Message = {
+            ...createMessage('assistant'),
+            generating: true,
+            ...(run.reply.model !== undefined ? { model: run.reply.model } : {}),
+            ...(run.reply.modelId !== undefined ? { modelId: run.reply.modelId } : {}),
+            ...(run.reply.suppressDesktopAutoRead !== undefined
+              ? { suppressDesktopAutoRead: run.reply.suppressDesktopAutoRead }
+              : {}),
+            basicChatRun: { id: run.id, commandId: run.commandId, userId: run.user.id, status: run.status },
+          }
+          if (!splitGeneratingReply) throw new Error('Steering segment split is unavailable')
+          await splitGeneratingReply(session.id, {
+            prefix,
+            continuation,
+            afterMessageId: lastSteered.id,
+          })
+          run.reply = continuation
+          steering?.admitAnchor(continuation.id)
+        } else {
+          // The empty reply row was reparented below the steered messages by the
+          // insert-after writes; it stays the continuation segment.
+          steering?.admitAnchor(run.reply.id)
         }
+        steerAnchorId = lastSteered.id
+        if (steer.messages) requestPrompt = steer.messages
+        lastCheckpoint = 0
       }
       signal.throwIfAborted()
       run.status = 'completed'
@@ -1182,6 +1365,13 @@ export class BasicChatRunService {
       }
     } finally {
       signal.removeEventListener('abort', cancelQueued)
+      if (steering) {
+        steering.release()
+        // Release is synchronous on the port; await the durable clear it just
+        // fired so pending steer flags cannot linger past the turn that owned them.
+        await pendingSteerClear
+      }
+      this.steerSignals.delete(session.id)
       run.reply.generating = false
       try {
         await this.store.checkpoint(session.id, run)

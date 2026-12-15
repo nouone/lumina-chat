@@ -77,6 +77,7 @@ function connect(service: BasicChatRunService) {
   const operations = {
     [BASIC_CHAT_RUNS.create]: (value: unknown) => service.create(value),
     [BASIC_CHAT_RUNS.send]: (value: unknown) => service.send(value),
+    [BASIC_CHAT_RUNS.requestSteer]: (value: unknown) => service.requestSteer(value),
     [BASIC_CHAT_RUNS.read]: (value: unknown) => service.read(value),
     [BASIC_CHAT_RUNS.cancel]: (value: unknown) => service.cancel(value),
     [BASIC_CHAT_RUNS.auxiliary]: (value: unknown) => service.auxiliary(value),

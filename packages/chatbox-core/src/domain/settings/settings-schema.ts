@@ -294,6 +294,12 @@ export const QueuedMessageEntrySchema = z.object({
   conversationAnchorId: z.string().optional().catch(undefined),
   /** Delivery in progress; the item stays durable until delivery is confirmed. */
   inFlight: z.boolean().optional().catch(undefined),
+  /**
+   * The user explicitly asked this item to jump the queue ("Send now") and
+   * have the running generation consume it mid-stream. Ordinary queued items
+   * leave this unset and wait for the turn to settle.
+   */
+  steerRequested: z.boolean().optional().catch(undefined),
 })
 
 export type QueuedMessageEntry = z.infer<typeof QueuedMessageEntrySchema>

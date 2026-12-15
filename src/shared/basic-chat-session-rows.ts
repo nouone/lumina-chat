@@ -269,6 +269,73 @@ export class BasicChatSessionRows implements BasicChatStorage {
     })
   }
 
+  async setQueuedRequestSteerRequested(sessionId: string, entryId: string, requested: boolean): Promise<void> {
+    await this.service.initialize()
+    await this.service.writes.executeCommand(sessionId, {
+      type: 'header',
+      updater: (header) => {
+        if (!header) throw new Error('Chat session does not exist')
+        const queued = header.settings?.queuedRequests ?? []
+        return {
+          ...header,
+          settings: {
+            ...header.settings,
+            queuedRequests: queued.map((entry) =>
+              entry.id === entryId && entry.kind === 'message'
+                ? { ...entry, steerRequested: requested || undefined }
+                : entry
+            ),
+          },
+        }
+      },
+    })
+  }
+
+  async clearQueuedSteerRequests(sessionId: string): Promise<void> {
+    await this.service.initialize()
+    await this.service.writes.executeCommand(sessionId, {
+      type: 'header',
+      updater: (header) => {
+        if (!header) throw new Error('Chat session does not exist')
+        const queued = header.settings?.queuedRequests ?? []
+        if (!queued.some((entry) => entry.kind === 'message' && entry.steerRequested && !entry.inFlight)) {
+          return header
+        }
+        return {
+          ...header,
+          settings: {
+            ...header.settings,
+            queuedRequests: queued.map((entry) =>
+              entry.kind === 'message' && entry.steerRequested && !entry.inFlight
+                ? { ...entry, steerRequested: undefined }
+                : entry
+            ),
+          },
+        }
+      },
+    })
+  }
+
+  async insertMessageAfter(sessionId: string, message: Message, afterMessageId: string): Promise<void> {
+    await this.service.initialize()
+    // Fail closed: an unanchored append would reorder the transcript.
+    await this.service.insertMessage(sessionId, message, afterMessageId, { requireAnchor: true })
+  }
+
+  async splitGeneratingReply(
+    sessionId: string,
+    split: { prefix: Message; continuation: Message; afterMessageId: string }
+  ): Promise<void> {
+    await this.service.initialize()
+    const result = await this.service.executeStructureCommand(sessionId, {
+      action: 'generation-segment-split',
+      prefix: split.prefix,
+      continuation: split.continuation,
+      afterMessageId: split.afterMessageId,
+    })
+    if (!result?.applied) throw new Error('Generation segment split was not applied')
+  }
+
   async readQueuedSessionIds(): Promise<string[]> {
     await this.service.initialize()
     const ids: string[] = []

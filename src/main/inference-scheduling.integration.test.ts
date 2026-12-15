@@ -161,3 +161,18 @@ it('shares one provider permit between the renderer adapter and main-host basic 
     vi.unstubAllEnvs()
   }
 })
+
+it('registers no main-host basic-chat handlers, including request-steer, when the flag is off', async () => {
+  handlers.clear()
+  vi.stubEnv('LUMINA_MAIN_BASIC_CHAT', '')
+  vi.resetModules()
+  try {
+    const { registerBasicChatRunHandlers } = await import('./basic-chat-run-ipc')
+    const hasActiveRuns = registerBasicChatRunHandlers(() => undefined)
+    expect(hasActiveRuns()).toBe(false)
+    expect(Array.from(handlers.keys())).toEqual([])
+  } finally {
+    vi.unstubAllEnvs()
+    vi.resetModules()
+  }
+})
