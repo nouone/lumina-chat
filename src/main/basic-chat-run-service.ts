@@ -967,7 +967,11 @@ export class BasicChatRunService {
   > {
     return withSessionGenerationLock(sessionId, async () => {
       const queued = await this.store.readQueuedRequests(sessionId)
-      if (queued[0]?.id !== entry.id) return { outcome: 'stale' }
+      const current = queued[0]
+      if (!current || current.kind !== 'message' || current.id !== entry.id) return { outcome: 'stale' }
+      // The snapshot was taken before this lock wait; use the entry as it is
+      // now so edits and anchor changes made while the turn was running apply.
+      entry = current
       const header = await this.store.readSessionHeader(sessionId)
       if (!header) return { outcome: 'discard' }
       if (header.control.generatingAssistantCount > 0) return { outcome: 'deferred' }
@@ -1457,7 +1461,8 @@ export class BasicChatRunService {
             })
             return source?.conversationMessageIds ? new Set(source.conversationMessageIds) : null
           },
-          persistSteeredMessage: insertMessageAfter,
+          persistSteeredMessage: (message, afterMessageId) =>
+            insertMessageAfter(session.id, message, afterMessageId),
           setSteerRequested: (entryId, requested) => setSteerRequested(session.id, entryId, requested),
           clearSteerRequests: clearSteerRequestsForSession,
           reportError: this.reportError,
@@ -1558,8 +1563,11 @@ export class BasicChatRunService {
         if (!steer) break
         const lastSteered = steer.consumed[steer.consumed.length - 1]
         if (steer.hasOutput) {
+          // A finalized segment is history: it must not keep the run marker,
+          // or reads report a stale 'running' run beside the live continuation.
+          const { basicChatRun: _basicChatRun, ...segment } = run.reply
           const prefix: Message = {
-            ...run.reply,
+            ...segment,
             generating: false,
             contentParts: steer.contentParts,
             status: [],
