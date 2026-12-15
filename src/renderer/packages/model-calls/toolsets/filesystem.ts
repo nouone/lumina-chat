@@ -16,6 +16,17 @@ import {
   isWindowsPathInside,
   normalizeWindowsAbsolutePath,
 } from '@shared/utils/windows-path'
+import {
+  EDIT_FILE_DESCRIPTION,
+  LIST_FILES_DESCRIPTION,
+  SEARCH_FILES_DESCRIPTION,
+  WRITE_FILE_DESCRIPTION,
+  editFileInputSchema as editFileInputJsonSchema,
+  listFilesInputSchema,
+  normalizeEditArguments,
+  searchFilesInputSchema,
+  writeFileInputSchema,
+} from '@shared/main-host-tools'
 import { checkSearchPathBoundary } from '@shared/utils/search-boundary'
 import { validatedToolSchema } from '@shared/validated-tool-schema'
 import type { ToolSet } from 'ai'
@@ -62,49 +73,7 @@ interface EditFileInput {
   edits?: EditOperation[]
 }
 
-const editFileInputSchema = validatedToolSchema(
-  {
-    type: 'object',
-    properties: {
-      file_path: {
-        type: 'string',
-        description: 'File path to edit',
-      },
-      edits: {
-        type: 'array',
-        minItems: 1,
-        description: 'Exact search-and-replace edits, applied atomically in order',
-        items: {
-          type: 'object',
-          properties: {
-            old_text: {
-              type: 'string',
-              description: 'Exact text to replace; must be unique within the current file content',
-            },
-            new_text: {
-              type: 'string',
-              description: 'Replacement text',
-            },
-          },
-          required: ['old_text', 'new_text'],
-          additionalProperties: false,
-        },
-      },
-    },
-    required: ['file_path', 'edits'],
-    additionalProperties: false,
-  },
-  { normalize: normalizeEditArguments }
-)
-
-function normalizeEditArguments(value: unknown): unknown {
-  if (typeof value !== 'object' || value === null || Array.isArray(value)) return value
-  const input = value as Record<string, unknown>
-  if (input.edits !== undefined || typeof input.old_text !== 'string' || typeof input.new_text !== 'string')
-    return value
-  const { old_text, new_text, ...rest } = input
-  return { ...rest, edits: [{ old_text, new_text }] }
-}
+const editFileInputSchema = validatedToolSchema(editFileInputJsonSchema, { normalize: normalizeEditArguments })
 
 function formatWriteFileOutput(output: unknown): string {
   const record = asRecord(output)
@@ -533,18 +502,8 @@ export function buildFilesystemTools(context: FilesystemContext): {
   const hasSandbox = Boolean(context.provider)
 
   const list_files: ToolSet[string] = {
-    description: 'List files in a directory.',
-    inputSchema: validatedToolSchema({
-      type: 'object',
-      properties: {
-        path: {
-          type: 'string',
-          description: 'Directory path to list',
-        },
-      },
-      required: ['path'],
-      additionalProperties: false,
-    }),
+    description: LIST_FILES_DESCRIPTION,
+    inputSchema: validatedToolSchema(listFilesInputSchema),
     execute: async (input) => {
       const listInput = input as { path: string }
       if (isUploadedFilePath(listInput.path))
@@ -589,33 +548,8 @@ export function buildFilesystemTools(context: FilesystemContext): {
   }
 
   const search_files: ToolSet[string] = {
-    description:
-      'Search file contents. The query is literal unless regex=true. ' +
-      'Heavy directories (node_modules, .git, build output) are skipped and results are capped.',
-    inputSchema: validatedToolSchema({
-      type: 'object',
-      properties: {
-        path: {
-          type: 'string',
-          description: 'Directory path to search',
-        },
-        query: {
-          type: 'string',
-          description: 'Text or pattern to search for',
-        },
-        regex: {
-          type: 'boolean',
-          description:
-            'Treat query as a ripgrep/Rust regular expression instead of literal text. Defaults to false; look-around and backreferences are unsupported.',
-        },
-        include: {
-          type: 'string',
-          description: 'Optional file name filter, for example "*.ts"',
-        },
-      },
-      required: ['path', 'query'],
-      additionalProperties: false,
-    }),
+    description: SEARCH_FILES_DESCRIPTION,
+    inputSchema: validatedToolSchema(searchFilesInputSchema),
     execute: async (input) => {
       const searchInput = input as { path: string; query: string; regex?: boolean; include?: string }
       if (isUploadedFilePath(searchInput.path))
@@ -664,22 +598,8 @@ export function buildFilesystemTools(context: FilesystemContext): {
   }
 
   const write_file: ToolSet[string] = {
-    description: 'Write a file with the full content.',
-    inputSchema: validatedToolSchema({
-      type: 'object',
-      properties: {
-        file_path: {
-          type: 'string',
-          description: 'File path to write',
-        },
-        content: {
-          type: 'string',
-          description: 'Full file content',
-        },
-      },
-      required: ['file_path', 'content'],
-      additionalProperties: false,
-    }),
+    description: WRITE_FILE_DESCRIPTION,
+    inputSchema: validatedToolSchema(writeFileInputSchema),
     execute: async (input, toolOptions) => {
       const writeInput = input as { file_path: string; content: string }
       if (isUploadedFilePath(writeInput.file_path))
@@ -740,8 +660,7 @@ export function buildFilesystemTools(context: FilesystemContext): {
   }
 
   const edit_file: ToolSet[string] = {
-    description:
-      'Edit a file with exact search-and-replace edits. Always pass edits[], even for a single replacement. Each old_text must be unique when it is applied.',
+    description: EDIT_FILE_DESCRIPTION,
     inputSchema: editFileInputSchema,
     execute: async (input, toolOptions) => {
       const editInput = input as EditFileInput

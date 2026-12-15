@@ -8,6 +8,7 @@ import {
 } from '@shared/command-output-filter'
 import { WHOLE_DOCUMENT_READ_GUIDANCE } from '@shared/context/attachment-guidance'
 import { isTextFilePath } from '@shared/file-extensions'
+import { readFileToolDescription } from '@shared/main-host-tools'
 import {
   type SandboxSeedAttachment,
   sandboxAttachmentIdentity,
@@ -388,11 +389,7 @@ export function buildCodeExecutionTools(context: CodeExecutionContext): {
   }
 
   const read_file: ToolSet[string] = {
-    description:
-      'Read a file in the sandbox working directory, or an absolute user filesystem path when explicitly provided. ' +
-      'For documents (PDF, DOCX, etc.), read <PARSED_SANDBOX_PATH> instead of the binary. ' +
-      'For whole-document tasks, read sequentially with offset and limit; retrieval hits do not establish full coverage. ' +
-      `Lowering limit cannot recover shortened lines; read them in character chunks with ${chunkReader}.`,
+    description: readFileToolDescription(chunkReader),
     inputSchema: validatedToolSchema(readFileSchema),
     execute: async (input) => {
       const readInput = input as { file_path: string; offset?: number; limit?: number }

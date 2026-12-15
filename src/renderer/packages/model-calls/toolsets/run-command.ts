@@ -2,13 +2,18 @@ import {
   applyCommandOutputFilter,
   type CommandOutputFilter,
   type CommandOutputFilterSummary,
-  commandOutputFilterSchema,
   formatCommandOutputFilterNotice,
   normalizeCommandOutputFilter,
   type RawCommandOutputFilter,
   readCommandOutputFilterSummary,
 } from '@shared/command-output-filter'
 import { runHistoryEnabled } from '@/stores/run-history'
+import {
+  RUN_COMMAND_MAX_JUSTIFICATION_LENGTH,
+  RUN_COMMAND_MAX_TIMEOUT_MS,
+  runCommandInputSchema,
+  runCommandToolDescription,
+} from '@shared/main-host-tools'
 import { getEffectiveToolSafetyLists } from '@/packages/model-calls/safety-policy-settings'
 import { classifyRunCommandReadOnly, classifyVitestRunCommand, mentionsForbiddenToolEffect, mentionsProtectedToolResource, requiresCommandApproval, SHELL_NETWORK_WARNING, UNVERIFIABLE_EFFECTS_WARNING } from '@shared/tool-policy'
 import type { SandboxProvider } from '@shared/sandbox-provider'
@@ -23,9 +28,9 @@ import platform from '@/platform'
 import { asRecord, numberField, stringField, toTextModelOutput } from './model-output'
 
 const DEFAULT_TIMEOUT_MS = 120_000
-const MAX_TIMEOUT_MS = 120_000
+const MAX_TIMEOUT_MS = RUN_COMMAND_MAX_TIMEOUT_MS
 const MAX_INLINE_OUTPUT_LENGTH = 12_000
-const MAX_JUSTIFICATION_LENGTH = 1_000
+const MAX_JUSTIFICATION_LENGTH = RUN_COMMAND_MAX_JUSTIFICATION_LENGTH
 
 interface RunCommandContext {
   sessionId: string
@@ -192,46 +197,10 @@ ${executionGuidance}
 `
 
   const tool: ToolSet[string] = {
-    description:
-      `Run a ${shell} command in the current project. ` +
-      (fullAccess
-        ? 'This session has Full Access, so commands run directly on the host without an approval step.'
-        : sandboxAvailable
-          ? 'Commands run in the sandbox first; an exact failed call can request a one-time host retry.'
-          : 'No OS command sandbox is available in this session, so host execution follows the session approval policy.') +
-      ' Optional output_filter keeps only the lines matching literal patterns, with surrounding context, before inline truncation. ' +
-      'For multi-command work (investigation, batch operations, verification), prefer a single run_program program when available.',
-    inputSchema: validatedToolSchema({
-      type: 'object',
-      properties: {
-        command: { type: 'string', description: `The ${shell} command to execute.` },
-        workdir: {
-          type: 'string',
-          description:
-            'Command working directory. Defaults to the first user-granted workdir, then the sandbox directory.',
-        },
-        shell: { type: 'string', enum: [shell], description: `Must be ${shell} on this platform.` },
-        timeout: { type: 'number', description: `Timeout in milliseconds, capped at ${MAX_TIMEOUT_MS}.` },
-        output_filter: commandOutputFilterSchema(),
-        ...(hostRetryAvailable
-          ? {
-              sandbox_permissions: {
-                type: 'string' as const,
-                enum: ['danger-full-access'],
-                description:
-                  'Request a one-time host retry of an exact failed sandbox command. Valid only with justification.',
-              },
-              justification: {
-                type: 'string' as const,
-                maxLength: MAX_JUSTIFICATION_LENGTH,
-                description: 'One sentence explaining why this exact failed command needs host access.',
-              },
-            }
-          : {}),
-      },
-      required: ['command'],
-      additionalProperties: false,
-    }),
+    description: runCommandToolDescription({ shell, fullAccess, sandboxAvailable }),
+    inputSchema: validatedToolSchema(
+      runCommandInputSchema({ shell, maxTimeoutMs: MAX_TIMEOUT_MS, hostRetryAvailable })
+    ),
     execute: (rawInput, toolOptions) => {
       const input = rawInput as RunCommandInput
       if (!input.command.trim()) return Promise.reject(new Error('command must not be empty'))
