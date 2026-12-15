@@ -834,6 +834,12 @@ export class BasicChatRunService {
     if (queued.some((entry) => entry.kind === 'message' && entry.commandId === command.commandId)) {
       return { status: 'queued', entryId: command.commandId }
     }
+    // A duplicate of an already-admitted command must not become a second queue
+    // entry: the drain would re-admit the same commandId and double-deliver.
+    const admitted = await this.store.read(command.sessionId)
+    if (admitted?.session.runs.some((run) => run.commandId === command.commandId)) {
+      throw new Error('Chat command was already admitted')
+    }
     if (queued.length >= MAX_QUEUED_BASIC_CHAT_REQUESTS) throw new Error('Chat queue is full')
     const read = await this.readSession(command.sessionId)
     const anchorId = read?.messages.at(-1)?.id
