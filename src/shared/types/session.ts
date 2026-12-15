@@ -498,7 +498,7 @@ export const MessageSchema = z.object({
     id: z.string(),
     commandId: z.string(),
     userId: z.string(),
-    status: z.enum(['running', 'completed', 'failed', 'canceled', 'interrupted']),
+    status: z.enum(['running', 'waiting', 'completed', 'failed', 'canceled', 'interrupted']),
   }).optional(),
   /** Remote turns play only on the requesting device, never via Desktop auto-read. */
   suppressDesktopAutoRead: z.boolean().optional(),

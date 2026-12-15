@@ -1,3 +1,4 @@
+import { BasicChatApprovalRequestSchema } from '@shared/basic-chat-approvals'
 import { LOCAL_WORK_CAPABILITY_IDS } from '@shared/mobile-work/capabilities'
 import { z } from 'zod'
 import { DEFAULT_INTERFACE_COLORS, getDefaultInterfaceColors } from '../../theme-colors'
@@ -329,6 +330,9 @@ export const SessionSettingsSchema = GlobalSessionSettingsSchema.extend({
   // The unified accepted-while-busy queue (messages and compactions). The field
   // above stays readable so a queue written before the unification still drains.
   queuedRequests: z.array(BasicChatQueueEntrySchema).optional().catch(undefined),
+  // Durable main-host approval requests; the paused tool-call part is a projection
+  // of this record, never the decision record itself.
+  approvalRequests: z.array(BasicChatApprovalRequestSchema).optional().catch(undefined),
   compactionBaseline: CompactionBaselineSchema.optional().catch(undefined),
   // Claude prompt caching uses the provider default when omitted. Persist only
   // explicit overrides here so reasoning option updates cannot clear them.

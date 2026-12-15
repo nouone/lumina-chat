@@ -1,3 +1,4 @@
+import type { BasicChatApprovalRequest } from '@shared/basic-chat-approvals'
 import type { CompactionServiceResult } from '@chatbox/core/application/context'
 import type {
   SessionContextRequest,
@@ -47,7 +48,7 @@ export interface BasicChatSteerCommand {
 export interface BasicChatRun {
   id: string
   commandId: string
-  status: 'running' | 'completed' | 'failed' | 'canceled' | 'interrupted'
+  status: 'running' | 'waiting' | 'completed' | 'failed' | 'canceled' | 'interrupted'
   user: Message
   reply: Message
 }
@@ -252,7 +253,7 @@ export interface BasicChatRunMirrorEvent {
   sessionId: string
   userMessageId: string
   replyId: string
-  status: 'running' | 'completed' | 'failed' | 'canceled' | 'interrupted'
+  status: 'running' | 'waiting' | 'completed' | 'failed' | 'canceled' | 'interrupted'
 }
 
 /** One in-flight paint image forwarded to the initiating window during an operation. */
@@ -338,6 +339,24 @@ export interface BasicChatStorage {
   ): Promise<void>
   /** Sessions whose durable queue still holds accepted-while-busy requests. */
   readQueuedSessionIds(): Promise<string[]>
+  /** Durable approval requests stored beside the queue. */
+  readApprovalRequests?(sessionId: string): Promise<BasicChatApprovalRequest[]>
+  /** Appends one request; resolves false when the requestId already exists. */
+  createApprovalRequest?(sessionId: string, request: BasicChatApprovalRequest): Promise<boolean>
+  /**
+   * Conditional update of one stored request under the session's header write.
+   * The updater runs against the current record and returns undefined to leave
+   * it unchanged, so a pending -> resolved transition can apply only once.
+   */
+  updateApprovalRequest?(
+    sessionId: string,
+    requestId: string,
+    update: (request: BasicChatApprovalRequest) => BasicChatApprovalRequest | undefined
+  ): Promise<{ applied: boolean; request?: BasicChatApprovalRequest }>
+  /** Writes a message projection (paused tool part, result or refusal). */
+  updateMessage?(sessionId: string, messageId: string, updater: (message: Message | undefined) => Message): Promise<void>
+  /** Sessions whose durable settings carry approval requests. */
+  readApprovalSessionIds?(): Promise<string[]>
 }
 
 export const basicChatStorageArgument = '--lumina-basic-chat-storage'

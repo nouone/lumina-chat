@@ -1,0 +1,697 @@
+// Slice 7f pass 2: persisted approval requests in the main service. A fake tool
+// stands behind the service interface; no real work-mode execution yet.
+import 'fake-indexeddb/auto'
+import { randomUUID } from 'node:crypto'
+import { tmpdir } from 'node:os'
+import path from 'node:path'
+import { SessionEventBus } from '@chatbox/core/application/session'
+import type { BasicChatStorage } from '@shared/basic-chat-runs'
+import { BasicChatSessionRows } from '@shared/basic-chat-session-rows'
+import { InferenceScheduler } from '@shared/inference/local-scheduler'
+import { DEFAULT_ALWAYS_ASK_COMMANDS, type SafetyLists } from '@shared/safety-lists'
+import { DEFAULT_BLOCKED_DOMAINS } from '@shared/tool-policy'
+import { createMessage, type Message, type Settings } from '@shared/types'
+import { IDBFactory } from 'fake-indexeddb'
+import { afterEach, describe, expect, it, vi } from 'vitest'
+import { CurrentSessionRepository } from '@/adapters/CurrentSessionRepository'
+import { IndexedDBSessionMetaStorage } from '@/storage/SessionMetaStorage'
+import { IndexedDBSessionRowStore } from '@/storage/SessionRowStorage'
+import { approvalArgumentsDigest, canonicalWorkingDirectory } from './basic-chat-approval'
+import { BasicChatRunService } from './basic-chat-run-service'
+
+const closeConnections: (() => void)[] = []
+const selection = { provider: 'test-provider', modelId: 'test-model' }
+const workspace = path.join(tmpdir(), 'lumina-approval-workspace')
+const otherDirectory = path.join(tmpdir(), 'lumina-approval-other')
+const deniedCommand = 'Set-Content -Path note.txt -Value test'
+
+afterEach(() => {
+  for (const close of closeConnections.splice(0)) close()
+  vi.unstubAllGlobals()
+})
+
+function defaultSafety(): SafetyLists {
+  return {
+    blockedSites: [...DEFAULT_BLOCKED_DOMAINS],
+    protectedFolders: [],
+    alwaysAskCommands: [...DEFAULT_ALWAYS_ASK_COMMANDS],
+  }
+}
+
+function createHarness() {
+  vi.stubGlobal('indexedDB', new IDBFactory())
+  const rows = new IndexedDBSessionRowStore()
+  closeConnections.push(() => rows.close())
+  const repository = new CurrentSessionRepository({ rowStore: rows, metaStorage: new IndexedDBSessionMetaStorage() })
+  const store = new BasicChatSessionRows(repository, rows, new SessionEventBus())
+  return { store }
+}
+
+function createService(
+  store: BasicChatStorage,
+  options: {
+    clock?: () => number
+    safety?: () => SafetyLists
+    executeTool?: (input: {
+      sessionId: string
+      runId: string
+      replyMessageId: string
+      toolCallId: string
+      toolName: string
+      args: Record<string, unknown>
+      workingDirectory: string
+    }) => Promise<unknown>
+    resolveProvider?: () => Promise<unknown>
+  } = {}
+) {
+  const globalSettings = { runBudgets: { approvalMinutes: 1 } } as unknown as Settings
+  const provider = options.resolveProvider ?? vi.fn(async () => undefined)
+  return new BasicChatRunService(
+    store,
+    new InferenceScheduler(),
+    async () => {
+      await provider()
+      return {
+        model: { chatStream: async function* () {}, paint: async () => [] },
+        concurrency: 1,
+      }
+    },
+    vi.fn(),
+    undefined,
+    undefined,
+    () => globalSettings,
+    undefined,
+    undefined,
+    undefined,
+    undefined,
+    {
+      readSafetyLists: options.safety ?? defaultSafety,
+      ...(options.clock ? { now: options.clock } : {}),
+      ...(options.executeTool ? { executeTool: options.executeTool } : {}),
+    }
+  )
+}
+
+async function seedRunningRun(store: BasicChatStorage, sessionId: string) {
+  const read = await store.read(sessionId)
+  if (!read) throw new Error('Missing session')
+  const run = {
+    id: randomUUID(),
+    commandId: randomUUID(),
+    status: 'running' as const,
+    user: createMessage('user', 'run the command'),
+    reply: { ...createMessage('assistant'), generating: true, model: 'test-model' },
+  }
+  await store.admit(sessionId, run, read.revision)
+  return run
+}
+
+async function pauseRequest(
+  service: BasicChatRunService,
+  store: BasicChatStorage,
+  sessionId: string,
+  run: { id: string; reply: { id: string } },
+  overrides: { toolCallId?: string; command?: string; workingDirectory?: string; unattended?: boolean; tainted?: boolean } = {}
+) {
+  const toolCallId = overrides.toolCallId ?? 'tool-1'
+  const args = { command: overrides.command ?? deniedCommand }
+  const result = await service.requestToolCall({
+    sessionId,
+    runId: run.id,
+    replyMessageId: run.reply.id,
+    toolCallId,
+    toolName: 'run_command',
+    args,
+    workingDirectory: overrides.workingDirectory ?? workspace,
+    ...(overrides.unattended ? { unattended: true } : {}),
+    ...(overrides.tainted ? { tainted: true } : {}),
+  })
+  return { result, toolCallId, args }
+}
+
+function replyPart(message: Message, toolCallId: string) {
+  const part = message.contentParts.find(
+    (candidate) => candidate.type === 'tool-call' && candidate.toolCallId === toolCallId
+  )
+  if (!part || part.type !== 'tool-call') throw new Error('Missing tool-call part')
+  return part
+}
+
+function proxyStore(
+  store: BasicChatStorage,
+  hooks: {
+    updateApprovalRequest?: (
+      args: Parameters<NonNullable<BasicChatStorage['updateApprovalRequest']>>,
+      base: NonNullable<BasicChatStorage['updateApprovalRequest']>
+    ) => Promise<Awaited<ReturnType<NonNullable<BasicChatStorage['updateApprovalRequest']>>>>
+    updateMessage?: (
+      args: Parameters<NonNullable<BasicChatStorage['updateMessage']>>,
+      base: NonNullable<BasicChatStorage['updateMessage']>
+    ) => Promise<void>
+  }
+): BasicChatStorage {
+  return new Proxy(store as BasicChatSessionRows, {
+    get(target, property, receiver) {
+      const value = Reflect.get(target, property, receiver)
+      if (property === 'updateApprovalRequest' && hooks.updateApprovalRequest) {
+        return (...args: Parameters<NonNullable<BasicChatStorage['updateApprovalRequest']>>) =>
+          hooks.updateApprovalRequest!(args, target.updateApprovalRequest!.bind(target))
+      }
+      if (property === 'updateMessage' && hooks.updateMessage) {
+        return (...args: Parameters<NonNullable<BasicChatStorage['updateMessage']>>) =>
+          hooks.updateMessage!(args, target.updateMessage!.bind(target))
+      }
+      return typeof value === 'function' ? value.bind(target) : value
+    },
+  })
+}
+
+describe('main-host persisted approval requests', () => {
+  it('pauses without a callback: pending request, paused projection and waiting state', async () => {
+    let clock = 1_000_000
+    const safety = defaultSafety()
+    const executeTool = vi.fn(async () => ({ ok: true }))
+    const { store } = await createHarness()
+    const service = createService(store, { clock: () => clock, safety: () => safety, executeTool })
+    const session = await service.create(selection)
+    await store.updateSessionSettings(
+      session.id,
+      { commandApprovalMode: 'smart', workingDirectories: [workspace] },
+      null
+    )
+    const run = await seedRunningRun(store, session.id)
+    const { result, toolCallId, args } = await pauseRequest(service, store, session.id, run)
+    expect(result.status).toBe('pending')
+    if (result.status !== 'pending') throw new Error('Expected pending')
+    expect(result.request).toMatchObject({
+      sessionId: session.id,
+      runId: run.id,
+      replyMessageId: run.reply.id,
+      toolCallId,
+      toolName: 'run_command',
+      workingDirectory: canonicalWorkingDirectory(workspace),
+      argumentsDigest: approvalArgumentsDigest(args),
+      status: 'pending',
+      createdAt: clock,
+      expiresAt: clock + 60_000,
+      uiPayload: { type: 'user_exec_approval', command: deniedCommand, workdir: canonicalWorkingDirectory(workspace) },
+      policy: {
+        approvalMode: 'smart',
+        workingDirectories: [canonicalWorkingDirectory(workspace)],
+        safety: {
+          blockedSites: [...safety.blockedSites].sort(),
+          protectedFolders: [],
+          alwaysAskCommands: [...safety.alwaysAskCommands].sort(),
+        },
+      },
+    })
+    expect(result.request.uiPayload).not.toHaveProperty('explanation')
+    expect(executeTool).not.toHaveBeenCalled()
+    const read = await store.read(session.id)
+    const reply = read?.messages.find((message) => message.id === run.reply.id)
+    if (!reply) throw new Error('Missing reply')
+    const part = replyPart(reply, toolCallId)
+    expect(part).toMatchObject({ state: 'paused', pauseReason: result.request.uiPayload })
+    expect(reply.generating).toBe(false)
+    expect(reply.finishReason).toBe('tool-call-paused')
+    expect(reply.basicChatRun?.status).toBe('waiting')
+    expect(await service.readApprovals({ sessionId: session.id })).toHaveLength(1)
+  })
+
+  it('approves once: executes the fake tool, records intent and completion, second answer conflicts', async () => {
+    let clock = 1_000_000
+    const safety = defaultSafety()
+    const executed: unknown[] = []
+    const executeTool = vi.fn(async (input: { toolCallId: string; workingDirectory: string }) => {
+      executed.push(input)
+      return { ok: true, toolCallId: input.toolCallId }
+    })
+    const { store } = await createHarness()
+    const service = createService(store, { clock: () => clock, safety: () => safety, executeTool })
+    const session = await service.create(selection)
+    await store.updateSessionSettings(
+      session.id,
+      { commandApprovalMode: 'smart', workingDirectories: [workspace] },
+      null
+    )
+    const run = await seedRunningRun(store, session.id)
+    const { result, toolCallId } = await pauseRequest(service, store, session.id, run)
+    if (result.status !== 'pending') throw new Error('Expected pending')
+    const requestId = result.request.requestId
+    clock += 1_000
+    const answer = await service.answerApproval({ sessionId: session.id, requestId, decision: 'approve', clientId: 'client-a' })
+    expect(answer.status).toBe('approved')
+    if (answer.status !== 'approved') throw new Error('Expected approved')
+    expect(executeTool).toHaveBeenCalledOnce()
+    expect(executed[0]).toMatchObject({
+      sessionId: session.id,
+      runId: run.id,
+      toolCallId,
+      workingDirectory: canonicalWorkingDirectory(workspace),
+    })
+    expect(answer.request).toMatchObject({
+      status: 'approved',
+      answeredBy: 'client-a',
+      resolvedAt: clock,
+      execution: { intentAt: clock, completedAt: clock, outcome: 'completed' },
+    })
+    const read = await store.read(session.id)
+    const reply = read?.messages.find((message) => message.id === run.reply.id)
+    if (!reply) throw new Error('Missing reply')
+    const part = replyPart(reply, toolCallId)
+    expect(part).toMatchObject({ state: 'result', result: { ok: true, toolCallId }, pauseReason: undefined })
+    expect(reply.basicChatRun?.status).not.toBe('waiting')
+    const second = await service.answerApproval({ sessionId: session.id, requestId, decision: 'approve', clientId: 'client-b' })
+    expect(second).toMatchObject({ status: 'conflict', request: { status: 'approved', answeredBy: 'client-a' } })
+    expect(executeTool).toHaveBeenCalledOnce()
+  })
+
+  it('denies without executing and records the answering client', async () => {
+    const executeTool = vi.fn(async () => ({ ok: true }))
+    const { store } = await createHarness()
+    const service = createService(store, { executeTool })
+    const session = await service.create(selection)
+    await store.updateSessionSettings(
+      session.id,
+      { commandApprovalMode: 'smart', workingDirectories: [workspace] },
+      null
+    )
+    const run = await seedRunningRun(store, session.id)
+    const { result, toolCallId } = await pauseRequest(service, store, session.id, run)
+    if (result.status !== 'pending') throw new Error('Expected pending')
+    const answer = await service.answerApproval({
+      sessionId: session.id,
+      requestId: result.request.requestId,
+      decision: 'deny',
+      clientId: 'client-a',
+    })
+    expect(answer).toMatchObject({
+      status: 'denied',
+      request: { status: 'denied', answeredBy: 'client-a' },
+    })
+    expect(executeTool).not.toHaveBeenCalled()
+    const read = await store.read(session.id)
+    const reply = read?.messages.find((message) => message.id === run.reply.id)
+    if (!reply) throw new Error('Missing reply')
+    expect(replyPart(reply, toolCallId)).toMatchObject({
+      state: 'error',
+      result: { success: false, stderr: 'Command denied by user.' },
+    })
+  })
+
+  it('lets the first concurrent answer win and returns a conflict without a second execution', async () => {
+    const executeTool = vi.fn(async () => ({ ok: true }))
+    const { store } = await createHarness()
+    const service = createService(store, { executeTool })
+    const session = await service.create(selection)
+    await store.updateSessionSettings(
+      session.id,
+      { commandApprovalMode: 'smart', workingDirectories: [workspace] },
+      null
+    )
+    const run = await seedRunningRun(store, session.id)
+    const { result } = await pauseRequest(service, store, session.id, run)
+    if (result.status !== 'pending') throw new Error('Expected pending')
+    const requestId = result.request.requestId
+    const [approve, deny] = await Promise.all([
+      service.answerApproval({ sessionId: session.id, requestId, decision: 'approve', clientId: 'client-a' }),
+      service.answerApproval({ sessionId: session.id, requestId, decision: 'deny', clientId: 'client-b' }),
+    ])
+    expect(approve.status).toBe('approved')
+    expect(deny.status).toBe('conflict')
+    expect(executeTool).toHaveBeenCalledOnce()
+    const stored = (await store.readApprovalRequests(session.id))[0]
+    expect(stored).toMatchObject({ status: 'approved', answeredBy: 'client-a' })
+  })
+
+  it('keeps an unexpired request resumable across a restart and executes it once on answer', async () => {
+    let clock = 1_000_000
+    const executeTool = vi.fn(async () => ({ ok: true }))
+    const { store } = await createHarness()
+    const first = createService(store, { clock: () => clock, executeTool })
+    const session = await first.create(selection)
+    await store.updateSessionSettings(
+      session.id,
+      { commandApprovalMode: 'smart', workingDirectories: [workspace] },
+      null
+    )
+    const run = await seedRunningRun(store, session.id)
+    const { result } = await pauseRequest(first, store, session.id, run)
+    if (result.status !== 'pending') throw new Error('Expected pending')
+    const requestId = result.request.requestId
+    const restarted = createService(store, { clock: () => clock, executeTool })
+    await store.recover()
+    await restarted.recoverQueuedWork()
+    const approvals = await restarted.readApprovals({ sessionId: session.id })
+    expect(approvals).toHaveLength(1)
+    expect(approvals[0]).toMatchObject({ requestId, status: 'pending' })
+    expect(executeTool).not.toHaveBeenCalled()
+    const answer = await restarted.answerApproval({ sessionId: session.id, requestId, decision: 'approve', clientId: 'client-a' })
+    expect(answer.status).toBe('approved')
+    expect(executeTool).toHaveBeenCalledOnce()
+  })
+
+  it('expires an overdue request on restart without executing the tool or calling the provider', async () => {
+    let clock = 1_000_000
+    const executeTool = vi.fn(async () => ({ ok: true }))
+    const { store } = await createHarness()
+    const first = createService(store, { clock: () => clock, executeTool })
+    const session = await first.create(selection)
+    await store.updateSessionSettings(
+      session.id,
+      { commandApprovalMode: 'smart', workingDirectories: [workspace] },
+      null
+    )
+    const run = await seedRunningRun(store, session.id)
+    const { result, toolCallId } = await pauseRequest(first, store, session.id, run)
+    if (result.status !== 'pending') throw new Error('Expected pending')
+    clock += 60_001
+    const resolveProvider = vi.fn(async () => undefined)
+    const restarted = createService(store, { clock: () => clock, executeTool, resolveProvider })
+    await store.recover()
+    await restarted.recoverQueuedWork()
+    const approvals = await restarted.readApprovals({ sessionId: session.id })
+    expect(approvals[0]).toMatchObject({ status: 'expired', resolvedAt: clock, resolutionReason: 'expired' })
+    expect(approvals[0]?.answeredBy).toBeUndefined()
+    expect(executeTool).not.toHaveBeenCalled()
+    expect(resolveProvider).not.toHaveBeenCalled()
+    const read = await store.read(session.id)
+    const reply = read?.messages.find((message) => message.id === run.reply.id)
+    if (!reply) throw new Error('Missing reply')
+    expect(replyPart(reply, toolCallId)).toMatchObject({
+      state: 'error',
+      result: { success: false, stderr: expect.stringContaining('expired') },
+    })
+  })
+
+  it('evaluates expiry on answer', async () => {
+    let clock = 1_000_000
+    const executeTool = vi.fn(async () => ({ ok: true }))
+    const { store } = await createHarness()
+    const service = createService(store, { clock: () => clock, executeTool })
+    const session = await service.create(selection)
+    await store.updateSessionSettings(
+      session.id,
+      { commandApprovalMode: 'smart', workingDirectories: [workspace] },
+      null
+    )
+    const run = await seedRunningRun(store, session.id)
+    const { result } = await pauseRequest(service, store, session.id, run)
+    if (result.status !== 'pending') throw new Error('Expected pending')
+    clock = result.request.expiresAt + 1
+    const answer = await service.answerApproval({
+      sessionId: session.id,
+      requestId: result.request.requestId,
+      decision: 'approve',
+      clientId: 'client-a',
+    })
+    expect(answer).toMatchObject({ status: 'expired', request: { status: 'expired', resolvedAt: clock } })
+    expect(executeTool).not.toHaveBeenCalled()
+  })
+
+  it('evaluates expiry on read', async () => {
+    let clock = 1_000_000
+    const executeTool = vi.fn(async () => ({ ok: true }))
+    const { store } = await createHarness()
+    const service = createService(store, { clock: () => clock, executeTool })
+    const session = await service.create(selection)
+    await store.updateSessionSettings(
+      session.id,
+      { commandApprovalMode: 'smart', workingDirectories: [workspace] },
+      null
+    )
+    const run = await seedRunningRun(store, session.id)
+    const { result } = await pauseRequest(service, store, session.id, run)
+    if (result.status !== 'pending') throw new Error('Expected pending')
+    clock = result.request.expiresAt + 1
+    const approvals = await service.readApprovals({ sessionId: session.id })
+    expect(approvals[0]).toMatchObject({ status: 'expired', resolvedAt: clock })
+    expect(executeTool).not.toHaveBeenCalled()
+  })
+
+  it.each([
+    ['approval mode', async (store: BasicChatStorage, sessionId: string) => {
+      await store.updateSessionSettings!(sessionId, { commandApprovalMode: 'full_access' }, null)
+    }, 'approval mode'],
+    ['working directory', async (store: BasicChatStorage, sessionId: string) => {
+      await store.updateSessionSettings!(sessionId, { workingDirectories: [otherDirectory] }, null)
+    }, 'working directories'],
+    ['safety list', async (store: BasicChatStorage, _sessionId: string, bump: () => void) => {
+      void store
+      bump()
+    }, 'safety lists'],
+  ] as const)('invalidates the request when the bound %s changes', async (_name, drift, reasonText) => {
+    let safety = defaultSafety()
+    const executeTool = vi.fn(async () => ({ ok: true }))
+    const { store } = await createHarness()
+    const service = createService(store, { safety: () => safety, executeTool })
+    const session = await service.create(selection)
+    await store.updateSessionSettings(
+      session.id,
+      { commandApprovalMode: 'smart', workingDirectories: [workspace] },
+      null
+    )
+    const run = await seedRunningRun(store, session.id)
+    const { result } = await pauseRequest(service, store, session.id, run)
+    if (result.status !== 'pending') throw new Error('Expected pending')
+    await drift(store, session.id, () => {
+      safety = { ...safety, blockedSites: [...safety.blockedSites, 'blocked.example'] }
+    })
+    const answer = await service.answerApproval({
+      sessionId: session.id,
+      requestId: result.request.requestId,
+      decision: 'approve',
+      clientId: 'client-a',
+    })
+    expect(answer.status).toBe('denied')
+    if (answer.status !== 'denied') throw new Error('Expected denied')
+    expect(answer.reason).toContain(reasonText)
+    expect(answer.request).toMatchObject({ status: 'denied', answeredBy: 'client-a', resolutionReason: expect.stringContaining(reasonText) })
+    expect(executeTool).not.toHaveBeenCalled()
+  })
+
+  it('invalidates the request when the reviewed arguments changed', async () => {
+    const executeTool = vi.fn(async () => ({ ok: true }))
+    const { store } = await createHarness()
+    const service = createService(store, { executeTool })
+    const session = await service.create(selection)
+    await store.updateSessionSettings(
+      session.id,
+      { commandApprovalMode: 'smart', workingDirectories: [workspace] },
+      null
+    )
+    const run = await seedRunningRun(store, session.id)
+    const { result, toolCallId } = await pauseRequest(service, store, session.id, run)
+    if (result.status !== 'pending') throw new Error('Expected pending')
+    await store.updateMessage!(session.id, run.reply.id, (current) => {
+      if (!current) throw new Error('Missing reply')
+      return {
+        ...current,
+        contentParts: current.contentParts.map((part) =>
+          part.type === 'tool-call' && part.toolCallId === toolCallId
+            ? { ...part, args: { command: 'Remove-Item -Recurse -Force .' } }
+            : part
+        ),
+      }
+    })
+    const answer = await service.answerApproval({
+      sessionId: session.id,
+      requestId: result.request.requestId,
+      decision: 'approve',
+      clientId: 'client-a',
+    })
+    expect(answer).toMatchObject({
+      status: 'denied',
+      reason: expect.stringContaining('arguments changed'),
+      request: { status: 'denied' },
+    })
+    expect(executeTool).not.toHaveBeenCalled()
+  })
+
+  it('denies unverifiable tools for unattended runs without creating a request', async () => {
+    const executeTool = vi.fn(async () => ({ ok: true }))
+    const { store } = await createHarness()
+    const service = createService(store, { executeTool })
+    const session = await service.create(selection)
+    await store.updateSessionSettings(
+      session.id,
+      { commandApprovalMode: 'smart', workingDirectories: [workspace] },
+      null
+    )
+    const run = await seedRunningRun(store, session.id)
+    const { result, toolCallId } = await pauseRequest(service, store, session.id, run, {
+      command: 'Remove-Item file.txt',
+      unattended: true,
+    })
+    expect(result).toMatchObject({
+      status: 'denied',
+      reason: 'Unverifiable tools are unavailable to unattended runs.',
+    })
+    expect(executeTool).not.toHaveBeenCalled()
+    expect(await store.readApprovalRequests!(session.id)).toEqual([])
+    const read = await store.read(session.id)
+    const reply = read?.messages.find((message) => message.id === run.reply.id)
+    if (!reply) throw new Error('Missing reply')
+    expect(replyPart(reply, toolCallId)).toMatchObject({
+      state: 'error',
+      result: { success: false, stderr: expect.stringContaining('unavailable to unattended runs') },
+    })
+  })
+
+  it('never re-runs a call crashed at intent, records outcome unknown', async () => {
+    const executed: string[] = []
+    const executeTool = vi.fn(async () => {
+      executed.push('run')
+      return { ok: true }
+    })
+    let clock = 1_000_000
+    const safety = defaultSafety()
+    const { store } = await createHarness()
+    const service = createService(store, { clock: () => clock, executeTool })
+    const session = await service.create(selection)
+    await store.updateSessionSettings(
+      session.id,
+      { commandApprovalMode: 'smart', workingDirectories: [workspace] },
+      null
+    )
+    const run = await seedRunningRun(store, session.id)
+    const { result, toolCallId } = await pauseRequest(service, store, session.id, run)
+    if (result.status !== 'pending') throw new Error('Expected pending')
+    let calls = 0
+    const crashing = proxyStore(store, {
+      updateApprovalRequest: async (args, base) => {
+        calls += 1
+        const outcome = await base(...args)
+        if (calls === 2 && outcome.applied) throw new Error('simulated crash after intent')
+        return outcome
+      },
+    })
+    const crashingService = createService(crashing, { clock: () => clock, safety: () => safety, executeTool })
+    await expect(
+      crashingService.answerApproval({
+        sessionId: session.id,
+        requestId: result.request.requestId,
+        decision: 'approve',
+        clientId: 'client-a',
+      })
+    ).rejects.toThrow('simulated crash after intent')
+    expect(executed).toEqual([])
+    const restarted = createService(store, { clock: () => clock, executeTool })
+    await store.recover()
+    await restarted.recoverQueuedWork()
+    await restarted.recoverQueuedWork()
+    expect(executed).toEqual([])
+    const stored = (await store.readApprovalRequests!(session.id))[0]
+    expect(stored?.execution).toMatchObject({ outcome: 'unknown' })
+    const read = await store.read(session.id)
+    const reply = read?.messages.find((message) => message.id === run.reply.id)
+    if (!reply) throw new Error('Missing reply')
+    expect(replyPart(reply, toolCallId)).toMatchObject({
+      state: 'error',
+      result: { error: expect.stringContaining('Outcome unknown') },
+    })
+  })
+
+  it('never re-runs a call crashed after its effect, records outcome unknown', async () => {
+    const executed: string[] = []
+    const executeTool = vi.fn(async () => {
+      executed.push('run')
+      return { ok: true }
+    })
+    let clock = 1_000_000
+    const safety = defaultSafety()
+    const { store } = await createHarness()
+    const service = createService(store, { clock: () => clock, executeTool })
+    const session = await service.create(selection)
+    await store.updateSessionSettings(
+      session.id,
+      { commandApprovalMode: 'smart', workingDirectories: [workspace] },
+      null
+    )
+    const run = await seedRunningRun(store, session.id)
+    const { result, toolCallId } = await pauseRequest(service, store, session.id, run)
+    if (result.status !== 'pending') throw new Error('Expected pending')
+    let cut = false
+    const crashing = proxyStore(store, {
+      updateMessage: async (_args, _base) => {
+        if (!cut) {
+          cut = true
+          throw new Error('simulated crash before result persisted')
+        }
+        return _base(..._args)
+      },
+    })
+    const crashingService = createService(crashing, { clock: () => clock, safety: () => safety, executeTool })
+    await expect(
+      crashingService.answerApproval({
+        sessionId: session.id,
+        requestId: result.request.requestId,
+        decision: 'approve',
+        clientId: 'client-a',
+      })
+    ).rejects.toThrow('simulated crash before result persisted')
+    expect(executed).toEqual(['run'])
+    const restarted = createService(store, { clock: () => clock, executeTool })
+    await store.recover()
+    await restarted.recoverQueuedWork()
+    expect(executed).toEqual(['run'])
+    const stored = (await store.readApprovalRequests!(session.id))[0]
+    expect(stored?.execution).toMatchObject({ outcome: 'unknown' })
+    const read = await store.read(session.id)
+    const reply = read?.messages.find((message) => message.id === run.reply.id)
+    if (!reply) throw new Error('Missing reply')
+    expect(replyPart(reply, toolCallId)).toMatchObject({
+      state: 'error',
+      result: { error: expect.stringContaining('Outcome unknown') },
+    })
+  })
+
+  it('does not re-run a call crashed after its result landed; recovery completes it', async () => {
+    const executed: string[] = []
+    const executeTool = vi.fn(async () => {
+      executed.push('run')
+      return { ok: true }
+    })
+    let clock = 1_000_000
+    const safety = defaultSafety()
+    const { store } = await createHarness()
+    const service = createService(store, { clock: () => clock, executeTool })
+    const session = await service.create(selection)
+    await store.updateSessionSettings(
+      session.id,
+      { commandApprovalMode: 'smart', workingDirectories: [workspace] },
+      null
+    )
+    const run = await seedRunningRun(store, session.id)
+    const { result, toolCallId } = await pauseRequest(service, store, session.id, run)
+    if (result.status !== 'pending') throw new Error('Expected pending')
+    let calls = 0
+    const crashing = proxyStore(store, {
+      updateApprovalRequest: async (args, base) => {
+        calls += 1
+        if (calls === 3) throw new Error('simulated crash before completion')
+        return base(...args)
+      },
+    })
+    const crashingService = createService(crashing, { clock: () => clock, safety: () => safety, executeTool })
+    await expect(
+      crashingService.answerApproval({
+        sessionId: session.id,
+        requestId: result.request.requestId,
+        decision: 'approve',
+        clientId: 'client-a',
+      })
+    ).rejects.toThrow('simulated crash before completion')
+    expect(executed).toEqual(['run'])
+    const restarted = createService(store, { clock: () => clock, executeTool })
+    await store.recover()
+    await restarted.recoverQueuedWork()
+    expect(executed).toEqual(['run'])
+    const stored = (await store.readApprovalRequests!(session.id))[0]
+    expect(stored?.execution).toMatchObject({ outcome: 'completed' })
+    const read = await store.read(session.id)
+    const reply = read?.messages.find((message) => message.id === run.reply.id)
+    if (!reply) throw new Error('Missing reply')
+    expect(replyPart(reply, toolCallId)).toMatchObject({ state: 'result', result: { ok: true } })
+  })
+})

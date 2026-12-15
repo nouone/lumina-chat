@@ -8,6 +8,7 @@ import type { SessionCompactionOperation } from '@chatbox/core/ports/session-str
 import type { SessionContextRequest, SessionContextSource } from '@chatbox/core/ports/session-context-source'
 import type { SessionHeaderRead } from '@chatbox/core/ports/session-row-repository'
 import type { CompactionQueueEntry } from '@chatbox/core/domain/settings/settings-schema'
+import type { BasicChatApprovalRequest } from '@shared/basic-chat-approvals'
 import type { BasicChatCompactionRun, BasicChatQueueEntry, BasicChatRead, BasicChatRun, BasicChatSession, BasicChatStorage } from '@shared/basic-chat-runs'
 import type { Message, SessionSettings } from '@shared/types'
 
@@ -401,6 +402,81 @@ export class BasicChatSessionRows implements BasicChatStorage {
       if ((settings?.queuedRequests ?? []).length > 0 || (settings?.queuedCompactionRequests ?? []).length > 0) {
         ids.push(sessionId)
       }
+    }
+    return ids
+  }
+
+  async readApprovalRequests(sessionId: string): Promise<BasicChatApprovalRequest[]> {
+    await this.service.initialize()
+    const read = await this.repository.getSessionHeader(sessionId)
+    return read?.header.settings?.approvalRequests ?? []
+  }
+
+  async createApprovalRequest(sessionId: string, request: BasicChatApprovalRequest): Promise<boolean> {
+    await this.service.initialize()
+    let created = false
+    await this.executeWithConflictRetry(sessionId, {
+      type: 'header',
+      updater: (header) => {
+        if (!header) throw new Error('Chat session does not exist')
+        const current = header.settings?.approvalRequests ?? []
+        created = !current.some((existing) => existing.requestId === request.requestId)
+        if (!created) return header
+        return { ...header, settings: { ...header.settings, approvalRequests: [...current, request] } }
+      },
+    })
+    return created
+  }
+
+  async updateApprovalRequest(
+    sessionId: string,
+    requestId: string,
+    update: (request: BasicChatApprovalRequest) => BasicChatApprovalRequest | undefined
+  ): Promise<{ applied: boolean; request?: BasicChatApprovalRequest }> {
+    await this.service.initialize()
+    let applied = false
+    let updated: BasicChatApprovalRequest | undefined
+    await this.executeWithConflictRetry(sessionId, {
+      type: 'header',
+      updater: (header) => {
+        if (!header) throw new Error('Chat session does not exist')
+        applied = false
+        updated = undefined
+        const requests = header.settings?.approvalRequests ?? []
+        const index = requests.findIndex((request) => request.requestId === requestId)
+        if (index < 0) return header
+        const next = update(requests[index])
+        if (!next || next === requests[index]) return header
+        applied = true
+        updated = next
+        const copy = [...requests]
+        copy[index] = next
+        return { ...header, settings: { ...header.settings, approvalRequests: copy } }
+      },
+    })
+    return { applied, ...(updated ? { request: updated } : {}) }
+  }
+
+  async updateMessage(
+    sessionId: string,
+    messageId: string,
+    updater: (message: Message | undefined) => Message
+  ): Promise<void> {
+    await this.service.initialize()
+    // The row service's Message is the persisted core shape; the shared API shape
+    // is the same record.
+    const bridge = ((current: unknown) => updater(current as Message | undefined)) as Parameters<
+      SessionService['updateMessage']
+    >[2]
+    await this.service.updateMessage(sessionId, messageId, bridge)
+  }
+
+  async readApprovalSessionIds(): Promise<string[]> {
+    await this.service.initialize()
+    const ids: string[] = []
+    for (const sessionId of await this.rows.listSessionIds()) {
+      const settings = (await this.repository.getSessionHeader(sessionId))?.header.settings
+      if ((settings?.approvalRequests ?? []).length > 0) ids.push(sessionId)
     }
     return ids
   }

@@ -1,0 +1,91 @@
+import { z } from 'zod'
+import { COMMAND_APPROVAL_MODES } from './types/command-execution'
+
+/** One service-owned deadline is derived from global settings when unsupported. */
+export const DEFAULT_BASIC_CHAT_APPROVAL_TIMEOUT_MS = 4 * 60 * 60_000
+
+export const BasicChatApprovalUiPayloadSchema = z.discriminatedUnion('type', [
+  z.object({
+    type: z.literal('user_exec_approval'),
+    command: z.string(),
+    explanation: z.string().optional(),
+    explanationError: z.boolean().optional(),
+    workdir: z.string().optional(),
+  }),
+  z.object({
+    type: z.literal('command_escalation_approval'),
+    command: z.string(),
+    retryOf: z.string(),
+    justification: z.string(),
+    workdir: z.string(),
+  }),
+  z.object({
+    type: z.literal('file_mutation_approval'),
+    title: z.string(),
+    preview: z.string(),
+    stats: z
+      .object({
+        mode: z.enum(['write', 'edit']),
+        edits: z.number().optional(),
+        addedLines: z.number(),
+        removedLines: z.number(),
+        approximate: z.boolean().optional(),
+      })
+      .optional(),
+    editPreview: z
+      .object({ version: z.string(), diffTruncated: z.boolean().optional() })
+      .optional(),
+  }),
+])
+
+export type BasicChatApprovalUiPayload = z.infer<typeof BasicChatApprovalUiPayloadSchema>
+
+const SafetyListsSchema = z.object({
+  blockedSites: z.array(z.string()),
+  protectedFolders: z.array(z.string()),
+  alwaysAskCommands: z.array(z.string()),
+})
+
+/** The session policy context the decision was made against. */
+export const BasicChatApprovalPolicyContextSchema = z.object({
+  approvalMode: z.enum(COMMAND_APPROVAL_MODES),
+  workingDirectories: z.array(z.string()),
+  safety: SafetyListsSchema,
+})
+
+export type BasicChatApprovalPolicyContext = z.infer<typeof BasicChatApprovalPolicyContextSchema>
+
+export const BasicChatApprovalExecutionSchema = z.object({
+  /** Recorded before the tool is invoked; a restart never re-runs without a known outcome. */
+  intentAt: z.number(),
+  completedAt: z.number().optional(),
+  outcome: z.enum(['completed', 'failed', 'unknown']).optional(),
+})
+
+export type BasicChatApprovalExecution = z.infer<typeof BasicChatApprovalExecutionSchema>
+
+export const BasicChatApprovalRequestSchema = z.object({
+  requestId: z.string(),
+  sessionId: z.string(),
+  runId: z.string(),
+  replyMessageId: z.string(),
+  toolCallId: z.string(),
+  toolName: z.string(),
+  /** Canonical working directory the reviewed call is bound to. */
+  workingDirectory: z.string(),
+  argumentsDigest: z.string(),
+  uiPayload: BasicChatApprovalUiPayloadSchema,
+  policy: BasicChatApprovalPolicyContextSchema,
+  status: z.enum(['pending', 'approved', 'denied', 'expired']),
+  createdAt: z.number(),
+  expiresAt: z.number(),
+  answeredBy: z.string().optional(),
+  resolvedAt: z.number().optional(),
+  resolutionReason: z.string().optional(),
+  execution: BasicChatApprovalExecutionSchema.optional(),
+})
+
+export type BasicChatApprovalRequest = z.infer<typeof BasicChatApprovalRequestSchema>
+
+export const BasicChatApprovalDecisionSchema = z.enum(['approve', 'deny'])
+export type BasicChatApprovalDecision = z.infer<typeof BasicChatApprovalDecisionSchema>

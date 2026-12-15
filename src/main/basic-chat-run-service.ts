@@ -9,6 +9,12 @@ import {
   type RequestOverheadTokens,
 } from '@chatbox/core/application/context'
 import {
+  BasicChatApprovalDecisionSchema,
+  BasicChatApprovalUiPayloadSchema,
+  type BasicChatApprovalRequest,
+  type BasicChatApprovalUiPayload,
+} from '@shared/basic-chat-approvals'
+import {
   FALLBACK_CONTEXT_WINDOW_TOKENS,
   getCompactionBudget,
   OUTPUT_RESERVE_TOKENS,
@@ -55,7 +61,20 @@ import { createMessage, type Message, type MessageContentParts, type SessionHead
 import { getMessageText } from '@shared/utils/message'
 import type { ModelMessage, ToolSet } from 'ai'
 import { z } from 'zod'
+import {
+  approvalArgumentsDigest,
+  approvalDeniedResult,
+  approvalPolicyContext,
+  approvalPolicyDrift,
+  approvalTimeoutMs,
+  approvalUiPayload,
+  canonicalWorkingDirectory,
+  findPausedToolPart,
+  resolveApprovalWorkingDirectory,
+  type BasicChatApprovalOptions,
+} from './basic-chat-approval'
 import type { BasicChatPromptPreparation, BasicChatPromptPreparationInput } from './basic-chat-prompt-preparation'
+import { evaluateMainHostToolAdmission } from './tool-policy'
 import { registerBasicChatSteeringConsumer } from './basic-chat-steering'
 
 const readId = z
@@ -133,6 +152,29 @@ const queueMigrationItemSchema = z.union([
     })
     .passthrough(),
 ])
+const toolCallAdmissionSchema = z
+  .object({
+    sessionId: sessionIdSchema,
+    runId: z.string().min(1).max(256),
+    replyMessageId: z.string().min(1).max(256),
+    toolCallId: z.string().min(1).max(256),
+    toolName: z.string().min(1).max(256),
+    args: z.record(z.string(), z.unknown()),
+    workingDirectory: z.string().max(4096).optional(),
+    unattended: z.boolean().optional(),
+    tainted: z.boolean().optional(),
+    uiPayload: BasicChatApprovalUiPayloadSchema.optional(),
+  })
+  .strict()
+const approvalAnswerSchema = z
+  .object({
+    sessionId: sessionIdSchema,
+    requestId: z.string().min(1).max(256),
+    decision: BasicChatApprovalDecisionSchema,
+    clientId: z.string().trim().min(1).max(256),
+  })
+  .strict()
+const approvalReadSchema = z.object({ sessionId: sessionIdSchema }).strict()
 const queueMigrationCommandSchema = z.object({
   sessionId: sessionIdSchema,
   items: z.array(queueMigrationItemSchema).max(200),
@@ -234,6 +276,18 @@ interface BasicChatProvider {
   concurrency: number
 }
 
+export type BasicChatToolCallResult =
+  | { status: 'allowed' }
+  | { status: 'denied'; reason: string }
+  | { status: 'pending'; request: BasicChatApprovalRequest }
+  | { status: 'conflict'; request: BasicChatApprovalRequest }
+
+export type BasicChatApprovalAnswerResult =
+  | { status: 'approved'; request: BasicChatApprovalRequest; result?: unknown; error?: string }
+  | { status: 'denied'; request: BasicChatApprovalRequest; reason?: string }
+  | { status: 'expired'; request: BasicChatApprovalRequest }
+  | { status: 'conflict'; request: BasicChatApprovalRequest }
+
 export class BasicChatRunService {
   private readonly active = new Map<string, AbortController>()
 
@@ -265,8 +319,14 @@ export class BasicChatRunService {
      * tracked runs. Absent in tests and headless hosts.
      */
     private readonly mirrorRun?: (event: BasicChatRunMirrorEvent) => void,
-    private readonly mirrorCompaction?: (event: BasicChatCompactionMirrorEvent) => void
+    private readonly mirrorCompaction?: (event: BasicChatCompactionMirrorEvent) => void,
+    /** Main-side admission/safety/clock and the tool executor seam. */
+    private readonly approvals?: BasicChatApprovalOptions
   ) {}
+
+  private approvalNow(): number {
+    return this.approvals?.now?.() ?? Date.now()
+  }
 
   private compaction?: CompactionService
   private readonly restoredBaselines = new Set<string>()
@@ -305,6 +365,7 @@ export class BasicChatRunService {
    * again, and an item whose admission already landed resumes idempotently.
    */
   async recoverQueuedWork(): Promise<void> {
+    await this.recoverApprovals()
     for (const sessionId of await this.store.readQueuedSessionIds()) {
       // A session whose localStorage queue is being migrated must not start
       // draining until that migration has fully written; the migration reschedules
@@ -389,6 +450,581 @@ export class BasicChatRunService {
       // The batch write settled (or failed without writing anything): recovery
       // and enqueue may now drain this session.
       this.scheduleDrain(sessionId)
+    }
+  }
+
+  /**
+   * Main-side tool-call admission for one attempt. Creates a durable pending
+   * request and a paused projection without holding a promise or permit, denies
+   * refused calls (including unattended unverifiable tools) without creating a
+   * request, and reports policy-allowed calls for the caller to execute.
+   */
+  async requestToolCall(raw: unknown): Promise<BasicChatToolCallResult> {
+    const command = toolCallAdmissionSchema.parse(raw)
+    if (!this.approvals) throw new Error('Main tool admission is not configured')
+    const safety = this.approvals.readSafetyLists()
+    const read = await this.readSession(command.sessionId)
+    if (!read) throw new Error('Chat session does not exist')
+    const run = read.session.runs.find((candidate) => candidate.id === command.runId)
+    if (!run) throw new Error('Chat run does not exist')
+    if (run.reply.id !== command.replyMessageId) throw new Error('Chat reply does not match the run')
+    if (run.status !== 'running' && run.status !== 'waiting') throw new Error('Chat run is not active')
+    const settings = read.settings ?? {}
+    const workingDirectory = resolveApprovalWorkingDirectory(command, settings)
+    const policy = approvalPolicyContext(settings, safety)
+    let payload: BasicChatApprovalUiPayload | undefined
+    const uiPayload = (): BasicChatApprovalUiPayload => {
+      if (payload) return payload
+      if (command.uiPayload) return (payload = command.uiPayload)
+      try {
+        return (payload = approvalUiPayload(command.toolName, command.args, workingDirectory))
+      } catch {
+        return (payload = {
+          type: 'user_exec_approval',
+          command: typeof command.args.command === 'string' ? command.args.command : '',
+          workdir: workingDirectory,
+        })
+      }
+    }
+    const decision = evaluateMainHostToolAdmission({
+      toolName: command.toolName,
+      args: command.args,
+      safety,
+      approvalMode: policy.approvalMode,
+      tainted: command.tainted ?? false,
+      unattended: command.unattended ?? false,
+      approved: false,
+    })
+    if (decision.outcome === 'denied') {
+      const reason = decision.reason ?? 'The call was denied by policy.'
+      await this.projectResolvedToolCall(command.sessionId, command.replyMessageId, {
+        toolCallId: command.toolCallId,
+        toolName: command.toolName,
+        args: command.args,
+        result: approvalDeniedResult(uiPayload(), reason),
+      })
+      return { status: 'denied', reason }
+    }
+    if (decision.outcome !== 'approval-required') return { status: 'allowed' }
+    const existing = (
+      await this.store.readApprovalRequests?.(command.sessionId)
+    )?.find(
+      (request) =>
+        request.replyMessageId === command.replyMessageId && request.toolCallId === command.toolCallId
+    )
+    if (existing) {
+      if (existing.status === 'pending') {
+        await this.projectPausedToolCall(command.sessionId, command.replyMessageId, existing, command.args, command.toolName)
+        return { status: 'pending', request: existing }
+      }
+      return { status: 'conflict', request: existing }
+    }
+    if (!this.store.createApprovalRequest) throw new Error('Approval request storage is unavailable')
+    const now = this.approvalNow()
+    const request: BasicChatApprovalRequest = {
+      requestId: randomUUID(),
+      sessionId: command.sessionId,
+      runId: command.runId,
+      replyMessageId: command.replyMessageId,
+      toolCallId: command.toolCallId,
+      toolName: command.toolName,
+      workingDirectory,
+      argumentsDigest: approvalArgumentsDigest(command.args),
+      uiPayload: uiPayload(),
+      policy,
+      status: 'pending',
+      createdAt: now,
+      expiresAt: now + approvalTimeoutMs(this.readGlobalSettings?.()),
+    }
+    const created = await this.store.createApprovalRequest(command.sessionId, request)
+    if (!created) {
+      const raced = (
+        await this.store.readApprovalRequests?.(command.sessionId)
+      )?.find((candidate) => candidate.replyMessageId === command.replyMessageId && candidate.toolCallId === command.toolCallId)
+      if (!raced) throw new Error('Approval request could not be created')
+      return raced.status === 'pending'
+        ? { status: 'pending', request: raced }
+        : { status: 'conflict', request: raced }
+    }
+    await this.projectPausedToolCall(command.sessionId, command.replyMessageId, request, command.args, command.toolName)
+    return { status: 'pending', request }
+  }
+
+  /**
+   * Answers a persisted approval request. The conditional pending transition,
+   * expiry and binding revalidation run under the session lock so the first
+   * answer wins and a second answer receives the resolved state as a conflict.
+   */
+  async answerApproval(raw: unknown): Promise<BasicChatApprovalAnswerResult> {
+    const command = approvalAnswerSchema.parse(raw)
+    const approvals = this.approvals
+    if (!approvals) throw new Error('Main tool admission is not configured')
+    if (!this.store.updateApprovalRequest) throw new Error('Approval request storage is unavailable')
+    return withSessionGenerationLock(command.sessionId, async () => {
+      const now = this.approvalNow()
+      const read = await this.readSession(command.sessionId)
+      if (!read) throw new Error('Chat session does not exist')
+      const request = (read.settings.approvalRequests ?? []).find(
+        (candidate) => candidate.requestId === command.requestId
+      )
+      if (!request) throw new Error('Approval request does not exist')
+      if (request.status !== 'pending') return { status: 'conflict', request }
+      if (request.expiresAt <= now) {
+        const expired = await this.transitionApproval(command.sessionId, request.requestId, (current) =>
+          current.status === 'pending' && current.expiresAt <= now
+            ? { ...current, status: 'expired', resolvedAt: now, resolutionReason: 'expired' }
+            : undefined
+        )
+        if (!expired) {
+          return {
+            status: 'conflict',
+            request: (await this.findApprovalRequest(command.sessionId, request.requestId)) ?? request,
+          }
+        }
+        await this.projectResolvedApproval(command.sessionId, expired, { expired: true })
+        return { status: 'expired', request: expired }
+      }
+      if (command.decision === 'deny') {
+        const denied = await this.transitionApproval(command.sessionId, request.requestId, (current) =>
+          current.status === 'pending'
+            ? { ...current, status: 'denied', answeredBy: command.clientId, resolvedAt: now }
+            : undefined
+        )
+        if (!denied) {
+          return {
+            status: 'conflict',
+            request: (await this.findApprovalRequest(command.sessionId, request.requestId)) ?? request,
+          }
+        }
+        await this.projectResolvedApproval(command.sessionId, denied)
+        return { status: 'denied', request: denied }
+      }
+      const safety = approvals.readSafetyLists()
+      const currentPolicy = approvalPolicyContext(read.settings ?? {}, safety)
+      const drift = approvalPolicyDrift(request.policy, currentPolicy)
+      if (drift) {
+        return await this.invalidateApproval(
+          command.sessionId,
+          request,
+          command.clientId,
+          `Approval is no longer valid because ${drift}.`
+        )
+      }
+      const message = read.messages.find((candidate) => candidate.id === request.replyMessageId)
+      const part = message && findPausedToolPart(message, request.toolCallId)
+      if (!part || part.toolName !== request.toolName || part.state !== 'paused') {
+        return await this.invalidateApproval(
+          command.sessionId,
+          request,
+          command.clientId,
+          'Approval is no longer valid because the reviewed tool call is no longer available.'
+        )
+      }
+      const args = part.args
+      if (!args || typeof args !== 'object' || Array.isArray(args)) {
+        return await this.invalidateApproval(
+          command.sessionId,
+          request,
+          command.clientId,
+          'Approval is no longer valid because the reviewed tool arguments changed.'
+        )
+      }
+      const partArgs = args as Record<string, unknown>
+      if (approvalArgumentsDigest(partArgs) !== request.argumentsDigest) {
+        return await this.invalidateApproval(
+          command.sessionId,
+          request,
+          command.clientId,
+          'Approval is no longer valid because the reviewed tool arguments changed.'
+        )
+      }
+      const partDirectory =
+        typeof partArgs.workdir === 'string' && partArgs.workdir.trim()
+          ? canonicalWorkingDirectory(partArgs.workdir)
+          : request.workingDirectory
+      if (partDirectory !== request.workingDirectory) {
+        return await this.invalidateApproval(
+          command.sessionId,
+          request,
+          command.clientId,
+          'Approval is no longer valid because the working directory changed.'
+        )
+      }
+      const policyCheck = evaluateMainHostToolAdmission({
+        toolName: request.toolName,
+        args: partArgs,
+        safety,
+        approvalMode: currentPolicy.approvalMode,
+        tainted: false,
+        unattended: false,
+        approved: false,
+      })
+      if (policyCheck.outcome === 'denied') {
+        return await this.invalidateApproval(
+          command.sessionId,
+          request,
+          command.clientId,
+          policyCheck.reason ?? 'The policy no longer allows this call.'
+        )
+      }
+      const approved = await this.transitionApproval(command.sessionId, request.requestId, (current) =>
+        current.status === 'pending'
+          ? { ...current, status: 'approved', answeredBy: command.clientId, resolvedAt: now }
+          : undefined
+      )
+      if (!approved) {
+        return {
+          status: 'conflict',
+          request: (await this.findApprovalRequest(command.sessionId, request.requestId)) ?? request,
+        }
+      }
+      if (!this.store.updateApprovalRequest) throw new Error('Approval request storage is unavailable')
+      const intent = await this.store.updateApprovalRequest(command.sessionId, request.requestId, (current) =>
+        current.status === 'approved' && !current.execution
+          ? { ...current, execution: { intentAt: now } }
+          : undefined
+      )
+      if (!intent.applied || !intent.request) {
+        return {
+          status: 'conflict',
+          request: (await this.findApprovalRequest(command.sessionId, request.requestId)) ?? approved,
+        }
+      }
+      const intentRequest = intent.request
+      let result: unknown
+      try {
+        if (!approvals.executeTool) throw new Error('Tool execution is unavailable.')
+        result = await approvals.executeTool({
+          sessionId: command.sessionId,
+          runId: request.runId,
+          replyMessageId: request.replyMessageId,
+          toolCallId: request.toolCallId,
+          toolName: request.toolName,
+          args: partArgs,
+          workingDirectory: request.workingDirectory,
+        })
+      } catch (error) {
+        const reason = error instanceof Error ? error.message : String(error)
+        await this.projectResolvedApproval(command.sessionId, approved, { reason, error: true })
+        const completed = await this.completeExecution(command.sessionId, request.requestId, 'failed')
+        return { status: 'approved', request: completed ?? intentRequest, error: reason }
+      }
+      await this.projectToolCallResult(command.sessionId, approved, result)
+      const completed = await this.completeExecution(command.sessionId, request.requestId, 'completed')
+      return { status: 'approved', request: completed ?? intentRequest, result }
+    })
+  }
+
+  /** Reads a session's approval requests, evaluating expiry first. */
+  async readApprovals(raw: unknown): Promise<BasicChatApprovalRequest[]> {
+    const command = approvalReadSchema.parse(raw)
+    if (!this.store.readApprovalRequests) throw new Error('Approval request storage is unavailable')
+    const now = this.approvalNow()
+    for (const request of await this.store.readApprovalRequests(command.sessionId)) {
+      if (request.status !== 'pending' || request.expiresAt > now) continue
+      if (!this.store.updateApprovalRequest) throw new Error('Approval request storage is unavailable')
+      const expired = await this.transitionApproval(command.sessionId, request.requestId, (current) =>
+        current.status === 'pending' && current.expiresAt <= now
+          ? { ...current, status: 'expired', resolvedAt: now, resolutionReason: 'expired' }
+          : undefined
+      )
+      if (expired) await this.projectResolvedApproval(command.sessionId, expired, { expired: true })
+    }
+    return await this.store.readApprovalRequests(command.sessionId)
+  }
+
+  /** Restart recovery: expiry, projection reconciliation and unknown-outcome review. */
+  async recoverApprovals(): Promise<void> {
+    if (!this.store.readApprovalSessionIds) return
+    for (const sessionId of await this.store.readApprovalSessionIds()) {
+      await withSessionGenerationLock(sessionId, () => this.reconcileApprovalSession(sessionId))
+    }
+  }
+
+  private async reconcileApprovalSession(sessionId: string): Promise<void> {
+    const read = await this.readSession(sessionId)
+    if (!read) return
+    const now = this.approvalNow()
+    for (const request of read.settings.approvalRequests ?? []) {
+      if (request.status === 'pending') {
+        if (request.expiresAt <= now) {
+          const expired = await this.transitionApproval(sessionId, request.requestId, (current) =>
+            current.status === 'pending' && current.expiresAt <= now
+              ? { ...current, status: 'expired', resolvedAt: now, resolutionReason: 'expired' }
+              : undefined
+          )
+          if (expired) await this.projectResolvedApproval(sessionId, expired, { expired: true })
+          continue
+        }
+        const message = read.messages.find((candidate) => candidate.id === request.replyMessageId)
+        const part = message && findPausedToolPart(message, request.toolCallId)
+        if (message && part?.state === 'paused') continue
+        if (message && part) {
+          await this.projectPausedToolCall(
+            sessionId,
+            request.replyMessageId,
+            request,
+            part.args as Record<string, unknown> | undefined,
+            request.toolName
+          )
+        }
+        continue
+      }
+      if (request.status === 'approved' && !request.execution?.outcome) {
+        const message = read.messages.find((candidate) => candidate.id === request.replyMessageId)
+        const part = message && findPausedToolPart(message, request.toolCallId)
+        if (part?.state === 'result' && part.pauseReason === undefined) {
+          await this.completeExecution(sessionId, request.requestId, 'completed')
+          continue
+        }
+        if (part?.state === 'error' && part.pauseReason === undefined) {
+          await this.completeExecution(sessionId, request.requestId, 'failed')
+          continue
+        }
+        if (!this.store.updateApprovalRequest) throw new Error('Approval request storage is unavailable')
+        const unknown = await this.store.updateApprovalRequest(sessionId, request.requestId, (current) =>
+          current.status === 'approved' && !current.execution?.outcome
+            ? {
+                ...current,
+                execution: {
+                  intentAt: current.execution?.intentAt ?? now,
+                  completedAt: now,
+                  outcome: 'unknown',
+                },
+              }
+            : undefined
+        )
+        if (unknown.applied && unknown.request) {
+          await this.projectUnknownOutcome(sessionId, unknown.request)
+        }
+        continue
+      }
+      if (request.status === 'denied' || request.status === 'expired') {
+        const message = read.messages.find((candidate) => candidate.id === request.replyMessageId)
+        const part = message && findPausedToolPart(message, request.toolCallId)
+        if (part?.state === 'paused') {
+          await this.projectResolvedApproval(sessionId, request, { expired: request.status === 'expired' })
+        }
+        continue
+      }
+      if (request.status === 'approved' && request.execution?.outcome === 'unknown') {
+        await this.projectUnknownOutcome(sessionId, request)
+      }
+    }
+  }
+
+  private async findApprovalRequest(
+    sessionId: string,
+    requestId: string
+  ): Promise<BasicChatApprovalRequest | undefined> {
+    return (await this.store.readApprovalRequests?.(sessionId))?.find((request) => request.requestId === requestId)
+  }
+
+  private async transitionApproval(
+    sessionId: string,
+    requestId: string,
+    update: (request: BasicChatApprovalRequest) => BasicChatApprovalRequest | undefined
+  ): Promise<BasicChatApprovalRequest | undefined> {
+    if (!this.store.updateApprovalRequest) throw new Error('Approval request storage is unavailable')
+    const result = await this.store.updateApprovalRequest(sessionId, requestId, update)
+    return result.applied ? result.request : undefined
+  }
+
+  private async completeExecution(
+    sessionId: string,
+    requestId: string,
+    outcome: 'completed' | 'failed'
+  ): Promise<BasicChatApprovalRequest | undefined> {
+    const now = this.approvalNow()
+    const result = await this.store.updateApprovalRequest?.(sessionId, requestId, (current) =>
+      current.execution && !current.execution.outcome
+        ? { ...current, execution: { ...current.execution, completedAt: now, outcome } }
+        : undefined
+    )
+    return result?.applied ? result.request : undefined
+  }
+
+  private async invalidateApproval(
+    sessionId: string,
+    request: BasicChatApprovalRequest,
+    clientId: string,
+    reason: string
+  ): Promise<BasicChatApprovalAnswerResult> {
+    const now = this.approvalNow()
+    const denied = await this.transitionApproval(sessionId, request.requestId, (current) =>
+      current.status === 'pending'
+        ? {
+            ...current,
+            status: 'denied',
+            answeredBy: clientId,
+            resolvedAt: now,
+            resolutionReason: reason,
+          }
+        : undefined
+    )
+    if (!denied) {
+      return {
+        status: 'conflict',
+        request: (await this.findApprovalRequest(sessionId, request.requestId)) ?? request,
+      }
+    }
+    await this.projectResolvedApproval(sessionId, denied, { reason })
+    return { status: 'denied', request: denied, reason }
+  }
+
+  private async projectPausedToolCall(
+    sessionId: string,
+    replyMessageId: string,
+    request: BasicChatApprovalRequest,
+    args: Record<string, unknown> | undefined,
+    toolName: string
+  ): Promise<void> {
+    await this.updateReplyMessage(sessionId, replyMessageId, (current) => {
+      const part = findPausedToolPart(current, request.toolCallId)
+      const argsValue = args ?? (part?.args as Record<string, unknown> | undefined)
+      if (part?.state === 'paused' && JSON.stringify(part.pauseReason) === JSON.stringify(request.uiPayload)) {
+        return this.withWaitingProjection(current)
+      }
+      return this.withWaitingProjection(
+        this.upsertToolCallPart(current, {
+          toolCallId: request.toolCallId,
+          toolName: typeof part?.toolName === 'string' ? part.toolName : toolName,
+          args: argsValue,
+          state: 'paused',
+          pauseReason: request.uiPayload,
+          result: undefined,
+          startTime: undefined,
+          duration: undefined,
+        })
+      )
+    })
+  }
+
+  private async projectResolvedApproval(
+    sessionId: string,
+    request: BasicChatApprovalRequest,
+    options: { expired?: boolean; reason?: string; error?: boolean } = {}
+  ): Promise<void> {
+    const result = options.error
+      ? { error: options.reason ?? 'Tool execution failed.' }
+      : approvalDeniedResult(request.uiPayload, options.expired ? undefined : options.reason, options.expired === true)
+    await this.projectResolvedToolCall(sessionId, request.replyMessageId, {
+      toolCallId: request.toolCallId,
+      toolName: request.toolName,
+      result,
+    })
+  }
+
+  private async projectUnknownOutcome(sessionId: string, request: BasicChatApprovalRequest): Promise<void> {
+    await this.projectResolvedToolCall(sessionId, request.replyMessageId, {
+      toolCallId: request.toolCallId,
+      toolName: request.toolName,
+      result: { error: 'Outcome unknown. The tool may have run before the app restarted.' },
+    })
+  }
+
+  private async projectToolCallResult(
+    sessionId: string,
+    request: BasicChatApprovalRequest,
+    result: unknown
+  ): Promise<void> {
+    await this.projectResolvedToolCall(sessionId, request.replyMessageId, {
+      toolCallId: request.toolCallId,
+      toolName: request.toolName,
+      result,
+      state: 'result',
+    })
+  }
+
+  private async projectResolvedToolCall(
+    sessionId: string,
+    replyMessageId: string,
+    input: {
+      toolCallId: string
+      toolName: string
+      args?: Record<string, unknown>
+      result: unknown
+      state?: 'result' | 'error'
+    }
+  ): Promise<void> {
+    await this.updateReplyMessage(sessionId, replyMessageId, (current) =>
+      this.withResolvedProjection(
+        this.upsertToolCallPart(current, {
+          toolCallId: input.toolCallId,
+          toolName: input.toolName,
+          args: input.args ?? (findPausedToolPart(current, input.toolCallId)?.args as Record<string, unknown> | undefined),
+          state: input.state ?? 'error',
+          pauseReason: undefined,
+          result: input.result,
+          duration: undefined,
+        })
+      )
+    )
+  }
+
+  private async updateReplyMessage(
+    sessionId: string,
+    messageId: string,
+    updater: (message: import('@shared/types').Message) => import('@shared/types').Message
+  ): Promise<void> {
+    if (!this.store.updateMessage) throw new Error('Approval projection storage is unavailable')
+    await this.store.updateMessage(sessionId, messageId, (current) => {
+      if (!current) throw new Error('Chat reply message does not exist')
+      return updater(current as import('@shared/types').Message)
+    })
+  }
+
+  private upsertToolCallPart(
+    message: import('@shared/types').Message,
+    patch: {
+      toolCallId: string
+      toolName: string
+      args?: Record<string, unknown>
+      state: 'paused' | 'result' | 'error'
+      pauseReason?: BasicChatApprovalUiPayload
+      result?: unknown
+      startTime?: number
+      duration?: number
+    }
+  ): import('@shared/types').Message {
+    const contentParts = [...message.contentParts]
+    const index = contentParts.findIndex(
+      (part) => part.type === 'tool-call' && part.toolCallId === patch.toolCallId
+    )
+    const existing = index >= 0 ? (contentParts[index] as Extract<(typeof contentParts)[number], { type: 'tool-call' }>) : undefined
+    const nextPart = {
+      ...(existing ?? {}),
+      type: 'tool-call' as const,
+      toolCallId: patch.toolCallId,
+      toolName: existing?.toolName ?? patch.toolName,
+      ...(patch.args !== undefined ? { args: patch.args } : existing?.args !== undefined ? { args: existing.args } : {}),
+      state: patch.state,
+      ...(patch.pauseReason !== undefined ? { pauseReason: patch.pauseReason } : { pauseReason: undefined }),
+      ...(patch.result !== undefined ? { result: patch.result } : { result: undefined }),
+      ...(patch.startTime !== undefined ? { startTime: patch.startTime } : { startTime: undefined }),
+      ...(patch.duration !== undefined ? { duration: patch.duration } : {}),
+    }
+    if (index >= 0) contentParts[index] = nextPart
+    else contentParts.push(nextPart)
+    return { ...message, contentParts } as import('@shared/types').Message
+  }
+
+  private withWaitingProjection(message: import('@shared/types').Message): import('@shared/types').Message {
+    return {
+      ...message,
+      generating: false,
+      finishReason: 'tool-call-paused',
+      status: [],
+      ...(message.basicChatRun ? { basicChatRun: { ...message.basicChatRun, status: 'waiting' as const } } : {}),
+    }
+  }
+
+  private withResolvedProjection(message: import('@shared/types').Message): import('@shared/types').Message {
+    return {
+      ...message,
+      generating: false,
+      finishReason: undefined,
+      ...(message.basicChatRun ? { basicChatRun: { ...message.basicChatRun, status: 'interrupted' as const } } : {}),
     }
   }
 
