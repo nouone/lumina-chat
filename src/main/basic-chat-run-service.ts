@@ -52,11 +52,13 @@ import type {
 } from '@shared/basic-chat-runs'
 import { MAX_QUEUED_BASIC_CHAT_REQUESTS } from '@shared/basic-chat-runs'
 import type { InferenceScheduler } from '@shared/inference/local-scheduler'
+import { MAIN_HOST_FILE_READ_TOOLS, mainHostToolDefinitions, runCommandShell } from '@shared/main-host-tools'
 import { getRegistryModelMeta } from '@shared/model-registry/enrich'
 import type { ModelInterface } from '@shared/models/types'
 import { subscriptionProviderId } from '@shared/oauth/chatgpt-subscription-shared'
 import { summarizeConversation } from '@shared/prompts'
 import { estimateTokens } from '@shared/token-estimation/tokenizer'
+import { resolveCommandApprovalMode } from '@shared/types/command-execution'
 import { createMessage, type Message, type MessageContentParts, type SessionHeader, type SessionPromptContextSnapshot, type SessionSettings, type Settings } from '@shared/types'
 import { getMessageText } from '@shared/utils/message'
 import type { ModelMessage, ToolSet } from 'ai'
@@ -160,6 +162,7 @@ const toolCallAdmissionSchema = z
     toolCallId: z.string().min(1).max(256),
     toolName: z.string().min(1).max(256),
     args: z.record(z.string(), z.unknown()),
+    stepIndex: z.number().int().min(0).optional(),
     workingDirectory: z.string().max(4096).optional(),
     unattended: z.boolean().optional(),
     tainted: z.boolean().optional(),
@@ -238,6 +241,8 @@ const auxiliaryCommandSchema = z
 const RETRY_DELAY_MS = 1_000
 const MAX_RETRY_DELAY_MS = 30_000
 const MAX_QUEUED_DELIVERY_ATTEMPTS = 10
+// Upper bound on provider steps in one main-host work-mode tool turn.
+const MAIN_HOST_MAX_TOOL_STEPS = 25
 
 const auxiliaryPriority: Record<BasicChatAuxiliaryPurpose, 'interactive' | 'scheduled'> = {
   autoTitle: 'interactive',
@@ -260,6 +265,36 @@ const imagePaintCommandSchema = z
   })
   .strict()
 
+function runCommandShellForPlatform() {
+  return runCommandShell(process.platform)
+}
+
+function toToolJsonValue(value: unknown): unknown {
+  try {
+    return JSON.parse(JSON.stringify(value ?? null))
+  } catch {
+    return null
+  }
+}
+
+function toolResultOutput(part: { state?: unknown; result?: unknown }) {
+  if (part.state === 'error') {
+    const record = part.result as { error?: unknown; stderr?: unknown } | undefined
+    const text =
+      typeof record?.error === 'string'
+        ? record.error
+        : typeof record?.stderr === 'string'
+          ? record.stderr
+          : JSON.stringify(toToolJsonValue(part.result))
+    return { type: 'error-text' as const, value: text }
+  }
+  return { type: 'json' as const, value: toToolJsonValue(part.result) }
+}
+
+function toolCallInput(value: unknown): unknown {
+  return value && typeof value === 'object' && !Array.isArray(value) ? toToolJsonValue(value) : {}
+}
+
 function buildAuxiliaryTools(tools: NonNullable<BasicChatAuxiliaryCommand['tools']>): ToolSet {
   const toolset: ToolSet = {}
   for (const tool of tools) {
@@ -278,7 +313,7 @@ interface BasicChatProvider {
 
 export type BasicChatToolCallResult =
   | { status: 'allowed' }
-  | { status: 'denied'; reason: string }
+  | { status: 'denied'; reason: string; result?: unknown }
   | { status: 'pending'; request: BasicChatApprovalRequest }
   | { status: 'conflict'; request: BasicChatApprovalRequest }
 
@@ -366,6 +401,14 @@ export class BasicChatRunService {
    */
   async recoverQueuedWork(): Promise<void> {
     await this.recoverApprovals()
+    // Interrupted main-host loop calls left in the live `call` state have an
+    // unknown outcome after a crash; project them without re-running anything.
+    for (const sessionId of (await this.store.readSessionIds?.()) ?? []) {
+      await withSessionGenerationLock(sessionId, async () => {
+        const interrupted = await this.readSession(sessionId)
+        if (interrupted) await this.reconcileInterruptedMainHostTools(sessionId, interrupted)
+      })
+    }
     for (const sessionId of await this.store.readQueuedSessionIds()) {
       // A session whose localStorage queue is being migrated must not start
       // draining until that migration has fully written; the migration reschedules
@@ -461,6 +504,13 @@ export class BasicChatRunService {
    */
   async requestToolCall(raw: unknown): Promise<BasicChatToolCallResult> {
     const command = toolCallAdmissionSchema.parse(raw)
+    return await this.admitToolCall(command)
+  }
+
+  private async admitToolCall(
+    command: z.infer<typeof toolCallAdmissionSchema>,
+    options: { active?: boolean } = {}
+  ): Promise<BasicChatToolCallResult> {
     if (!this.approvals) throw new Error('Main tool admission is not configured')
     const safety = this.approvals.readSafetyLists()
     const read = await this.readSession(command.sessionId)
@@ -477,7 +527,11 @@ export class BasicChatRunService {
       if (payload) return payload
       if (command.uiPayload) return (payload = command.uiPayload)
       try {
-        return (payload = approvalUiPayload(command.toolName, command.args, workingDirectory))
+        return (payload = approvalUiPayload(command.toolName, command.args, workingDirectory, {
+          sessionId: command.sessionId,
+          shell: runCommandShellForPlatform(),
+          ...(this.approvals?.resolveCommandRetry ? { resolveCommandRetry: this.approvals.resolveCommandRetry } : {}),
+        }))
       } catch {
         return (payload = {
           type: 'user_exec_approval',
@@ -495,17 +549,65 @@ export class BasicChatRunService {
       unattended: command.unattended ?? false,
       approved: false,
     })
-    if (decision.outcome === 'denied') {
-      const reason = decision.reason ?? 'The call was denied by policy.'
+    const refuse = async (result: unknown, state: 'error' | 'result' = 'error'): Promise<void> => {
+      if (options.active) {
+        await this.recordToolCallOutcome(command.sessionId, command.replyMessageId, {
+          toolCallId: command.toolCallId,
+          toolName: command.toolName,
+          args: command.args,
+          result,
+          state,
+        })
+        return
+      }
       await this.projectResolvedToolCall(command.sessionId, command.replyMessageId, {
         toolCallId: command.toolCallId,
         toolName: command.toolName,
         args: command.args,
-        result: approvalDeniedResult(uiPayload(), reason),
+        result,
+        state,
       })
-      return { status: 'denied', reason }
     }
-    if (decision.outcome !== 'approval-required') return { status: 'allowed' }
+    if (decision.outcome === 'denied') {
+      const reason = decision.reason ?? 'The call was denied by policy.'
+      const result = approvalDeniedResult(uiPayload(), reason)
+      await refuse(result)
+      return { status: 'denied', reason, result }
+    }
+    let needsApproval = decision.outcome === 'approval-required'
+    let explicitPayload: BasicChatApprovalUiPayload | undefined
+    if (
+      !needsApproval &&
+      (command.toolName === 'write_file' || command.toolName === 'edit_file') &&
+      this.approvals.fileMutationAdmission
+    ) {
+      const fileDecision = await this.approvals.fileMutationAdmission({
+        sessionId: command.sessionId,
+        toolName: command.toolName,
+        args: command.args,
+        workingDirectory,
+        workingDirectories: (settings.workingDirectories ?? []).filter((directory) => directory.trim().length > 0),
+        approvalMode: policy.approvalMode,
+      })
+      if (fileDecision.status === 'error') {
+        const resultRecord = fileDecision.result as { error?: unknown } | undefined
+        const reason = typeof resultRecord?.error === 'string' ? resultRecord.error : 'The file mutation could not be previewed.'
+        await refuse(fileDecision.result)
+        return { status: 'denied', reason, result: fileDecision.result }
+      }
+      if (fileDecision.status === 'approval-required') {
+        needsApproval = true
+        explicitPayload = fileDecision.payload
+      }
+    }
+    if (!needsApproval) return { status: 'allowed' }
+    if (command.unattended) {
+      const reason = 'Approvals are unavailable to unattended runs.'
+      const result = approvalDeniedResult(explicitPayload ?? uiPayload(), reason)
+      await refuse(result)
+      return { status: 'denied', reason, result }
+    }
+    if (explicitPayload) payload = explicitPayload
     const existing = (
       await this.store.readApprovalRequests?.(command.sessionId)
     )?.find(
@@ -514,7 +616,7 @@ export class BasicChatRunService {
     )
     if (existing) {
       if (existing.status === 'pending') {
-        await this.projectPausedToolCall(command.sessionId, command.replyMessageId, existing, command.args, command.toolName)
+        await this.projectPausedToolCall(command.sessionId, command.replyMessageId, existing, command.args, command.toolName, command.stepIndex)
         return { status: 'pending', request: existing }
       }
       return { status: 'conflict', request: existing }
@@ -536,6 +638,7 @@ export class BasicChatRunService {
       createdAt: now,
       expiresAt: now + approvalTimeoutMs(this.readGlobalSettings?.()),
     }
+    if (!this.store.createApprovalRequest) throw new Error('Approval request storage is unavailable')
     const created = await this.store.createApprovalRequest(command.sessionId, request)
     if (!created) {
       const raced = (
@@ -546,7 +649,7 @@ export class BasicChatRunService {
         ? { status: 'pending', request: raced }
         : { status: 'conflict', request: raced }
     }
-    await this.projectPausedToolCall(command.sessionId, command.replyMessageId, request, command.args, command.toolName)
+    await this.projectPausedToolCall(command.sessionId, command.replyMessageId, request, command.args, command.toolName, command.stepIndex)
     return { status: 'pending', request }
   }
 
@@ -582,6 +685,7 @@ export class BasicChatRunService {
           }
         }
         await this.projectResolvedApproval(command.sessionId, expired, { expired: true })
+        await this.resumeAfterApproval(command.sessionId, expired.replyMessageId)
         return { status: 'expired', request: expired }
       }
       if (command.decision === 'deny') {
@@ -596,7 +700,8 @@ export class BasicChatRunService {
             request: (await this.findApprovalRequest(command.sessionId, request.requestId)) ?? request,
           }
         }
-        await this.projectResolvedApproval(command.sessionId, denied)
+        await this.projectResolvedApproval(command.sessionId, denied, { answeredBy: command.clientId })
+        await this.resumeAfterApproval(command.sessionId, denied.replyMessageId)
         return { status: 'denied', request: denied }
       }
       const safety = approvals.readSafetyLists()
@@ -667,6 +772,27 @@ export class BasicChatRunService {
           policyCheck.reason ?? 'The policy no longer allows this call.'
         )
       }
+      if (
+        request.uiPayload.type === 'file_mutation_approval' &&
+        request.uiPayload.editPreview?.version &&
+        approvals.checkFileVersion
+      ) {
+        const filePath = typeof partArgs.file_path === 'string' ? partArgs.file_path : ''
+        const stillMatches = await approvals.checkFileVersion({
+          sessionId: command.sessionId,
+          filePath,
+          workingDirectory: request.workingDirectory,
+          version: request.uiPayload.editPreview.version,
+        })
+        if (!stillMatches) {
+          return await this.invalidateApproval(
+            command.sessionId,
+            request,
+            command.clientId,
+            'Approval is no longer valid because the file changed.'
+          )
+        }
+      }
       const approved = await this.transitionApproval(command.sessionId, request.requestId, (current) =>
         current.status === 'pending'
           ? { ...current, status: 'approved', answeredBy: command.clientId, resolvedAt: now }
@@ -702,15 +828,22 @@ export class BasicChatRunService {
           toolName: request.toolName,
           args: partArgs,
           workingDirectory: request.workingDirectory,
+          workingDirectories: (read.settings.workingDirectories ?? []).filter((directory) =>
+            directory.trim().length > 0
+          ),
+          approvalMode: currentPolicy.approvalMode,
+          uiPayload: request.uiPayload,
         })
       } catch (error) {
         const reason = error instanceof Error ? error.message : String(error)
         await this.projectResolvedApproval(command.sessionId, approved, { reason, error: true })
         const completed = await this.completeExecution(command.sessionId, request.requestId, 'failed')
+        await this.resumeAfterApproval(command.sessionId, request.replyMessageId)
         return { status: 'approved', request: completed ?? intentRequest, error: reason }
       }
       await this.projectToolCallResult(command.sessionId, approved, result)
       const completed = await this.completeExecution(command.sessionId, request.requestId, 'completed')
+      await this.resumeAfterApproval(command.sessionId, request.replyMessageId)
       return { status: 'approved', request: completed ?? intentRequest, result }
     })
   }
@@ -728,7 +861,10 @@ export class BasicChatRunService {
           ? { ...current, status: 'expired', resolvedAt: now, resolutionReason: 'expired' }
           : undefined
       )
-      if (expired) await this.projectResolvedApproval(command.sessionId, expired, { expired: true })
+      if (expired) {
+        await this.projectResolvedApproval(command.sessionId, expired, { expired: true })
+        this.scheduleDrain(command.sessionId)
+      }
     }
     return await this.store.readApprovalRequests(command.sessionId)
   }
@@ -744,6 +880,7 @@ export class BasicChatRunService {
   private async reconcileApprovalSession(sessionId: string): Promise<void> {
     const read = await this.readSession(sessionId)
     if (!read) return
+    await this.reconcileInterruptedMainHostTools(sessionId, read)
     const now = this.approvalNow()
     for (const request of read.settings.approvalRequests ?? []) {
       if (request.status === 'pending') {
@@ -765,7 +902,8 @@ export class BasicChatRunService {
             request.replyMessageId,
             request,
             part.args as Record<string, unknown> | undefined,
-            request.toolName
+            request.toolName,
+            typeof part.stepIndex === 'number' ? part.stepIndex : undefined
           )
         }
         continue
@@ -810,6 +948,42 @@ export class BasicChatRunService {
       if (request.status === 'approved' && request.execution?.outcome === 'unknown') {
         await this.projectUnknownOutcome(sessionId, request)
       }
+    }
+  }
+
+  /**
+   * Crash recovery for main-host loop calls that were executing when the app
+   * stopped: a part left in the live `call` state has an unknown outcome. It is
+   * never re-run; it is projected as an outcome-unknown error.
+   */
+  private async reconcileInterruptedMainHostTools(sessionId: string, read: BasicChatRead): Promise<void> {
+    for (const run of read.session.runs) {
+      const reply = run.reply
+      const interrupted = reply.contentParts.filter(
+        (part): part is Extract<MessageContentParts[number], { type: 'tool-call' }> =>
+          part.type === 'tool-call' && part.state === 'call'
+      )
+      if (interrupted.length === 0) continue
+      const ids = new Set(interrupted.map((part) => part.toolCallId))
+      await this.updateReplyMessage(sessionId, reply.id, (current) => {
+        const contentParts = current.contentParts.map((part) => {
+          if (part.type !== 'tool-call' || !ids.has(part.toolCallId)) return part
+          return {
+            ...part,
+            state: 'error' as const,
+            pauseReason: undefined,
+            result: { error: 'Outcome unknown. The tool may have run before the app restarted.' },
+            duration: undefined,
+          }
+        })
+        return {
+          ...current,
+          contentParts,
+          ...(current.basicChatRun
+            ? { basicChatRun: { ...current.basicChatRun, status: 'interrupted' as const } }
+            : {}),
+        }
+      })
     }
   }
 
@@ -868,7 +1042,8 @@ export class BasicChatRunService {
         request: (await this.findApprovalRequest(sessionId, request.requestId)) ?? request,
       }
     }
-    await this.projectResolvedApproval(sessionId, denied, { reason })
+    await this.projectResolvedApproval(sessionId, denied, { reason, answeredBy: clientId })
+    await this.resumeAfterApproval(sessionId, denied.replyMessageId)
     return { status: 'denied', request: denied, reason }
   }
 
@@ -877,7 +1052,8 @@ export class BasicChatRunService {
     replyMessageId: string,
     request: BasicChatApprovalRequest,
     args: Record<string, unknown> | undefined,
-    toolName: string
+    toolName: string,
+    stepIndex?: number
   ): Promise<void> {
     await this.updateReplyMessage(sessionId, replyMessageId, (current) => {
       const part = findPausedToolPart(current, request.toolCallId)
@@ -895,24 +1071,87 @@ export class BasicChatRunService {
           result: undefined,
           startTime: undefined,
           duration: undefined,
+          ...(stepIndex !== undefined ? { stepIndex } : {}),
         })
       )
     })
   }
 
+  /**
+   * Projects a resolved approval. A denial/expiry is batch-scoped like the
+   * renderer: every paused approval part of the same tool step is refused.
+   */
   private async projectResolvedApproval(
     sessionId: string,
     request: BasicChatApprovalRequest,
-    options: { expired?: boolean; reason?: string; error?: boolean } = {}
+    options: { expired?: boolean; reason?: string; error?: boolean; answeredBy?: string } = {}
   ): Promise<void> {
-    const result = options.error
-      ? { error: options.reason ?? 'Tool execution failed.' }
-      : approvalDeniedResult(request.uiPayload, options.expired ? undefined : options.reason, options.expired === true)
-    await this.projectResolvedToolCall(sessionId, request.replyMessageId, {
-      toolCallId: request.toolCallId,
-      toolName: request.toolName,
-      result,
+    const batchToolCallIds: string[] = []
+    await this.updateReplyMessage(sessionId, request.replyMessageId, (current) => {
+      const selected = findPausedToolPart(current, request.toolCallId)
+      const stepIndex = selected?.stepIndex
+      const contentParts = current.contentParts.map((part) => {
+        if (part.type !== 'tool-call') return part
+        if (options.error) {
+          if (part.toolCallId !== request.toolCallId) return part
+          return {
+            ...part,
+            state: 'error' as const,
+            pauseReason: undefined,
+            result: { error: options.reason ?? 'Tool execution failed.' },
+            startTime: undefined,
+            duration: undefined,
+          }
+        }
+        const isTarget = part.toolCallId === request.toolCallId
+        const inBatch = isTarget || (stepIndex !== undefined && part.stepIndex === stepIndex)
+        if (!inBatch || part.state !== 'paused') return part
+        batchToolCallIds.push(part.toolCallId)
+        const result = isTarget
+          ? approvalDeniedResult(request.uiPayload, options.expired ? undefined : options.reason, options.expired === true)
+          : {
+              error: options.expired
+                ? 'The approval expired.'
+                : options.reason
+                  ? `Approval denied: ${options.reason}`
+                  : 'Approval denied by user.',
+            }
+        return {
+          ...part,
+          state: 'error' as const,
+          pauseReason: undefined,
+          result,
+          startTime: undefined,
+          duration: undefined,
+        }
+      })
+      return this.withResolvedProjection({ ...current, contentParts })
     })
+    if (options.error || batchToolCallIds.length === 0) return
+    // Batch-scoped refusal: pending sibling requests of the same tool step are
+    // resolved together so no orphaned request stays answerable.
+    const now = this.approvalNow()
+    for (const sibling of (await this.store.readApprovalRequests?.(sessionId)) ?? []) {
+      if (
+        sibling.status !== 'pending' ||
+        sibling.replyMessageId !== request.replyMessageId ||
+        sibling.requestId === request.requestId ||
+        !batchToolCallIds.includes(sibling.toolCallId)
+      ) {
+        continue
+      }
+      await this.transitionApproval(sessionId, sibling.requestId, (current) =>
+        current.status === 'pending'
+          ? {
+              ...current,
+              status: 'denied',
+              ...(options.answeredBy ? { answeredBy: options.answeredBy } : {}),
+              resolvedAt: now,
+              resolutionReason: options.expired ? 'expired' : 'batch-denied',
+            }
+          : undefined
+      )
+    }
   }
 
   private async projectUnknownOutcome(sessionId: string, request: BasicChatApprovalRequest): Promise<void> {
@@ -934,6 +1173,56 @@ export class BasicChatRunService {
       result,
       state: 'result',
     })
+  }
+
+  /**
+   * Durable intent before a main-loop tool executes: the reply keeps a live
+   * generating checkpoint while the call's part carries its execution start.
+   */
+  private async recordToolCallIntent(
+    sessionId: string,
+    replyMessageId: string,
+    input: { toolCallId: string; toolName: string; args: Record<string, unknown>; startTime: number }
+  ): Promise<void> {
+    await this.updateReplyMessage(sessionId, replyMessageId, (current) =>
+      this.upsertToolCallPart(current, {
+        toolCallId: input.toolCallId,
+        toolName: input.toolName,
+        args: input.args,
+        state: 'call',
+        pauseReason: undefined,
+        result: undefined,
+        startTime: input.startTime,
+      })
+    )
+  }
+
+  /** Durable completion after a result is produced; never changes the run's generating state. */
+  private async recordToolCallOutcome(
+    sessionId: string,
+    replyMessageId: string,
+    input: {
+      toolCallId: string
+      toolName: string
+      args: Record<string, unknown>
+      result: unknown
+      state: 'result' | 'error'
+      startTime?: number
+      duration?: number
+    }
+  ): Promise<void> {
+    await this.updateReplyMessage(sessionId, replyMessageId, (current) =>
+      this.upsertToolCallPart(current, {
+        toolCallId: input.toolCallId,
+        toolName: input.toolName,
+        args: input.args,
+        state: input.state,
+        pauseReason: undefined,
+        result: input.result,
+        ...(input.startTime !== undefined ? { startTime: input.startTime } : {}),
+        ...(input.duration !== undefined ? { duration: input.duration } : {}),
+      })
+    )
   }
 
   private async projectResolvedToolCall(
@@ -980,11 +1269,12 @@ export class BasicChatRunService {
       toolCallId: string
       toolName: string
       args?: Record<string, unknown>
-      state: 'paused' | 'result' | 'error'
+      state: 'call' | 'paused' | 'result' | 'error'
       pauseReason?: BasicChatApprovalUiPayload
       result?: unknown
       startTime?: number
       duration?: number
+      stepIndex?: number
     }
   ): import('@shared/types').Message {
     const contentParts = [...message.contentParts]
@@ -1003,6 +1293,7 @@ export class BasicChatRunService {
       ...(patch.result !== undefined ? { result: patch.result } : { result: undefined }),
       ...(patch.startTime !== undefined ? { startTime: patch.startTime } : { startTime: undefined }),
       ...(patch.duration !== undefined ? { duration: patch.duration } : {}),
+      ...(patch.stepIndex !== undefined ? { stepIndex: patch.stepIndex } : {}),
     }
     if (index >= 0) contentParts[index] = nextPart
     else contentParts.push(nextPart)
@@ -1025,6 +1316,187 @@ export class BasicChatRunService {
       generating: false,
       finishReason: undefined,
       ...(message.basicChatRun ? { basicChatRun: { ...message.basicChatRun, status: 'interrupted' as const } } : {}),
+    }
+  }
+
+  /** Whether a durable approval request is still awaiting an answer for this session. */
+  private async hasPendingApproval(sessionId: string): Promise<boolean> {
+    const requests = (await this.store.readApprovalRequests?.(sessionId)) ?? []
+    return requests.some((request) => request.status === 'pending')
+  }
+
+  /** The main-host toolset for a work-mode session; undefined outside work mode or when unconfigured. */
+  private mainHostToolsFor(settings: SessionSettings | undefined): ToolSet | undefined {
+    if (!this.approvals?.executeTool) return undefined
+    if (settings?.agentMode?.value !== 'on') return undefined
+    const fullAccess = resolveCommandApprovalMode(settings) === 'full_access'
+    const sandboxAvailable = process.platform !== 'win32'
+    const tools: ToolSet = {}
+    for (const definition of mainHostToolDefinitions({ platform: process.platform, fullAccess, sandboxAvailable })) {
+      tools[definition.name] = {
+        description: definition.description,
+        inputSchema: validatedToolSchema(
+          definition.inputSchema,
+          definition.normalize ? { normalize: definition.normalize } : {}
+        ),
+      }
+    }
+    return tools
+  }
+
+  private async validateMainHostToolArguments(
+    tools: ToolSet,
+    toolName: string,
+    args: unknown
+  ): Promise<{ ok: true; value: Record<string, unknown> } | { ok: false; error: string }> {
+    const tool = tools[toolName]
+    if (!tool) return { ok: false, error: `Tool "${toolName}" is not available.` }
+    const schema = tool.inputSchema as { validate?: (value: unknown) => unknown }
+    let validation: unknown = { success: true, value: args }
+    if (typeof schema?.validate === 'function') validation = await schema.validate(args)
+    const outcome = validation as { success: boolean; value?: unknown; error?: Error }
+    if (!outcome.success) return { ok: false, error: outcome.error?.message ?? 'Invalid tool arguments.' }
+    const value = outcome.value
+    if (!value || typeof value !== 'object' || Array.isArray(value)) {
+      return { ok: false, error: 'Tool arguments must be an object.' }
+    }
+    return { ok: true, value: value as Record<string, unknown> }
+  }
+
+  /** Model messages for one completed tool step: its assistant text/tool calls plus their results. */
+  private mainHostStepMessages(stepParts: MessageContentParts): ModelMessage[] {
+    type ToolCallPart = Extract<MessageContentParts[number], { type: 'tool-call' }>
+    const completed = stepParts.filter(
+      (part): part is ToolCallPart =>
+        part.type === 'tool-call' && (part.state === 'result' || part.state === 'error')
+    )
+    const assistantContent: unknown[] = []
+    for (const part of stepParts) {
+      if (part.type === 'text' && part.text) {
+        assistantContent.push({ type: 'text', text: part.text })
+      } else if (part.type === 'tool-call' && (part.state === 'result' || part.state === 'error')) {
+        assistantContent.push({
+          type: 'tool-call',
+          toolCallId: part.toolCallId,
+          toolName: part.toolName,
+          input: toolCallInput(part.args),
+        })
+      }
+    }
+    const messages: ModelMessage[] = []
+    if (assistantContent.length > 0) {
+      messages.push({ role: 'assistant', content: assistantContent } as ModelMessage)
+    }
+    if (completed.length > 0) {
+      messages.push({
+        role: 'tool',
+        content: completed.map((part) => ({
+          type: 'tool-result' as const,
+          toolCallId: part.toolCallId,
+          toolName: part.toolName,
+          output: toolResultOutput(part),
+        })),
+      } as ModelMessage)
+    }
+    return messages
+  }
+
+  /** Replays a persisted reply's tool steps (used when resuming after an approval). */
+  private mainHostResumeMessages(parts: MessageContentParts): ModelMessage[] {
+    const groups: MessageContentParts[] = []
+    const byStep = new Map<number, MessageContentParts>()
+    for (const part of parts) {
+      if (part.type !== 'text' && part.type !== 'tool-call') continue
+      const step = part.stepIndex ?? 0
+      let group = byStep.get(step)
+      if (!group) {
+        group = []
+        byStep.set(step, group)
+        groups.push(group)
+      }
+      group.push(part)
+    }
+    return groups.flatMap((group) => this.mainHostStepMessages(group))
+  }
+
+  /**
+   * Continues the provider turn after an approval is answered. A still-pending
+   * sibling keeps the run waiting; otherwise the reviewed results are replayed
+   * into the conversation and the next provider step runs.
+   */
+  private async resumeAfterApproval(sessionId: string, replyMessageId: string): Promise<void> {
+    const read = await this.readSession(sessionId)
+    if (!read) return
+    const reply = read.messages.find((candidate) => candidate.id === replyMessageId)
+    if (!reply) return
+    if (reply.contentParts.some((part) => part.type === 'tool-call' && part.state === 'paused')) {
+      await this.updateReplyMessage(sessionId, replyMessageId, (current) => this.withWaitingProjection(current))
+      return
+    }
+    const settings = read.settings ?? {}
+    if (!this.mainHostToolsFor(settings)) return
+    const run = read.session.runs.find((candidate) => candidate.reply.id === replyMessageId)
+    if (!run) return
+    const history = read.messages.filter((message) => message.id !== replyMessageId)
+    const prompt: ModelMessage[] = history.flatMap((message): ModelMessage[] => {
+      const status = message.basicChatRun?.status
+      if (status && status !== 'completed') return []
+      if (message.role === 'user' || message.role === 'assistant' || message.role === 'system') {
+        return [{ role: message.role, content: getMessageText(message) }]
+      }
+      return []
+    })
+    const preparation = this.preparePrompt
+      ? await this.preparePrompt({
+          session: { id: sessionId, ...(read.session.copilotId ? { copilotId: read.session.copilotId } : {}) },
+          settings,
+          messages: history,
+          targetMsgIx: Math.max(0, history.length - 1),
+          effectiveAgentMode: 'on',
+          persist: () => {},
+        })
+      : undefined
+    if (preparation?.instructions) prompt.unshift({ role: 'system', content: preparation.instructions })
+    prompt.push(...this.mainHostResumeMessages(reply.contentParts))
+    const provider = await this.resolveProvider(read.session.selection)
+    await this.updateReplyMessage(sessionId, replyMessageId, (current) => ({
+      ...current,
+      generating: true,
+      finishReason: undefined,
+      status: [],
+      ...(current.basicChatRun ? { basicChatRun: { ...current.basicChatRun, status: 'running' as const } } : {}),
+    }))
+    const resumedReply: Message = {
+      ...reply,
+      generating: true,
+      finishReason: undefined,
+      status: [],
+      basicChatRun: { id: run.id, commandId: run.commandId, userId: run.user.id, status: 'running' },
+    }
+    const controller = new AbortController()
+    this.active.set(run.id, controller)
+    this.mirrorRun?.({ sessionId, userMessageId: run.user.id, replyId: replyMessageId, status: 'running' })
+    const session: BasicChatSession = {
+      id: sessionId,
+      selection: read.session.selection,
+      ...(read.session.copilotId ? { copilotId: read.session.copilotId } : {}),
+      runs: read.session.runs,
+    }
+    try {
+      await this.generate(
+        session,
+        { ...run, status: 'running', reply: resumedReply },
+        provider,
+        prompt,
+        controller.signal,
+        run.user.id,
+        settings
+      )
+    } finally {
+      this.active.delete(run.id)
+      const final = await this.store.read(sessionId).catch(() => undefined)
+      const persisted = final?.session.runs.find((candidate) => candidate.id === run.id)
+      this.mirrorRun?.({ sessionId, userMessageId: run.user.id, replyId: replyMessageId, status: persisted?.status ?? 'failed' })
     }
   }
 
@@ -1195,6 +1667,9 @@ export class BasicChatRunService {
         // covers a generation that started between the two.
         return await this.enqueueSend(command)
       }
+      // A paused approval owns this session's turn: a new send waits in the
+      // queue instead of being admitted into the paused turn.
+      if (await this.hasPendingApproval(command.sessionId)) return await this.enqueueSend(command)
       // Automatic pre-send compaction check: a failed compression blocks the
       // send, matching the renderer's blocking threshold check.
       const compaction = await this.runCompaction(command.sessionId, { kind: 'automatic' }, undefined)
@@ -1230,6 +1705,7 @@ export class BasicChatRunService {
             settings: settings ?? {},
             messages: [...messages, run.user],
             targetMsgIx: messages.length,
+            effectiveAgentMode: settings?.agentMode?.value === 'on' ? 'on' : 'off',
             persist: (snapshot) => {
               pendingSnapshot = snapshot
             },
@@ -1285,7 +1761,7 @@ export class BasicChatRunService {
         status: 'running',
       })
       try {
-        await this.generate(session, run, provider, prompt, controller.signal)
+        await this.generate(session, run, provider, prompt, controller.signal, run.user.id, settings)
       } finally {
         this.active.delete(run.id)
         const final = await this.store.read(command.sessionId).catch(() => undefined)
@@ -1561,6 +2037,9 @@ export class BasicChatRunService {
           this.queuedDeliveryAttempts.set(sessionId, (this.queuedDeliveryAttempts.get(sessionId) ?? 0) + 1)
           break
         }
+        // Blocked by a pending approval: stop draining without parking or
+        // backing off; answering the approval schedules the drain again.
+        if (outcome.outcome === 'blocked') break
         this.queuedPaused.set(sessionId, outcome.reason)
         break
       } catch (error) {
@@ -1599,6 +2078,7 @@ export class BasicChatRunService {
     | { outcome: 'stale' }
     | { outcome: 'discard' }
     | { outcome: 'deferred' }
+    | { outcome: 'blocked' }
     | { outcome: 'paused'; reason: BasicChatQueuePausedReason }
   > {
     return withSessionGenerationLock(sessionId, async () => {
@@ -1611,6 +2091,8 @@ export class BasicChatRunService {
       const header = await this.store.readSessionHeader(sessionId)
       if (!header) return { outcome: 'discard' }
       if (header.control.generatingAssistantCount > 0) return { outcome: 'deferred' }
+      // A pending approval pauses the turn: never deliver the next message into it.
+      if (await this.hasPendingApproval(sessionId)) return { outcome: 'blocked' }
       if (entry.conversationAnchorId) {
         const source = await this.store.readSessionContextSource({
           sessionId,
@@ -1671,7 +2153,15 @@ export class BasicChatRunService {
       )
     const replyIndex = read.messages.findIndex((message) => message.id === run.reply.id)
     const preSteerAnchorId = (replyIndex > 0 ? read.messages[replyIndex - 1]?.id : undefined) ?? run.user.id
-    await this.generate(session, { ...run, status: 'running' }, provider, prompt, new AbortController().signal, preSteerAnchorId)
+    await this.generate(
+      session,
+      { ...run, status: 'running' },
+      provider,
+      prompt,
+      new AbortController().signal,
+      preSteerAnchorId,
+      read.settings
+    )
   }
 
   private async queueCompaction(command: z.infer<typeof compactionCommandSchema>): Promise<string> {
@@ -2047,7 +2537,8 @@ export class BasicChatRunService {
     provider: BasicChatProvider,
     prompt: ModelMessage[],
     signal: AbortSignal,
-    preSteerAnchorId: string = run.user.id
+    preSteerAnchorId: string = run.user.id,
+    settings?: SessionSettings
   ): Promise<void> {
     let handle: ReturnType<InferenceScheduler['enqueue']> | undefined
     const cancelQueued = () => {
@@ -2057,6 +2548,16 @@ export class BasicChatRunService {
     // The consumer's synchronous release() fires the durable steer-request
     // clear; finally awaits this exact write.
     let pendingSteerClear: Promise<void> | undefined
+    // Main-host work-mode tool loop (flag-gated by the host wiring that supplies
+    // executeTool; work mode is read from durable session settings only).
+    const mainHostTools = this.mainHostToolsFor(settings)
+    const toolLoopEnabled = mainHostTools !== undefined
+    const workingDirectories = (settings?.workingDirectories ?? []).filter((directory) => directory.trim().length > 0)
+    const approvalMode = resolveCommandApprovalMode(settings ?? {})
+    const unattended = settings?.executorJudge?.mode === 'autonomous'
+    let tainted = false
+    let pausedTurn = false
+    let toolSteps = 0
     try {
       this.scheduler.registerProvider(session.selection.provider, { concurrency: provider.concurrency })
       handle = this.scheduler.enqueue({
@@ -2076,7 +2577,13 @@ export class BasicChatRunService {
       const setSteerRequested = this.store.setQueuedRequestSteerRequested?.bind(this.store)
       const clearSteerRequests = this.store.clearQueuedSteerRequests?.bind(this.store)
       const initialReplyId = run.reply.id
-      if (insertMessageAfter && splitGeneratingReply && setSteerRequested && clearSteerRequests) {
+      if (
+        !toolLoopEnabled &&
+        insertMessageAfter &&
+        splitGeneratingReply &&
+        setSteerRequested &&
+        clearSteerRequests
+      ) {
         const clearSteerRequestsForSession = () => {
           const write = clearSteerRequests(session.id).catch(this.reportError)
           let tracked: Promise<void>
@@ -2112,14 +2619,19 @@ export class BasicChatRunService {
       // the segment has produced no output yet.
       let steerAnchorId = preSteerAnchorId
       let lastCheckpoint = 0
+      let baseParts: MessageContentParts = run.reply.contentParts
       for (;;) {
         const stream = provider.model.chatStream(requestPrompt, {
           sessionId: session.id,
           conversationCacheKey: true,
           signal,
-          agentMode: false,
+          agentMode: toolLoopEnabled,
+          ...(mainHostTools ? { tools: mainHostTools, maxSteps: 1 } : {}),
         })
-        let state = createInitialState()
+        let state = toolLoopEnabled
+          ? createInitialState(baseParts.length > 0 ? baseParts : undefined)
+          : createInitialState()
+        const stepStart = state.contentParts.length
         let steer:
           | {
               consumed: Message[]
@@ -2196,7 +2708,7 @@ export class BasicChatRunService {
             }
           }
         }
-        if (!steer) break
+        if (steer) {
         const lastSteered = steer.consumed[steer.consumed.length - 1]
         if (steer.hasOutput) {
           // A finalized segment is history: it must not keep the run marker,
@@ -2236,9 +2748,136 @@ export class BasicChatRunService {
         steerAnchorId = lastSteered.id
         if (steer.messages) requestPrompt = steer.messages
         lastCheckpoint = 0
+        continue
+        }
+        if (toolLoopEnabled && mainHostTools && !signal.aborted) {
+          const stepParts = state.contentParts.slice(stepStart)
+          const calls = stepParts.filter(
+            (part): part is Extract<MessageContentParts[number], { type: 'tool-call' }> => part.type === 'tool-call'
+          )
+          if (calls.length > 0) {
+            let pausedByTool = false
+            for (const call of calls) {
+              const { toolCallId } = call
+              const toolName = call.toolName
+              const rawArgs = call.args
+              const rawRecord =
+                rawArgs && typeof rawArgs === 'object' && !Array.isArray(rawArgs)
+                  ? (rawArgs as Record<string, unknown>)
+                  : {}
+              const patchPart = (patch: Record<string, unknown>) => {
+                state.contentParts = state.contentParts.map((part) =>
+                  part.type === 'tool-call' && part.toolCallId === toolCallId ? { ...part, ...patch } : part
+                ) as MessageContentParts
+                run.reply.contentParts = state.contentParts
+              }
+              const validated = await this.validateMainHostToolArguments(mainHostTools, toolName, rawArgs)
+              if (!validated.ok) {
+                const result = { error: validated.error }
+                await this.recordToolCallOutcome(session.id, run.reply.id, {
+                  toolCallId,
+                  toolName,
+                  args: rawRecord,
+                  result,
+                  state: 'error',
+                })
+                patchPart({ state: 'error', result, pauseReason: undefined })
+                continue
+              }
+              const args = validated.value
+              const admitted = await this.admitToolCall(
+                {
+                  sessionId: session.id,
+                  runId: run.id,
+                  replyMessageId: run.reply.id,
+                  toolCallId,
+                  toolName,
+                  args,
+                  ...(typeof call.stepIndex === 'number' ? { stepIndex: call.stepIndex } : {}),
+                  ...(tainted ? { tainted: true } : {}),
+                  ...(unattended ? { unattended: true } : {}),
+                },
+                { active: true }
+              )
+              if (admitted.status === 'pending') {
+                pausedByTool = true
+                continue
+              }
+              if (admitted.status === 'denied') {
+                patchPart({ state: 'error', result: admitted.result ?? { error: admitted.reason }, pauseReason: undefined })
+                continue
+              }
+              if (admitted.status !== 'allowed') {
+                const result = { error: 'This tool call already has a resolved approval.' }
+                await this.recordToolCallOutcome(session.id, run.reply.id, {
+                  toolCallId,
+                  toolName,
+                  args,
+                  result,
+                  state: 'error',
+                })
+                patchPart({ state: 'error', result, pauseReason: undefined })
+                continue
+              }
+              const startTime = this.approvalNow()
+              patchPart({ state: 'call', args, startTime, result: undefined, pauseReason: undefined, duration: undefined })
+              await this.recordToolCallIntent(session.id, run.reply.id, { toolCallId, toolName, args, startTime })
+              const bindDirectory = resolveApprovalWorkingDirectory({ args }, settings ?? {})
+              let result: unknown
+              let succeeded = true
+              try {
+                if (!this.approvals?.executeTool) throw new Error('Tool execution is unavailable.')
+                result = await this.approvals.executeTool({
+                  sessionId: session.id,
+                  runId: run.id,
+                  replyMessageId: run.reply.id,
+                  toolCallId,
+                  toolName,
+                  args,
+                  workingDirectory: bindDirectory,
+                  workingDirectories,
+                  approvalMode,
+                })
+              } catch (error) {
+                succeeded = false
+                result = { error: error instanceof Error ? error.message : String(error) }
+              }
+              const duration = this.approvalNow() - startTime
+              await this.recordToolCallOutcome(session.id, run.reply.id, {
+                toolCallId,
+                toolName,
+                args,
+                result,
+                state: succeeded ? 'result' : 'error',
+                startTime,
+                duration,
+              })
+              patchPart({ state: succeeded ? 'result' : 'error', result, duration, pauseReason: undefined })
+              if (
+                succeeded &&
+                toolName !== 'run_command' &&
+                (MAIN_HOST_FILE_READ_TOOLS as readonly string[]).includes(toolName)
+              ) {
+                tainted = true
+              }
+            }
+            if (pausedByTool) {
+              pausedTurn = true
+              run.status = 'waiting'
+              break
+            }
+            requestPrompt = [...requestPrompt, ...this.mainHostStepMessages(state.contentParts.slice(stepStart))]
+            baseParts = state.contentParts
+            toolSteps += 1
+            if (toolSteps >= MAIN_HOST_MAX_TOOL_STEPS) break
+            lastCheckpoint = 0
+            continue
+          }
+        }
+        break
       }
       signal.throwIfAborted()
-      run.status = 'completed'
+      if (!pausedTurn) run.status = 'completed'
     } catch (error) {
       run.status = signal.aborted ? 'canceled' : 'failed'
       if (!signal.aborted) {
@@ -2254,10 +2893,16 @@ export class BasicChatRunService {
         await pendingSteerClear
       }
       this.steerSignals.delete(session.id)
-      run.reply.generating = false
-      try {
-        await this.store.checkpoint(session.id, run)
-      } finally {
+      if (!pausedTurn) {
+        run.reply.generating = false
+        try {
+          await this.store.checkpoint(session.id, run)
+        } finally {
+          handle?.markTerminated()
+        }
+      } else {
+        // The paused projection was already persisted by the admission request;
+        // the in-memory run must not overwrite it.
         handle?.markTerminated()
       }
       // The settled session may owe queued compressions; drain them here so a

@@ -10,7 +10,10 @@ import { BASIC_CHAT_RUNS, type BasicChatAuxiliaryPurpose } from '@shared/basic-c
 import { BasicChatSessionRows } from '@shared/basic-chat-session-rows'
 import { InferenceScheduler } from '@shared/inference/local-scheduler'
 import type { ChatStreamOptions, ModelStreamPart } from '@shared/models/types'
-import { createMessage } from '@shared/types'
+import type { SafetyLists } from '@shared/safety-lists'
+import { DEFAULT_ALWAYS_ASK_COMMANDS } from '@shared/safety-lists'
+import { DEFAULT_BLOCKED_DOMAINS } from '@shared/tool-policy'
+import { createMessage, type Settings } from '@shared/types'
 import type { ModelMessage } from 'ai'
 import { IDBFactory } from 'fake-indexeddb'
 import { afterEach, describe, expect, it, vi } from 'vitest'
@@ -19,6 +22,7 @@ import { createBasicChatRunClient } from '@/packages/basic-chat-run-client'
 import { IndexedDBSessionMetaStorage } from '@/storage/SessionMetaStorage'
 import { IndexedDBSessionRowStore } from '@/storage/SessionRowStorage'
 import { SessionTranscriptWindowController } from '../../packages/chatbox-react/src/query/session-transcript-window'
+import type { BasicChatToolExecutionInput } from './basic-chat-approval'
 import { BasicChatRunService } from './basic-chat-run-service'
 import { importBasicChatSnapshots } from './basic-chat-run-store'
 import type { BasicChatPromptPreparation, BasicChatPromptPreparationInput } from './basic-chat-prompt-preparation'
@@ -740,6 +744,582 @@ describe('main-host basic chat', () => {
 function textPart(value: string) {
   return { type: 'text', text: value, stepIndex: 0 }
 }
+
+// ── Slice 7f pass 3: main-host work-mode tool loop ─────────────────
+
+const workWorkspace = join(tmpdir(), 'lumina-work-loop-workspace')
+
+function defaultSafetyLists(): SafetyLists {
+  return {
+    blockedSites: [...DEFAULT_BLOCKED_DOMAINS],
+    protectedFolders: [],
+    alwaysAskCommands: [...DEFAULT_ALWAYS_ASK_COMMANDS],
+  }
+}
+
+const toolCallPart = (toolCallId: string, toolName: string, input: unknown): ModelStreamPart =>
+  ({ type: 'tool-call', toolCallId, toolName, input }) as ModelStreamPart
+const toolFinish = (): ModelStreamPart => ({ type: 'finish', finishReason: 'tool-calls' }) as ModelStreamPart
+
+async function setupWorkMode(options: {
+  script: ModelStreamPart[][]
+  settings?: Record<string, unknown>
+  clock?: () => number
+  safety?: () => SafetyLists
+  executeTool?: (input: BasicChatToolExecutionInput) => Promise<unknown>
+  beforeService?: (store: BasicChatSessionRows) => import('@shared/basic-chat-runs').BasicChatStorage
+}) {
+  vi.stubGlobal('indexedDB', new IDBFactory())
+  const rows = new IndexedDBSessionRowStore()
+  closeConnections.push(() => rows.close())
+  const repository = new CurrentSessionRepository({ rowStore: rows, metaStorage: new IndexedDBSessionMetaStorage() })
+  const rawStore = new BasicChatSessionRows(repository, rows, new SessionEventBus())
+  const store = options.beforeService ? options.beforeService(rawStore) : rawStore
+  const calls: ModelMessage[][] = []
+  const optionsSeen: ChatStreamOptions[] = []
+  let call = 0
+  const chatStream = async function* (prompt: ModelMessage[], streamOptions: ChatStreamOptions) {
+    calls.push(prompt)
+    optionsSeen.push(streamOptions)
+    const step = options.script[Math.min(call, options.script.length - 1)]
+    call += 1
+    for (const part of step) yield part
+  }
+  const resolveProvider = vi.fn(async () => ({ model: { chatStream, paint: async () => [] }, concurrency: 1 }))
+  const globalSettings = { runBudgets: { approvalMinutes: 1 } } as unknown as Settings
+  const executeTool = vi.fn(options.executeTool ?? (async () => ({ ok: true })))
+  const report = vi.fn()
+  const service = new BasicChatRunService(
+    store,
+    new InferenceScheduler(),
+    resolveProvider,
+    report,
+    undefined,
+    undefined,
+    () => globalSettings,
+    undefined,
+    undefined,
+    undefined,
+    undefined,
+    {
+      readSafetyLists: options.safety ?? defaultSafetyLists,
+      executeTool,
+      ...(options.clock ? { now: options.clock } : {}),
+    }
+  )
+  const session = await service.create(selection)
+  await store.updateSessionSettings(
+    session.id,
+    {
+      agentMode: { value: 'on', locked: false, lockReason: null },
+      commandApprovalMode: 'smart',
+      workingDirectories: [workWorkspace],
+      ...options.settings,
+    },
+    null
+  )
+  return { service, session, store: rawStore, calls, optionsSeen, executeTool, resolveProvider, report }
+}
+
+describe('main-host work-mode tool loop', () => {
+  it('executes an auto-approved tool call, appends the result and continues to the next provider step', async () => {
+    const { service, session, store, calls, optionsSeen, executeTool } = await setupWorkMode({
+      script: [
+        [text('Reading.'), toolCallPart('call-1', 'read_file', { file_path: 'note.txt' }), toolFinish()],
+        [text('All done.')],
+      ],
+    })
+    const result = await service.send(command(session.id))
+    if (!('user' in result)) throw new Error('Expected admission')
+    await vi.waitFor(async () => expect((await service.read(session.id))?.runs[0].status).toBe('completed'))
+    expect(executeTool).toHaveBeenCalledOnce()
+    expect(executeTool).toHaveBeenCalledWith(
+      expect.objectContaining({
+        sessionId: session.id,
+        toolCallId: 'call-1',
+        toolName: 'read_file',
+        args: { file_path: 'note.txt' },
+        workingDirectory: workWorkspace,
+        workingDirectories: [workWorkspace],
+        approvalMode: 'smart',
+      })
+    )
+    expect(calls).toHaveLength(2)
+    expect(optionsSeen[0]).toMatchObject({ agentMode: true, maxSteps: 1 })
+    expect(Object.keys(optionsSeen[0].tools ?? {}).sort()).toEqual([
+      'edit_file',
+      'list_files',
+      'read_file',
+      'run_command',
+      'search_files',
+      'write_file',
+    ])
+    const secondPrompt = calls[1]
+    expect(secondPrompt).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          role: 'assistant',
+          content: expect.arrayContaining([
+            expect.objectContaining({ type: 'text', text: 'Reading.' }),
+            expect.objectContaining({ type: 'tool-call', toolCallId: 'call-1', toolName: 'read_file' }),
+          ]),
+        }),
+        expect.objectContaining({
+          role: 'tool',
+          content: [
+            expect.objectContaining({
+              type: 'tool-result',
+              toolCallId: 'call-1',
+              output: { type: 'json', value: { ok: true } },
+            }),
+          ],
+        }),
+      ])
+    )
+    const read = await store.read(session.id)
+    const reply = read?.messages.find((message) => message.id === result.reply.id)
+    expect(reply?.contentParts).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ type: 'text', text: 'All done.' }),
+        expect.objectContaining({ type: 'tool-call', toolCallId: 'call-1', state: 'result', result: { ok: true } }),
+      ])
+    )
+  })
+
+  it('rejects invalid arguments without executing and lets the turn continue', async () => {
+    const { service, session, store, calls, executeTool } = await setupWorkMode({
+      script: [
+        [toolCallPart('call-1', 'read_file', { file_path: 'note.txt', unexpected: true }), toolFinish()],
+        [text('Recovered.')],
+      ],
+    })
+    const result = await service.send(command(session.id))
+    if (!('user' in result)) throw new Error('Expected admission')
+    await vi.waitFor(async () => expect((await service.read(session.id))?.runs[0].status).toBe('completed'))
+    expect(executeTool).not.toHaveBeenCalled()
+    expect(calls).toHaveLength(2)
+    const read = await store.read(session.id)
+    const reply = read?.messages.find((message) => message.id === result.reply.id)
+    const part = reply?.contentParts.find(
+      (candidate) => candidate.type === 'tool-call' && candidate.toolCallId === 'call-1'
+    )
+    expect(part).toMatchObject({ state: 'error', result: { error: expect.stringContaining('Invalid tool arguments') } })
+  })
+
+  it.each([
+    ['Get-Content note.txt', 'smart', 'allowed'],
+    ['pnpm exec vitest run a.test.ts', 'smart', 'allowed'],
+    ['pnpm exec vitest run a.test.ts', 'always_ask', 'allowed'],
+    ['git commit -m x', 'smart', 'approval-required'],
+    ['pnpm build', 'smart', 'approval-required'],
+    ['pnpm test', 'smart', 'approval-required'],
+    ['git commit -m x', 'always_ask', 'approval-required'],
+    ['git commit -m x', 'full_access', 'allowed'],
+    ['pnpm build', 'full_access', 'allowed'],
+    ['pnpm test', 'full_access', 'allowed'],
+  ] as const)('routes %s in %s to %s', async (commandText, mode, expected) => {
+    const { service, session, store, executeTool } = await setupWorkMode({
+      settings: { commandApprovalMode: mode },
+      script: [
+        [toolCallPart('call-1', 'run_command', { command: commandText }), toolFinish()],
+        [text('Done.')],
+      ],
+    })
+    await service.send(command(session.id))
+    if (expected === 'allowed') {
+      await vi.waitFor(async () => expect((await service.read(session.id))?.runs[0].status).toBe('completed'))
+      expect(executeTool).toHaveBeenCalledOnce()
+      expect(await store.readApprovalRequests!(session.id)).toEqual([])
+    } else {
+      await vi.waitFor(async () => expect(await store.readApprovalRequests!(session.id)).toHaveLength(1))
+      expect(executeTool).not.toHaveBeenCalled()
+      const request = (await store.readApprovalRequests!(session.id))[0]
+      expect(request).toMatchObject({
+        toolName: 'run_command',
+        status: 'pending',
+        policy: { approvalMode: mode },
+        uiPayload: { type: 'user_exec_approval', command: commandText },
+      })
+      const read = await store.read(session.id)
+      const reply = read?.messages.find((message) => message.basicChatRun)
+      expect(reply).toMatchObject({ generating: false, finishReason: 'tool-call-paused' })
+      expect(reply?.basicChatRun?.status).toBe('waiting')
+    }
+  })
+
+  it('approving pauses once, executes the call once and resumes the provider turn', async () => {
+    const executed: BasicChatToolExecutionInput[] = []
+    const { service, session, store, calls, executeTool } = await setupWorkMode({
+      executeTool: async (input) => {
+        executed.push(input)
+        return { success: true, exitCode: 0, stdout: 'ok', stderr: '' }
+      },
+      script: [
+        [toolCallPart('call-1', 'run_command', { command: 'git commit -m x' }), toolFinish()],
+        [text('Commit finished.')],
+      ],
+    })
+    const sent = await service.send(command(session.id))
+    if (!('user' in sent)) throw new Error('Expected admission')
+    await vi.waitFor(async () => expect(await store.readApprovalRequests!(session.id)).toHaveLength(1))
+    const request = (await store.readApprovalRequests!(session.id))[0]
+    expect(executeTool).not.toHaveBeenCalled()
+    expect(calls).toHaveLength(1)
+    const answer = await service.answerApproval({
+      sessionId: session.id,
+      requestId: request.requestId,
+      decision: 'approve',
+      clientId: 'client-a',
+    })
+    expect(answer.status).toBe('approved')
+    expect(executeTool).toHaveBeenCalledOnce()
+    expect(executed[0]).toMatchObject({
+      toolCallId: 'call-1',
+      toolName: 'run_command',
+      args: { command: 'git commit -m x' },
+      workingDirectories: [workWorkspace],
+      approvalMode: 'smart',
+      uiPayload: request.uiPayload,
+    })
+    expect(calls).toHaveLength(2)
+    await vi.waitFor(async () => expect((await service.read(session.id))?.runs[0].status).toBe('completed'))
+    const read = await store.read(session.id)
+    const reply = read?.messages.find((message) => message.id === sent.reply.id)
+    expect(reply).toMatchObject({ generating: false, basicChatRun: { status: 'completed' } })
+    expect(reply?.contentParts).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ type: 'tool-call', toolCallId: 'call-1', state: 'result' }),
+        expect.objectContaining({ type: 'text', text: 'Commit finished.' }),
+      ])
+    )
+    // A second answer conflicts and never executes again.
+    const second = await service.answerApproval({
+      sessionId: session.id,
+      requestId: request.requestId,
+      decision: 'approve',
+      clientId: 'client-b',
+    })
+    expect(second.status).toBe('conflict')
+    expect(executeTool).toHaveBeenCalledOnce()
+  })
+
+  it('denial refuses the whole paused batch, executes nothing and resumes the turn', async () => {
+    const { service, session, store, calls, executeTool } = await setupWorkMode({
+      script: [
+        [
+          toolCallPart('call-1', 'run_command', { command: 'git commit -m a' }),
+          toolCallPart('call-2', 'run_command', { command: 'git commit -m b' }),
+          toolFinish(),
+        ],
+        [text('Understood.')],
+      ],
+    })
+    const sent = await service.send(command(session.id))
+    if (!('user' in sent)) throw new Error('Expected admission')
+    await vi.waitFor(async () => expect(await store.readApprovalRequests!(session.id)).toHaveLength(2))
+    const [first, second] = await store.readApprovalRequests!(session.id)
+    const denied = await service.answerApproval({
+      sessionId: session.id,
+      requestId: first.requestId,
+      decision: 'deny',
+      clientId: 'client-a',
+    })
+    expect(denied.status).toBe('denied')
+    expect(executeTool).not.toHaveBeenCalled()
+    let read = await store.read(session.id)
+    let reply = read?.messages.find((message) => message.id === sent.reply.id)
+    expect(
+      reply?.contentParts.find((part) => part.type === 'tool-call' && part.toolCallId === 'call-2')
+    ).toMatchObject({ state: 'error' })
+    // The batch-wide refusal already resolved the second paused part and its request.
+    const secondAnswer = await service.answerApproval({
+      sessionId: session.id,
+      requestId: second.requestId,
+      decision: 'approve',
+      clientId: 'client-a',
+    })
+    expect(secondAnswer).toMatchObject({ status: 'conflict', request: { status: 'denied' } })
+    expect(executeTool).not.toHaveBeenCalled()
+    await vi.waitFor(async () => expect((await service.read(session.id))?.runs[0].status).toBe('completed'))
+    read = await store.read(session.id)
+    reply = read?.messages.find((message) => message.id === sent.reply.id)
+    expect(reply?.contentParts).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ type: 'tool-call', toolCallId: 'call-1', state: 'error' }),
+        expect.objectContaining({ type: 'tool-call', toolCallId: 'call-2', state: 'error' }),
+        expect.objectContaining({ type: 'text', text: 'Understood.' }),
+      ])
+    )
+  })
+
+  it('expiry leaves the side effect absent and the provider is not resumed on a stale answer', async () => {
+    let clock = 1_000_000
+    const marker = vi.fn()
+    const { service, session, store, executeTool } = await setupWorkMode({
+      clock: () => clock,
+      executeTool: async () => {
+        marker()
+        return { success: true }
+      },
+      script: [
+        [toolCallPart('call-1', 'run_command', { command: 'git commit -m x' }), toolFinish()],
+        [text('Done.')],
+      ],
+    })
+    await service.send(command(session.id))
+    await vi.waitFor(async () => expect(await store.readApprovalRequests!(session.id)).toHaveLength(1))
+    const request = (await store.readApprovalRequests!(session.id))[0]
+    clock = request.expiresAt + 1
+    const listed = await service.readApprovals({ sessionId: session.id })
+    expect(listed[0]).toMatchObject({ status: 'expired', resolvedAt: clock })
+    const answer = await service.answerApproval({
+      sessionId: session.id,
+      requestId: request.requestId,
+      decision: 'approve',
+      clientId: 'client-a',
+    })
+    expect(answer.status).toBe('conflict')
+    expect(executeTool).not.toHaveBeenCalled()
+    expect(marker).not.toHaveBeenCalled()
+  })
+
+  it('defers queued messages while an approval is pending and delivers after resolution', async () => {
+    const { service, session, store, calls } = await setupWorkMode({
+      script: [
+        [toolCallPart('call-1', 'run_command', { command: 'git commit -m x' }), toolFinish()],
+        [text('First done.')],
+        [text('Second reply.')],
+      ],
+    })
+    const first = await service.send(command(session.id))
+    if (!('user' in first)) throw new Error('Expected admission')
+    await vi.waitFor(async () => expect(await store.readApprovalRequests!(session.id)).toHaveLength(1))
+    const request = (await store.readApprovalRequests!(session.id))[0]
+    const queued = await service.send({ ...command(session.id), text: 'Next' })
+    expect(queued).toMatchObject({ status: 'queued' })
+    // Nothing was admitted into the paused turn.
+    expect((await store.read(session.id))?.session.runs).toHaveLength(1)
+    await service.answerApproval({ sessionId: session.id, requestId: request.requestId, decision: 'approve', clientId: 'client-a' })
+    await vi.waitFor(async () => expect((await service.read(session.id))?.runs).toHaveLength(2))
+    await vi.waitFor(async () => {
+      const runs = (await service.read(session.id))?.runs ?? []
+      expect(runs.every((run) => run.status === 'completed')).toBe(true)
+    })
+    expect(calls).toHaveLength(3)
+  })
+
+  it('denies unverifiable tools for unattended runs without creating a request', async () => {
+    const { service, session, store, executeTool } = await setupWorkMode({
+      settings: { executorJudge: { mode: 'autonomous' } },
+      script: [
+        [toolCallPart('call-1', 'run_command', { command: 'Remove-Item file.txt' }), toolFinish()],
+        [text('Denied.')],
+      ],
+    })
+    const sent = await service.send(command(session.id))
+    if (!('user' in sent)) throw new Error('Expected admission')
+    await vi.waitFor(async () => expect((await service.read(session.id))?.runs[0].status).toBe('completed'))
+    expect(executeTool).not.toHaveBeenCalled()
+    expect(await store.readApprovalRequests!(session.id)).toEqual([])
+    const read = await store.read(session.id)
+    const reply = read?.messages.find((message) => message.id === sent.reply.id)
+    const part = reply?.contentParts.find((candidate) => candidate.type === 'tool-call' && candidate.toolCallId === 'call-1')
+    expect(part).toMatchObject({
+      state: 'error',
+      result: { success: false, stderr: expect.stringContaining('unavailable to unattended runs') },
+    })
+  })
+
+  describe('crash safety: intent, effect and result', () => {
+    function crashStore(
+      base: BasicChatSessionRows,
+      hooks: {
+        updateMessage?: (args: Parameters<NonNullable<import('@shared/basic-chat-runs').BasicChatStorage['updateMessage']>>, run: (args: Parameters<NonNullable<import('@shared/basic-chat-runs').BasicChatStorage['updateMessage']>>) => Promise<void>) => Promise<void>
+        checkpoint?: (args: Parameters<BasicChatSessionRows['checkpoint']>, run: (args: Parameters<BasicChatSessionRows['checkpoint']>) => Promise<void>) => Promise<void>
+      }
+    ): import('@shared/basic-chat-runs').BasicChatStorage {
+      return new Proxy(base, {
+        get(target, property, receiver) {
+          const value = Reflect.get(target, property, receiver)
+          if (property === 'updateMessage' && hooks.updateMessage) {
+            return (...args: Parameters<NonNullable<import('@shared/basic-chat-runs').BasicChatStorage['updateMessage']>>) =>
+              hooks.updateMessage!(args, target.updateMessage!.bind(target) as never)
+          }
+          if (property === 'checkpoint' && hooks.checkpoint) {
+            return (...args: Parameters<BasicChatSessionRows['checkpoint']>) => hooks.checkpoint!(args, target.checkpoint.bind(target))
+          }
+          return typeof value === 'function' ? value.bind(target) : value
+        },
+      })
+    }
+
+    it('cuts at intent: the call is never executed and recovery records an unknown outcome', async () => {
+      const { service, session, store, executeTool } = await setupWorkMode({
+        beforeService: (base) =>
+          crashStore(base, {
+            updateMessage: async (args, run) => {
+              const write = args[2]
+              let intent = false
+              await run(args[0], args[1], (current) => {
+                const next = write(current)
+                intent = next.contentParts.some(
+                  (part) => part.type === 'tool-call' && part.state === 'call' && part.args !== undefined
+                )
+                return next
+              })
+              if (intent) throw new Error('simulated crash after intent')
+            },
+          }),
+        script: [
+          [toolCallPart('call-1', 'run_command', { command: 'Get-Content note.txt' }), toolFinish()],
+          [text('Done.')],
+        ],
+      })
+      const sent = await service.send(command(session.id))
+      if (!('user' in sent)) throw new Error('Expected admission')
+      await vi.waitFor(async () => expect((await service.read(session.id))?.runs[0].status).toBe('failed'))
+      expect(executeTool).not.toHaveBeenCalled()
+      // Restart: recovery projects outcome unknown and never executes the call.
+      await store.recover()
+      const restarted = new BasicChatRunService(
+        store,
+        new InferenceScheduler(),
+        vi.fn(async () => ({ model: { chatStream: async function* () {}, paint: async () => [] }, concurrency: 1 })),
+        vi.fn(),
+        undefined,
+        undefined,
+        () => ({ runBudgets: { approvalMinutes: 1 } }) as unknown as Settings,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        { readSafetyLists: defaultSafetyLists, executeTool }
+      )
+      await restarted.recoverQueuedWork()
+      expect(executeTool).not.toHaveBeenCalled()
+      const read = await service.read(session.id)
+      const reply = read?.runs.find((run) => run.id === sent.id)?.reply
+      expect(
+        reply?.contentParts.find((part) => part.type === 'tool-call' && part.toolCallId === 'call-1')
+      ).toMatchObject({ state: 'error', result: { error: expect.stringContaining('Outcome unknown') } })
+    })
+
+    it('cuts at effect: the call ran, the result was not persisted, and restart never re-runs it', async () => {
+      let ran = 0
+      const { service, session, store, executeTool } = await setupWorkMode({
+        executeTool: async () => {
+          ran += 1
+          return { ok: true }
+        },
+        beforeService: (base) =>
+          crashStore(base, {
+            updateMessage: async (args, run) => {
+              const write = args[2]
+              let resultWrite = false
+              await run(args[0], args[1], (current) => {
+                const next = write(current)
+                resultWrite = next.contentParts.some(
+                  (part) => part.type === 'tool-call' && part.state === 'result' && part.result !== undefined
+                )
+                return next
+              })
+              if (resultWrite) throw new Error('simulated crash before result persisted')
+            },
+          }),
+        script: [
+          [toolCallPart('call-1', 'run_command', { command: 'Get-Content note.txt' }), toolFinish()],
+          [text('Done.')],
+        ],
+      })
+      const sent = await service.send(command(session.id))
+      if (!('user' in sent)) throw new Error('Expected admission')
+      await vi.waitFor(async () => expect((await service.read(session.id))?.runs[0].status).toBe('failed'))
+      expect(ran).toBe(1)
+      await store.recover()
+      const restarted = new BasicChatRunService(
+        store,
+        new InferenceScheduler(),
+        vi.fn(async () => ({ model: { chatStream: async function* () {}, paint: async () => [] }, concurrency: 1 })),
+        vi.fn(),
+        undefined,
+        undefined,
+        () => ({ runBudgets: { approvalMinutes: 1 } }) as unknown as Settings,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        { readSafetyLists: defaultSafetyLists, executeTool }
+      )
+      await restarted.recoverQueuedWork()
+      expect(executeTool).toHaveBeenCalledOnce()
+      expect(ran).toBe(1)
+      const read = await service.read(session.id)
+      const reply = read?.runs.find((run) => run.id === sent.id)?.reply
+      expect(
+        reply?.contentParts.find((part) => part.type === 'tool-call' && part.toolCallId === 'call-1')
+      ).toMatchObject({ state: 'error', result: { error: expect.stringContaining('Outcome unknown') } })
+    })
+
+    it('cuts at result: a persisted result survives restart and the call never repeats', async () => {
+      let crashed = false
+      const { service, session, store, executeTool } = await setupWorkMode({
+        beforeService: (base) =>
+          crashStore(base, {
+            checkpoint: async (args, run) => {
+              // Crash once the tool result has already landed; streaming
+              // checkpoints before that pass through normally.
+              const landed =
+                !crashed &&
+                args[1].reply.contentParts.some(
+                  (part) => part.type === 'tool-call' && part.state === 'result'
+                )
+              await run(...args)
+              if (landed) {
+                crashed = true
+                throw new Error('simulated crash after result persisted')
+              }
+            },
+          }),
+        script: [
+          [toolCallPart('call-1', 'run_command', { command: 'Get-Content note.txt' }), toolFinish()],
+          [text('Done.')],
+        ],
+      })
+      const sent = await service.send(command(session.id))
+      if (!('user' in sent)) throw new Error('Expected admission')
+      await vi.waitFor(async () => expect((await service.read(session.id))?.runs[0].status).toBe('failed'))
+      await vi.waitFor(async () => {
+        const read = await service.read(session.id)
+        const reply = read?.runs.find((run) => run.id === sent.id)?.reply
+        expect(
+          reply?.contentParts.find((part) => part.type === 'tool-call' && part.toolCallId === 'call-1')
+        ).toMatchObject({ state: 'result', result: { ok: true } })
+      })
+      await store.recover()
+      const restarted = new BasicChatRunService(
+        store,
+        new InferenceScheduler(),
+        vi.fn(async () => ({ model: { chatStream: async function* () {}, paint: async () => [] }, concurrency: 1 })),
+        vi.fn(),
+        undefined,
+        undefined,
+        () => ({ runBudgets: { approvalMinutes: 1 } }) as unknown as Settings,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        { readSafetyLists: defaultSafetyLists, executeTool }
+      )
+      await restarted.recoverQueuedWork()
+      expect(executeTool).toHaveBeenCalledOnce()
+      const read = await service.read(session.id)
+      const reply = read?.runs.find((run) => run.id === sent.id)?.reply
+      expect(
+        reply?.contentParts.find((part) => part.type === 'tool-call' && part.toolCallId === 'call-1')
+      ).toMatchObject({ state: 'result', result: { ok: true } })
+    })
+  })
+})
 
 function gate() {
   let resolve!: () => void

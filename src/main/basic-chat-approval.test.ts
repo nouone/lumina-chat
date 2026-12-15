@@ -63,17 +63,35 @@ function createService(
       workingDirectory: string
     }) => Promise<unknown>
     resolveProvider?: () => Promise<unknown>
+    chatStream?: (prompt: unknown[]) => AsyncGenerator<unknown>
+    checkFileVersion?: (input: {
+      sessionId: string
+      filePath: string
+      workingDirectory: string
+      version: string
+    }) => Promise<boolean> | boolean
+    resolveCommandRetry?: (input: {
+      sessionId: string
+      command: string
+      cwd: string
+      shell: 'bash' | 'powershell'
+    }) => { valid: true; retryOf: string } | { valid: false; error: string }
+    fileMutationAdmission?: (input: unknown) => Promise<unknown> | unknown
   } = {}
 ) {
   const globalSettings = { runBudgets: { approvalMinutes: 1 } } as unknown as Settings
   const provider = options.resolveProvider ?? vi.fn(async () => undefined)
+  const chatStream = options.chatStream ?? (async function* () {})
   return new BasicChatRunService(
     store,
     new InferenceScheduler(),
     async () => {
       await provider()
       return {
-        model: { chatStream: async function* () {}, paint: async () => [] },
+        model: {
+          chatStream: (prompt: unknown[]) => chatStream(prompt),
+          paint: async () => [],
+        } as unknown as import('@shared/models/types').ModelInterface,
         concurrency: 1,
       }
     },
@@ -89,6 +107,11 @@ function createService(
       readSafetyLists: options.safety ?? defaultSafety,
       ...(options.clock ? { now: options.clock } : {}),
       ...(options.executeTool ? { executeTool: options.executeTool } : {}),
+      ...(options.checkFileVersion ? { checkFileVersion: options.checkFileVersion } : {}),
+      ...(options.resolveCommandRetry ? { resolveCommandRetry: options.resolveCommandRetry } : {}),
+      ...(options.fileMutationAdmission
+        ? { fileMutationAdmission: options.fileMutationAdmission as never }
+        : {}),
     }
   )
 }
@@ -694,6 +717,225 @@ describe('main-host persisted approval requests', () => {
     const reply = read?.messages.find((message) => message.id === run.reply.id)
     if (!reply) throw new Error('Missing reply')
     expect(replyPart(reply, toolCallId)).toMatchObject({ state: 'result', result: { ok: true } })
+  })
+})
+
+describe('main-host approval bindings and resume (pass 3)', () => {
+  const filePayload = {
+    type: 'file_mutation_approval',
+    title: 'Edit file: note.txt',
+    preview: '',
+    stats: { mode: 'edit', edits: 1, addedLines: 1, removedLines: 1 },
+    editPreview: { version: 'v1' },
+  }
+  const fileAdmission = () => ({ status: 'approval-required', payload: filePayload })
+  const fileArgs = { file_path: 'note.txt', edits: [{ old_text: 'a', new_text: 'b' }] }
+
+  async function pauseFileEdit(service: BasicChatRunService, store: BasicChatStorage, sessionId: string) {
+    const run = await seedRunningRun(store, sessionId)
+    const result = await service.requestToolCall({
+      sessionId,
+      runId: run.id,
+      replyMessageId: run.reply.id,
+      toolCallId: 'file-1',
+      toolName: 'edit_file',
+      args: fileArgs,
+      workingDirectory: workspace,
+    })
+    if (result.status !== 'pending') throw new Error('Expected pending')
+    return result.request
+  }
+
+  it('denies an edit approval when the previewed file version drifted', async () => {
+    const executeTool = vi.fn(async () => ({ success: true, file_path: 'note.txt' }))
+    const checkFileVersion = vi.fn(() => false)
+    const { store } = await createHarness()
+    const service = createService(store, { executeTool, checkFileVersion, fileMutationAdmission: fileAdmission })
+    const session = await service.create(selection)
+    await store.updateSessionSettings(
+      session.id,
+      { commandApprovalMode: 'smart', workingDirectories: [workspace] },
+      null
+    )
+    const request = await pauseFileEdit(service, store, session.id)
+    expect(request.uiPayload).toEqual(filePayload)
+    const answer = await service.answerApproval({
+      sessionId: session.id,
+      requestId: request.requestId,
+      decision: 'approve',
+      clientId: 'client-a',
+    })
+    expect(answer.status).toBe('denied')
+    if (answer.status !== 'denied') throw new Error('Expected denied')
+    expect(answer.reason).toContain('file changed')
+    expect(checkFileVersion).toHaveBeenCalledWith({
+      sessionId: session.id,
+      filePath: 'note.txt',
+      workingDirectory: canonicalWorkingDirectory(workspace),
+      version: 'v1',
+    })
+    expect(executeTool).not.toHaveBeenCalled()
+  })
+
+  it('executes an edit approval once when the previewed file version still matches', async () => {
+    const executeTool = vi.fn(async () => ({ success: true, file_path: 'note.txt' }))
+    const checkFileVersion = vi.fn(() => true)
+    const { store } = await createHarness()
+    const service = createService(store, { executeTool, checkFileVersion, fileMutationAdmission: fileAdmission })
+    const session = await service.create(selection)
+    await store.updateSessionSettings(
+      session.id,
+      { commandApprovalMode: 'smart', workingDirectories: [workspace] },
+      null
+    )
+    const request = await pauseFileEdit(service, store, session.id)
+    const answer = await service.answerApproval({
+      sessionId: session.id,
+      requestId: request.requestId,
+      decision: 'approve',
+      clientId: 'client-a',
+    })
+    expect(answer.status).toBe('approved')
+    expect(executeTool).toHaveBeenCalledOnce()
+    expect(executeTool).toHaveBeenCalledWith(
+      expect.objectContaining({ toolName: 'edit_file', args: fileArgs, uiPayload: filePayload })
+    )
+  })
+
+  it('carries the sandbox-retry reference and justification for an escalated host retry', async () => {
+    const resolveCommandRetry = vi.fn(() => ({ valid: true as const, retryOf: 'sandbox-retry-1' }))
+    const executeTool = vi.fn(async () => ({ success: true }))
+    const { store } = await createHarness()
+    const service = createService(store, { executeTool, resolveCommandRetry })
+    const session = await service.create(selection)
+    await store.updateSessionSettings(
+      session.id,
+      { commandApprovalMode: 'smart', workingDirectories: [workspace] },
+      null
+    )
+    const run = await seedRunningRun(store, session.id)
+    const result = await service.requestToolCall({
+      sessionId: session.id,
+      runId: run.id,
+      replyMessageId: run.reply.id,
+      toolCallId: 'tool-1',
+      toolName: 'run_command',
+      args: {
+        command: deniedCommand,
+        sandbox_permissions: 'danger-full-access',
+        justification: 'Needs the host toolchain.',
+      },
+      workingDirectory: workspace,
+    })
+    if (result.status !== 'pending') throw new Error('Expected pending')
+    expect(resolveCommandRetry).toHaveBeenCalledWith({
+      sessionId: session.id,
+      command: deniedCommand,
+      cwd: canonicalWorkingDirectory(workspace),
+      shell: process.platform === 'win32' ? 'powershell' : 'bash',
+    })
+    expect(result.request.uiPayload).toEqual({
+      type: 'command_escalation_approval',
+      command: deniedCommand,
+      retryOf: 'sandbox-retry-1',
+      justification: 'Needs the host toolchain.',
+      workdir: canonicalWorkingDirectory(workspace),
+    })
+  })
+
+  it('falls back to the plain command approval when no failed sandbox retry matches', async () => {
+    const resolveCommandRetry = vi.fn(() => ({ valid: false as const, error: 'No matching sandbox failure.' }))
+    const { store } = await createHarness()
+    const service = createService(store, { resolveCommandRetry })
+    const session = await service.create(selection)
+    await store.updateSessionSettings(
+      session.id,
+      { commandApprovalMode: 'smart', workingDirectories: [workspace] },
+      null
+    )
+    const run = await seedRunningRun(store, session.id)
+    const result = await service.requestToolCall({
+      sessionId: session.id,
+      runId: run.id,
+      replyMessageId: run.reply.id,
+      toolCallId: 'tool-1',
+      toolName: 'run_command',
+      args: {
+        command: deniedCommand,
+        sandbox_permissions: 'danger-full-access',
+        justification: 'Needs the host toolchain.',
+      },
+      workingDirectory: workspace,
+    })
+    if (result.status !== 'pending') throw new Error('Expected pending')
+    expect(result.request.uiPayload).toEqual({
+      type: 'user_exec_approval',
+      command: deniedCommand,
+      workdir: canonicalWorkingDirectory(workspace),
+    })
+  })
+
+  it('resumes the provider turn after approval with the tool result appended', async () => {
+    const calls: unknown[][] = []
+    const chatStream = async function* (prompt: unknown[]) {
+      calls.push(prompt)
+      yield { type: 'text-delta', id: 'text', text: 'Resumed reply.' } as never
+    }
+    const executeTool = vi.fn(async () => ({ success: true, exitCode: 0, stdout: 'ok', stderr: '' }))
+    const { store } = await createHarness()
+    const service = createService(store, { executeTool, chatStream })
+    const session = await service.create(selection)
+    await store.updateSessionSettings(
+      session.id,
+      {
+        agentMode: { value: 'on', locked: false, lockReason: null },
+        commandApprovalMode: 'smart',
+        workingDirectories: [workspace],
+      },
+      null
+    )
+    const run = await seedRunningRun(store, session.id)
+    const paused = await pauseRequest(service, store, session.id, run)
+    if (paused.result.status !== 'pending') throw new Error('Expected pending')
+    expect(calls).toEqual([])
+    const answer = await service.answerApproval({
+      sessionId: session.id,
+      requestId: paused.result.request.requestId,
+      decision: 'approve',
+      clientId: 'client-a',
+    })
+    expect(answer.status).toBe('approved')
+    expect(executeTool).toHaveBeenCalledOnce()
+    expect(calls).toHaveLength(1)
+    expect(calls[0]).toEqual(
+      expect.arrayContaining([
+        { role: 'user', content: 'run the command' },
+        expect.objectContaining({
+          role: 'assistant',
+          content: [expect.objectContaining({ type: 'tool-call', toolCallId: 'tool-1', toolName: 'run_command' })],
+        }),
+        expect.objectContaining({
+          role: 'tool',
+          content: [
+            expect.objectContaining({
+              type: 'tool-result',
+              toolCallId: 'tool-1',
+              toolName: 'run_command',
+              output: { type: 'json', value: { success: true, exitCode: 0, stdout: 'ok', stderr: '' } },
+            }),
+          ],
+        }),
+      ])
+    )
+    await vi.waitFor(async () => expect((await service.read(session.id))?.runs[0].status).toBe('completed'))
+    const read = await store.read(session.id)
+    const reply = read?.messages.find((message) => message.id === run.reply.id)
+    expect(reply?.contentParts).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ type: 'tool-call', toolCallId: 'tool-1', state: 'result' }),
+        expect.objectContaining({ type: 'text', text: 'Resumed reply.' }),
+      ])
+    )
   })
 })
 
