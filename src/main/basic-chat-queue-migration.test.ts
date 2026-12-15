@@ -72,13 +72,13 @@ async function setupMigration(
 const messageItem = (
   id: string,
   body: string,
-  anchor: string,
+  anchor?: string,
   extra: { inFlight?: boolean; steerRequested?: boolean } = {}
 ) => ({
   kind: 'message' as const,
   id,
   createdAt: 1700000000000,
-  conversationAnchorId: anchor,
+  ...(anchor ? { conversationAnchorId: anchor } : {}),
   message: { id, role: 'user', contentParts: [{ type: 'text', text: body }] },
   ...extra,
 })
@@ -156,12 +156,14 @@ describe('renderer queue migration into the main host', () => {
       yield text('reply to ' + body)
     })
     const first = await service.send({ sessionId: session.id, commandId: randomUUID(), text: 'anchor turn' })
-    expect('status' in first).toBe(false)
+    // An admitted send returns the running run; only the queued variant carries entryId.
+    expect('entryId' in first).toBe(false)
     await vi.waitFor(async () => {
       expect((await service.read(session.id))?.runs[0]?.status).toBe('completed')
     })
     const read = await service.read(session.id)
-    const anchor = read?.messages.at(-1)?.id
+    // service.read returns the session runs; the settled reply is the last conversation message.
+    const anchor = read?.runs.at(-1)?.reply.id
     if (!anchor) throw new Error('Missing assistant anchor')
     const messageId = randomUUID()
     const result = await service.migrateQueue({ sessionId: session.id, items: [messageItem(messageId, 'migrated text', anchor)] })
@@ -259,7 +261,8 @@ describe('renderer queue migration into the main host', () => {
       await original(sessionId, entries)
     })
     const migratedId = randomUUID()
-    const migration = service.migrateQueue({ sessionId: session.id, items: [messageItem(migratedId, 'migrated', randomUUID())] })
+    // No anchor: this fresh session has no messages, so an anchored item would pause as diverged.
+    const migration = service.migrateQueue({ sessionId: session.id, items: [messageItem(migratedId, 'migrated')] })
     await writeStarted.promise
     // Recovery runs while the migration write is still pending; it must wait.
     const recovery = service.recoverQueuedWork()

@@ -414,6 +414,8 @@ it('accepts a renderer manual trigger on its running mirror before the summary f
       return () => mirrorCompaction.mockReset()
     },
     invoke: (channel: string, payload: unknown) => {
+      // canCompressNow checks the durable queue through the main client first.
+      if (channel === BASIC_CHAT_RUNS.readQueue) return Promise.resolve({ entries: [] })
       expect(channel).toBe(BASIC_CHAT_RUNS.compact)
       pending = service.compact(payload)
       return pending
