@@ -1,5 +1,7 @@
 import {
   BASIC_CHAT_RUNS,
+  type BasicChatApprovalAnswerCommand,
+  type BasicChatApprovalAnswerOutcome,
   type BasicChatAuxiliaryCommand,
   type BasicChatAuxiliaryResult,
   type BasicChatCommand,
@@ -16,6 +18,7 @@ import {
   type BasicChatSteerCommand,
   type BasicChatSession,
 } from '@shared/basic-chat-runs'
+import type { BasicChatApprovalRequest } from '@shared/basic-chat-approvals'
 
 /** The caller owns its draft and presentation. Read returns the current host snapshot after reconnect. */
 export function createBasicChatRunClient(invoke: (channel: string, payload: unknown) => Promise<unknown>) {
@@ -65,6 +68,14 @@ export function createBasicChatRunClient(invoke: (channel: string, payload: unkn
     /** One-time handoff of a session's renderer-persisted queue to the durable host queue. */
     migrateQueue(command: BasicChatQueueMigrationCommand): Promise<BasicChatQueueMigrationResult> {
       return invoke(BASIC_CHAT_RUNS.migrateQueue, command) as Promise<BasicChatQueueMigrationResult>
+    },
+    /** The session's persisted approval requests (expiry evaluated by the host on read). */
+    readApprovals(sessionId: string): Promise<BasicChatApprovalRequest[]> {
+      return invoke(BASIC_CHAT_RUNS.readApprovals, sessionId) as Promise<BasicChatApprovalRequest[]>
+    },
+    /** Answers a persisted request; only the request identity and the decision cross the wire. */
+    answerApproval(command: BasicChatApprovalAnswerCommand): Promise<BasicChatApprovalAnswerOutcome> {
+      return invoke(BASIC_CHAT_RUNS.answerApproval, command) as Promise<BasicChatApprovalAnswerOutcome>
     },
   }
 }

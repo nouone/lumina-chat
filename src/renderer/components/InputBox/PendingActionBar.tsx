@@ -26,6 +26,8 @@ import clsx from 'clsx'
 import { type FC, type MouseEvent, memo, useEffect, useMemo, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { currentGenerationService } from '@/adapters/CurrentGenerationService'
+import { usePersistedApprovals } from '@/hooks/usePersistedApprovals'
+import { mainBasicChatClient } from '@/packages/basic-chat-run-client'
 import { useIsSmallScreen } from '@/hooks/useScreenChange'
 import { getLogger } from '@/lib/utils'
 import { formatComputePointsRemainingRatio } from '@/packages/chatbox-cli/compute-points'
@@ -784,9 +786,183 @@ const PendingActionBarContent: FC<PendingActionContentProps> = ({ sessionId, mes
   )
 }
 
+/**
+ * Main-host approvals (Slice 7f pass 4): reads persisted requests and answers
+ * them over desktop IPC. The renderer supplies only the request id and the
+ * decision; the deadline and denial reason come from the persisted request.
+ */
+const PersistedPendingActionBar: FC<{ sessionId: string; activeThreadId: string }> = ({ sessionId }) => {
+  const { t } = useTranslation()
+  const isSmallScreen = useIsSmallScreen()
+  const { requests, refresh } = usePersistedApprovals(sessionId)
+  const pending = useMemo(
+    () => requests.filter((request) => request.status === 'pending').sort((a, b) => a.createdAt - b.createdAt),
+    [requests]
+  )
+  const current = pending[0]
+  const currentKey = current?.requestId
+  const [acting, setActing] = useState<'approve' | 'deny' | null>(null)
+  const [notice, setNotice] = useState<{ key: string; text: string } | null>(null)
+  const [expandedKey, setExpandedKey] = useState<string | null>(null)
+
+  const armingRef = useRef<{ key: string | undefined; until: number } | null>(null)
+  if (!armingRef.current || armingRef.current.key !== currentKey) {
+    armingRef.current = { key: currentKey, until: Date.now() + PENDING_ACTION_ARMING_MS }
+  }
+  const [isArmed, setIsArmed] = useState(false)
+  useEffect(() => {
+    setIsArmed(false)
+    const timer = window.setTimeout(() => {
+      if (armingRef.current?.key === currentKey) setIsArmed(true)
+    }, PENDING_ACTION_ARMING_MS)
+    return () => window.clearTimeout(timer)
+  }, [currentKey])
+
+  // An invalidated or expired request that was on screen leaves its reason behind.
+  const pendingIdsRef = useRef<string[]>([])
+  useEffect(() => {
+    const previous = pendingIdsRef.current
+    pendingIdsRef.current = pending.map((request) => request.requestId)
+    if (previous.length === 0) return
+    for (const requestId of previous) {
+      const resolved = requests.find((request) => request.requestId === requestId)
+      if (!resolved || resolved.status === 'pending') continue
+      if (resolved.status === 'denied' && resolved.resolutionReason && resolved.resolutionReason !== 'batch-denied') {
+        setNotice({ key: requestId, text: resolved.resolutionReason })
+      } else if (resolved.status === 'expired') {
+        setNotice({ key: requestId, text: t('The approval expired.') })
+      }
+    }
+  }, [pending, requests, t])
+
+  const answer = (decision: 'approve' | 'deny') => {
+    const client = mainBasicChatClient()
+    if (!client || !current || acting || Date.now() < (armingRef.current?.until ?? 0)) return
+    const requestId = current.requestId
+    setActing(decision)
+    client
+      .answerApproval({ sessionId, requestId, decision })
+      .then(async (result) => {
+        if (result.status === 'conflict') {
+          setNotice({ key: requestId, text: t('This approval was already answered.') })
+          await refresh()
+        } else if (result.status === 'expired') {
+          setNotice({ key: requestId, text: t('The approval expired.') })
+          await refresh()
+        } else if (result.status === 'denied') {
+          if (result.reason) setNotice({ key: requestId, text: result.reason })
+          await refresh()
+        } else {
+          await refresh()
+        }
+      })
+      .catch((error) => {
+        log.error('Failed to answer the approval request:', error)
+        toastActions.add(t('Failed to apply the action. Please try again.'))
+      })
+      .finally(() => setActing(null))
+  }
+
+  if (!current) {
+    if (!notice) return null
+    return (
+      <Box data-testid={TestId.toolCall.actionBar} className={clsx(INPUT_SURFACE_CLASS_NAME, !isSmallScreen && INPUT_SURFACE_MIN_HEIGHT_CLASS_NAME)} style={INPUT_SURFACE_STYLE}>
+        <Text size="xs" c="chatbox-tertiary" px="sm">
+          {notice.text}
+        </Text>
+      </Box>
+    )
+  }
+
+  const pauseReason = current.uiPayload as ApprovalPauseReason
+  const interaction: PendingPauseInteraction = {
+    kind: 'approval',
+    messageId: current.replyMessageId,
+    toolCallId: current.toolCallId,
+    pauseReason,
+  }
+  const workdir = getWorkdir(interaction)
+
+  return (
+    <Box
+      data-testid={TestId.toolCall.actionBar}
+      {...{ [AutomationStateAttr.actionBarArmed]: isArmed ? 'true' : 'false' }}
+      className={clsx(INPUT_SURFACE_CLASS_NAME, !isSmallScreen && INPUT_SURFACE_MIN_HEIGHT_CLASS_NAME)}
+      style={INPUT_SURFACE_STYLE}
+    >
+      <Text
+        data-testid="persisted-approval-deadline"
+        title={new Date(current.expiresAt).toLocaleString()}
+        size="xs"
+        c="dimmed"
+        px="sm"
+      >
+        {t('Approval expires {{time}}', { time: new Date(current.expiresAt).toLocaleString() })}
+      </Text>
+      <Box key={currentKey} className="chatbox-action-item-enter flex flex-col px-2" style={{ gap: 7 }}>
+        <PendingHeading
+          interaction={interaction}
+          progress={pending.length > 1 ? { current: 1, total: pending.length } : null}
+          progressKey={pending.length}
+          countdown={null}
+          onView={() => void revealPausedStep(sessionId, current.replyMessageId, current.toolCallId)}
+        />
+        <ApprovalBody
+          pauseReason={pauseReason}
+          explanation={{
+            expanded: expandedKey === currentKey,
+            onExpandedChange: (expanded) => setExpandedKey(expanded ? (currentKey ?? null) : null),
+          }}
+        />
+        {notice && <Text data-testid="persisted-approval-notice" size="xs" c="chatbox-error">{notice.text}</Text>}
+      </Box>
+      <Group justify={workdir ? 'space-between' : 'flex-end'} wrap="nowrap" gap="sm">
+        {workdir && (
+          <Text size="xs" c="chatbox-tertiary" truncate="end" className="min-w-0 pl-2" title={workdir}>
+            {workdir}
+          </Text>
+        )}
+        <Group gap={6} wrap="nowrap" className="shrink-0">
+          <Button
+            data-testid={TestId.toolCall.deny}
+            variant="default"
+            size="compact-sm"
+            h={32}
+            px={12}
+            radius="md"
+            loading={acting === 'deny'}
+            disabled={acting === 'approve'}
+            onClick={() => answer('deny')}
+          >
+            {t('Deny')}
+          </Button>
+          <Button
+            data-testid={TestId.toolCall.approve}
+            size="compact-sm"
+            h={32}
+            px={16}
+            radius="xl"
+            fw={500}
+            leftSection={<IconCheck size={15} stroke={2.5} />}
+            color="chatbox-brand"
+            loading={acting === 'approve'}
+            disabled={acting === 'deny'}
+            onClick={() => answer('approve')}
+          >
+            {t('Approve')}
+          </Button>
+        </Group>
+      </Group>
+    </Box>
+  )
+}
+
 const PendingActionBar: FC<PendingActionBarProps> = (props) => {
   const { t } = useTranslation()
   const query = rendererApplication.sessionHooks.useSessionMessage(props.sessionId, props.messageIds[0] ?? null)
+  if (mainBasicChatClient()) {
+    return <PersistedPendingActionBar key={props.activeThreadId} sessionId={props.sessionId} activeThreadId={props.activeThreadId} />
+  }
   if (!props.messageIds.length) return null
   if (query.isLoading) return <Loader size="xs" />
   if (query.isError) return <Button onClick={() => void query.refetch()}>{t('Try Again')}</Button>

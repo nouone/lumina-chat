@@ -1,8 +1,10 @@
 // @vitest-environment jsdom
 
 import { MantineProvider } from '@mantine/core'
+import type { BasicChatApprovalRequest } from '@shared/basic-chat-approvals'
+import { BASIC_CHAT_RUNS } from '@shared/basic-chat-runs'
 import type { MessageToolCallPart } from '@shared/types'
-import { cleanup, fireEvent, render, screen } from '@testing-library/react'
+import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 
 const { useBlobMock } = vi.hoisted(() => ({ useBlobMock: vi.fn() }))
@@ -52,6 +54,7 @@ vi.mock('@/stores/uiStore', () => ({
   useUIStore: (selector: (state: { setPictureShow: () => void }) => unknown) => selector({ setPictureShow: vi.fn() }),
 }))
 
+import { resetPersistedApprovals } from '@/stores/persistedApprovalsStore'
 import { StepTimelineUI } from './StepTimelineUI'
 
 function commandPart(overrides: Partial<MessageToolCallPart> = {}): MessageToolCallPart {
@@ -271,5 +274,96 @@ describe('command execution timeline', () => {
 
     expect(screen.getByText(/Failed/)).toBeTruthy()
     expect(screen.queryByText(/Stopped/)).toBeNull()
+  })
+})
+
+describe('ToolCallPartUI against persisted main-host approvals', () => {
+  const request = (overrides: Partial<BasicChatApprovalRequest> = {}): BasicChatApprovalRequest => ({
+    requestId: 'req-1',
+    sessionId: 's1',
+    runId: 'run-1',
+    replyMessageId: 'msg-1',
+    toolCallId: 'tc-1',
+    toolName: 'run_command',
+    workingDirectory: '/repo',
+    argumentsDigest: 'digest',
+    uiPayload: { type: 'user_exec_approval', command: 'rm -rf build', workdir: '/repo' },
+    policy: {
+      approvalMode: 'smart',
+      workingDirectories: ['/repo'],
+      safety: { blockedSites: [], protectedFolders: [], alwaysAskCommands: [] },
+    },
+    status: 'pending',
+    createdAt: 1,
+    expiresAt: Date.now() + 600_000,
+    ...overrides,
+  })
+
+  const pausedRunCommand = () =>
+    commandPart({
+      toolCallId: 'tc-1',
+      toolName: 'run_command',
+      args: { command: 'rm -rf build' },
+      state: 'paused',
+      pauseReason: { type: 'user_exec_approval', command: 'rm -rf build', workdir: '/repo' },
+    })
+
+  const stubHost = (list: BasicChatApprovalRequest[]) => {
+    const invoke = vi.fn(async (channel: string) => {
+      if (channel === BASIC_CHAT_RUNS.readApprovals) return list
+      throw new Error(`Unexpected channel ${channel}`)
+    })
+    ;(window as unknown as { electronAPI?: unknown }).electronAPI = {
+      mainInferenceScheduling: true,
+      invoke,
+      onBasicChatApprovalMirror: vi.fn(() => () => {}),
+    }
+    return invoke
+  }
+
+  afterEach(() => {
+    delete (window as unknown as { electronAPI?: unknown }).electronAPI
+    resetPersistedApprovals()
+  })
+
+  it('reads the persisted request for a paused step: admission label and deadline from expiresAt', async () => {
+    const pending = request()
+    stubHost([pending])
+    render(
+      <MantineProvider>
+        <StepTimelineUI parts={[pausedRunCommand()]} sessionId="s1" messageId="msg-1" />
+      </MantineProvider>
+    )
+    await waitFor(() =>
+      expect(screen.getByTestId('persisted-approval-deadline').getAttribute('title')).toBe(
+        new Date(pending.expiresAt).toLocaleString()
+      )
+    )
+    expect(screen.getByText('Approval required')).toBeTruthy()
+    expect(screen.queryByTestId('persisted-approval-reason')).toBeNull()
+  })
+
+  it('shows the denial reason when the persisted request was invalidated', async () => {
+    const reason = 'Approval is no longer valid because the approval mode changed.'
+    stubHost([request({ status: 'denied', resolutionReason: reason })])
+    render(
+      <MantineProvider>
+        <StepTimelineUI parts={[pausedRunCommand()]} sessionId="s1" messageId="msg-1" />
+      </MantineProvider>
+    )
+    expect(await screen.findByText(reason)).toBeTruthy()
+    expect(screen.getByText('Approval denied')).toBeTruthy()
+    expect(screen.queryByTestId('persisted-approval-deadline')).toBeNull()
+  })
+
+  it('leaves the paused-part path untouched when the flag is off', () => {
+    render(
+      <MantineProvider>
+        <StepTimelineUI parts={[pausedRunCommand()]} sessionId="s1" messageId="msg-1" />
+      </MantineProvider>
+    )
+    expect(screen.getByText('Respond in the action bar at the bottom.')).toBeTruthy()
+    expect(screen.queryByTestId('persisted-approval-deadline')).toBeNull()
+    expect(screen.queryByText('Approval required')).toBeNull()
   })
 })

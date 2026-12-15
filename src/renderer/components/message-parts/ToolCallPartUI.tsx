@@ -1,4 +1,6 @@
 import { useToolAdmissionStatus } from '@/hooks/useToolAdmissionStatus'
+import { usePersistedApprovalRequest } from '@/hooks/usePersistedApprovals'
+import type { BasicChatApprovalRequest } from '@shared/basic-chat-approvals'
 import { isApprovalPauseReason } from '@chatbox/core/message-approval'
 import NiceModal from '@ebay/nice-modal-react'
 import { Alert, Box, Button, Code, Collapse, Group, Paper, Stack, Text, Tooltip, UnstyledButton } from '@mantine/core'
@@ -1389,8 +1391,22 @@ function truncateSummary(value: string, maxLength = 56): string {
 // Read-only pause details: what the agent is waiting on. All decision actions
 // (Approve/Deny/Continue/Stop) live in the pending-action bar at the bottom of
 // the conversation, which takes over the input box slot while input is locked.
-const PausedToolCallDetails: FC<{ part: MessageToolCallPart }> = ({ part }) => {
+function persistedApprovalLabel(request: BasicChatApprovalRequest, t: (key: string) => string): string {
+  switch (request.status) {
+    case 'pending':
+      return t('Approval required')
+    case 'approved':
+      return t('Approved')
+    case 'expired':
+      return t('Approval expired')
+    case 'denied':
+      return request.resolutionReason ? t('Approval denied') : t('Denied')
+  }
+}
+
+const PausedToolCallDetails: FC<{ part: MessageToolCallPart; sessionId?: string }> = ({ part, sessionId }) => {
   const { t } = useTranslation()
+  const { request: persistedRequest } = usePersistedApprovalRequest(sessionId, part.toolCallId)
   const pauseReason = part.pauseReason
   const title =
     pauseReason?.type === 'tool_call_limit'
@@ -1455,6 +1471,26 @@ const PausedToolCallDetails: FC<{ part: MessageToolCallPart }> = ({ part }) => {
           {t('Explanation failed')}
         </Text>
       )}
+      {persistedRequest?.status === 'pending' && (
+        <Text
+          data-testid="persisted-approval-deadline"
+          title={new Date(persistedRequest.expiresAt).toLocaleString()}
+          size="xs"
+          c="chatbox-tertiary"
+        >
+          {t('Approval expires {{time}}', { time: new Date(persistedRequest.expiresAt).toLocaleString() })}
+        </Text>
+      )}
+      {persistedRequest?.status === 'denied' && persistedRequest.resolutionReason && (
+        <Text data-testid="persisted-approval-reason" size="xs" c="chatbox-error">
+          {persistedRequest.resolutionReason}
+        </Text>
+      )}
+      {persistedRequest?.status === 'expired' && (
+        <Text data-testid="persisted-approval-reason" size="xs" c="chatbox-tertiary">
+          {t('The approval expired.')}
+        </Text>
+      )}
     </Stack>
   )
 }
@@ -1497,9 +1533,9 @@ const WebSearchDetails: FC<{ part: MessageToolCallPart }> = ({ part }) => {
   )
 }
 
-const TimelineToolCallDetail: FC<{ part: MessageToolCallPart }> = ({ part }) => {
+const TimelineToolCallDetail: FC<{ part: MessageToolCallPart; sessionId?: string }> = ({ part, sessionId }) => {
   if (part.state === 'paused') {
-    return <PausedToolCallDetails part={part} />
+    return <PausedToolCallDetails part={part} sessionId={sessionId} />
   }
   if (part.toolName === 'web_search') {
     return <WebSearchDetails part={part} />
@@ -1736,6 +1772,18 @@ const TimelineToolCallStepContent: FC<TimelineToolCallStepProps & { commandResul
   const displaySummary = ptcSuffix && summary ? `${summary} · ${ptcSuffix}` : summary
 
   const admission = useToolAdmissionStatus(sessionId, part.toolCallId)
+  const { host: persistedApprovalHost, request: persistedRequest } = usePersistedApprovalRequest(sessionId, part.toolCallId)
+  const admissionLabel = admission
+    ? t({
+        allowed: 'Allowed',
+        denied: 'Denied',
+        'approval-required': 'Approval required',
+        approved: 'Approved',
+        'approval-denied': 'Approval denied',
+      }[admission.outcome])
+    : persistedApprovalHost && persistedRequest
+      ? persistedApprovalLabel(persistedRequest, t)
+      : undefined
   const hasDetail = isPaused || part.state !== 'call' || isCommandExecutionPart(part)
   // A step unfolded under the summary row of its run: no rail marker of its own,
   // a smaller label and the argument it ran against.
@@ -1780,7 +1828,7 @@ const TimelineToolCallStepContent: FC<TimelineToolCallStepProps & { commandResul
               {displaySummary}
             </Text>
           )}
-          {admission && <Text size="xs" c="chatbox-secondary" title={admission.reason}>{t({ allowed: 'Allowed', denied: 'Denied', 'approval-required': 'Approval required', approved: 'Approved', 'approval-denied': 'Approval denied' }[admission.outcome])}</Text>}
+          {admissionLabel && <Text size="xs" c="chatbox-secondary" title={admission?.reason}>{admissionLabel}</Text>}
           {isLoading && <ToolCallRunningDots />}
           {showTime && (
             <Text size="xs" c="chatbox-tertiary" lh="20px" className="shrink-0 tabular-nums">
@@ -1861,7 +1909,7 @@ const TimelineToolCallStepContent: FC<TimelineToolCallStepProps & { commandResul
             overflow: 'hidden',
           }}
         >
-          <TimelineToolCallDetail part={part} />
+          <TimelineToolCallDetail part={part} sessionId={sessionId} />
         </Box>
       </Collapse>
     </Box>

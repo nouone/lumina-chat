@@ -1,9 +1,12 @@
 // @vitest-environment jsdom
 
 import { MantineProvider } from '@mantine/core'
+import type { BasicChatApprovalRequest } from '@shared/basic-chat-approvals'
+import type { BasicChatApprovalMirrorEvent } from '@shared/basic-chat-runs'
+import { BASIC_CHAT_RUNS } from '@shared/basic-chat-runs'
 import { TestId } from '@shared/automation/testids'
 import type { Message, MessageToolCallPart, Session } from '@shared/types'
-import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 
 const rowReads = vi.hoisted(() => ({ message: undefined as Message | undefined }))
@@ -47,6 +50,7 @@ vi.mock('@/stores/toastActions', () => ({ add: vi.fn() }))
 
 import { currentGenerationService } from '@/adapters/CurrentGenerationService'
 import { pulsePendingActionBar } from '@/stores/approvalAttentionStore'
+import { resetPersistedApprovals } from '@/stores/persistedApprovalsStore'
 import { APPROVAL_RESPONSE_TIMEOUT_MS } from '@chatbox/core/message-approval'
 import RowPendingActionBar, { PENDING_ACTION_ARMING_MS } from './PendingActionBar'
 
@@ -114,6 +118,41 @@ function withForkPosition(session: Session, pivotMessageId: string, position: nu
       },
     },
   }
+}
+
+const persistedApproval = (overrides: Partial<BasicChatApprovalRequest> = {}): BasicChatApprovalRequest => ({
+  requestId: 'req-1',
+  sessionId: 'session-1',
+  runId: 'run-1',
+  replyMessageId: 'msg-1',
+  toolCallId: 'tc-persisted',
+  toolName: 'run_command',
+  workingDirectory: '/repo',
+  argumentsDigest: 'digest',
+  uiPayload: { type: 'user_exec_approval', command: 'rm -rf build', workdir: '/repo' },
+  policy: {
+    approvalMode: 'smart',
+    workingDirectories: ['/repo'],
+    safety: { blockedSites: [], protectedFolders: [], alwaysAskCommands: [] },
+  },
+  status: 'pending',
+  createdAt: 1,
+  expiresAt: Date.now() + 600_000,
+  ...overrides,
+})
+
+function stubMainHost(invoke: (channel: string, payload: unknown) => Promise<unknown>) {
+  const pushes: ((event: BasicChatApprovalMirrorEvent) => void)[] = []
+  const spy = vi.fn(invoke)
+  ;(window as unknown as { electronAPI?: unknown }).electronAPI = {
+    mainInferenceScheduling: true,
+    invoke: spy,
+    onBasicChatApprovalMirror: (callback: (event: BasicChatApprovalMirrorEvent) => void) => {
+      pushes.push(callback)
+      return () => {}
+    },
+  }
+  return { invoke: spy, push: (event: BasicChatApprovalMirrorEvent) => pushes.forEach((callback) => callback(event)) }
 }
 
 const commandApproval = pausedPart({
@@ -460,3 +499,162 @@ describe('PendingActionBar', () => {
     })
   })
 })
+
+describe('PendingActionBar against the main-host client', () => {
+  const removeElectronAPI = () => {
+    delete (window as unknown as { electronAPI?: unknown }).electronAPI
+  }
+
+  beforeEach(() => {
+    vi.clearAllMocks()
+    vi.useFakeTimers({ toFake: ['Date'] })
+  })
+  afterEach(() => {
+    cleanup()
+    removeElectronAPI()
+    resetPersistedApprovals()
+    vi.useRealTimers()
+  })
+
+  it('renders the persisted request with its deadline and answers with identity and decision only', async () => {
+    const request = persistedApproval()
+    let list = [request]
+    const host = stubMainHost(async (channel) => {
+      if (channel === BASIC_CHAT_RUNS.readApprovals) return list
+      if (channel === BASIC_CHAT_RUNS.answerApproval) {
+        list = [{ ...request, status: 'approved' }]
+        return { status: 'approved', request: list[0] }
+      }
+      throw new Error(`Unexpected channel ${channel}`)
+    })
+    renderBar(makeSession([]))
+    await waitFor(() => expect(screen.getByText('rm -rf build')).toBeTruthy())
+    expect(screen.getByTestId('persisted-approval-deadline').getAttribute('title')).toBe(
+      new Date(request.expiresAt).toLocaleString()
+    )
+    armBar()
+    fireEvent.click(screen.getByTestId(TestId.toolCall.approve))
+    await waitFor(() =>
+      expect(host.invoke).toHaveBeenCalledWith(BASIC_CHAT_RUNS.answerApproval, {
+        sessionId: 'session-1',
+        requestId: 'req-1',
+        decision: 'approve',
+      })
+    )
+    expect(host.invoke).not.toHaveBeenCalledWith(BASIC_CHAT_RUNS.answerApproval, expect.objectContaining({ approved: true }))
+    expect(currentGenerationService.continuePausedToolCall).not.toHaveBeenCalled()
+  })
+
+  it('refreshes on conflict and shows the stale-answer notice', async () => {
+    const request = persistedApproval()
+    let list = [request]
+    let reads = 0
+    const host = stubMainHost(async (channel) => {
+      if (channel === BASIC_CHAT_RUNS.readApprovals) {
+        reads += 1
+        return list
+      }
+      if (channel === BASIC_CHAT_RUNS.answerApproval) {
+        list = [{ ...request, status: 'denied', answeredBy: 'other-client' }]
+        return { status: 'conflict', request: list[0] }
+      }
+      throw new Error(`Unexpected channel ${channel}`)
+    })
+    renderBar(makeSession([]))
+    await waitFor(() => expect(screen.getByText('rm -rf build')).toBeTruthy())
+    armBar()
+    fireEvent.click(screen.getByTestId(TestId.toolCall.deny))
+    await waitFor(() => expect(screen.getByText('This approval was already answered.')).toBeTruthy())
+    expect(host.invoke).toHaveBeenCalledWith(BASIC_CHAT_RUNS.answerApproval, {
+      sessionId: 'session-1',
+      requestId: 'req-1',
+      decision: 'deny',
+    })
+    expect(reads).toBeGreaterThanOrEqual(2)
+  })
+
+  it('shows the denial reason on invalidation and refreshes', async () => {
+    const request = persistedApproval()
+    const reason = 'Approval is no longer valid because the approval mode changed.'
+    let list = [request]
+    let reads = 0
+    stubMainHost(async (channel) => {
+      if (channel === BASIC_CHAT_RUNS.readApprovals) {
+        reads += 1
+        return list
+      }
+      if (channel === BASIC_CHAT_RUNS.answerApproval) {
+        list = [{ ...request, status: 'denied', resolutionReason: reason }]
+        return { status: 'denied', reason, request: list[0] }
+      }
+      throw new Error(`Unexpected channel ${channel}`)
+    })
+    renderBar(makeSession([]))
+    await waitFor(() => expect(screen.getByText('rm -rf build')).toBeTruthy())
+    armBar()
+    fireEvent.click(screen.getByTestId(TestId.toolCall.approve))
+    await waitFor(() => expect(screen.getByText(reason)).toBeTruthy())
+    expect(reads).toBeGreaterThanOrEqual(2)
+  })
+
+  it('refreshes on an expired answer and reports expiry', async () => {
+    const request = persistedApproval()
+    let list = [request]
+    let reads = 0
+    stubMainHost(async (channel) => {
+      if (channel === BASIC_CHAT_RUNS.readApprovals) {
+        reads += 1
+        return list
+      }
+      if (channel === BASIC_CHAT_RUNS.answerApproval) {
+        list = [{ ...request, status: 'expired', resolutionReason: 'expired' }]
+        return { status: 'expired', request: list[0] }
+      }
+      throw new Error(`Unexpected channel ${channel}`)
+    })
+    renderBar(makeSession([]))
+    await waitFor(() => expect(screen.getByText('rm -rf build')).toBeTruthy())
+    armBar()
+    fireEvent.click(screen.getByTestId(TestId.toolCall.approve))
+    await waitFor(() => expect(screen.getByText('The approval expired.')).toBeTruthy())
+    expect(reads).toBeGreaterThanOrEqual(2)
+  })
+
+  it('learns about new and invalidated requests from the host push event without polling', async () => {
+    const request = persistedApproval()
+    const host = stubMainHost(async (channel) => {
+      if (channel === BASIC_CHAT_RUNS.readApprovals) return []
+      throw new Error(`Unexpected channel ${channel}`)
+    })
+    renderBar(makeSession([]))
+    await waitFor(() => expect(host.invoke).toHaveBeenCalledWith(BASIC_CHAT_RUNS.readApprovals, 'session-1'))
+    expect(screen.queryByTestId(TestId.toolCall.actionBar)).toBeNull()
+    act(() => host.push({ sessionId: 'session-1', request }))
+    expect(await screen.findByText('rm -rf build')).toBeTruthy()
+    const reason = 'Approval is no longer valid because the granted working directories changed.'
+    act(() =>
+      host.push({
+        sessionId: 'session-1',
+        request: { ...request, status: 'denied', resolutionReason: reason },
+      })
+    )
+    expect(await screen.findByText(reason)).toBeTruthy()
+    expect(host.invoke).toHaveBeenCalledTimes(1)
+  })
+
+  it('leaves the paused-part path untouched when the flag is off', () => {
+    const invoke = vi.fn(async () => [])
+    ;(window as unknown as { electronAPI?: unknown }).electronAPI = {
+      mainInferenceScheduling: false,
+      invoke,
+      onBasicChatApprovalMirror: vi.fn(() => () => {}),
+    }
+    renderBar(makeSession([commandApproval]))
+    expect(screen.getByText('rm -rf build')).toBeTruthy()
+    armBar()
+    fireEvent.click(screen.getByTestId(TestId.toolCall.approve))
+    expect(currentGenerationService.continuePausedToolCall).toHaveBeenCalledWith('session-1', 'msg-1', 'tc-cmd')
+    expect(invoke).not.toHaveBeenCalled()
+  })
+})
+
