@@ -91,6 +91,11 @@ it.skipIf(process.platform === 'linux' && !process.env.DISPLAY)(
                   pathMessageIds: entry.messages.map((message) => message.id),
                 }
               }
+              async checkpointCompaction(sessionId: string, run: NonNullable<BasicChatSession['compaction']>) {
+                const entry = this.sessions.get(sessionId)
+                if (!entry) throw new Error('Probe session is missing')
+                entry.session.compaction = structuredClone(run)
+              }
               async commitCompaction(sessionId: string, operation: { summary: Message }) {
                 const entry = this.sessions.get(sessionId)
                 if (!entry) throw new Error('Probe session is missing')

@@ -6,6 +6,7 @@ import type {
 import type { SessionCompactionOperation } from '@chatbox/core/ports/session-structure-command'
 import type { SessionHeaderRead } from '@chatbox/core/ports/session-row-repository'
 import type { CompactionQueueEntry } from '@chatbox/core/domain/settings/settings-schema'
+import { z } from 'zod'
 import type { Message, SessionSettings } from './types'
 
 export const BASIC_CHAT_RUNS = {
@@ -44,6 +45,7 @@ export interface BasicChatSession {
   /** Copilot this session was started from, when any; drives its memory defaults. */
   copilotId?: string
   runs: BasicChatRun[]
+  compaction?: BasicChatCompactionRun
 }
 
 export type BasicChatAuxiliaryPurpose = 'autoTitle' | 'summary' | 'commandAssessment' | 'ocr'
@@ -97,6 +99,24 @@ export interface BasicChatCompactionCommand {
   retainedToolCallId?: string
   /** Conversation binding, same meaning as on a queued message. */
   conversationAnchorId?: string
+}
+
+// The latest attempt belongs to the session, including manual runs with no reply.
+export const BasicChatCompactionRunSchema = z.object({
+  id: z.string(),
+  status: z.enum(['idle', 'running', 'completed', 'failed']),
+  updatedAt: z.number(),
+  streamingText: z.string(),
+  error: z.string().nullable(),
+  retryPrompt: z.string().optional(),
+  summaryMessageId: z.string().nullable(),
+})
+export type BasicChatCompactionRun = z.infer<typeof BasicChatCompactionRunSchema>
+
+export const basicChatCompactionMirror = 'basic-chat:compaction-mirror'
+export interface BasicChatCompactionMirrorEvent {
+  sessionId: string
+  compaction: BasicChatCompactionRun
 }
 
 export type BasicChatCompactionResult =
@@ -179,6 +199,7 @@ export interface BasicChatStorage {
   /** Compaction reads over the durable session rows. */
   readSessionHeader(sessionId: string): Promise<SessionHeaderRead | null>
   readSessionContextSource(request: SessionContextRequest): Promise<SessionContextSource | null>
+  checkpointCompaction(sessionId: string, run: BasicChatCompactionRun): Promise<void>
   /** Durable compaction commit: summary message, compaction points and boundary. */
   commitCompaction(
     sessionId: string,

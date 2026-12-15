@@ -28,6 +28,9 @@ export interface ElectronIPC {
   onImagePaintProgress?: (
     callback: (event: import('./basic-chat-runs').BasicChatImagePaintProgressEvent) => void
   ) => () => void
+  onBasicChatCompactionMirror?: (
+    callback: (event: import('./basic-chat-runs').BasicChatCompactionMirrorEvent) => void
+  ) => () => void
   /** Main-host run start/terminal mirror for the renderer's RunLedger gate. */
   onBasicChatRunMirror?: (
     callback: (event: import('./basic-chat-runs').BasicChatRunMirrorEvent) => void

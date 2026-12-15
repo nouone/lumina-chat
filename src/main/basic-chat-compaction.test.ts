@@ -11,6 +11,7 @@ import type { Settings } from '@shared/types'
 import type { ModelMessage } from 'ai'
 import { IDBFactory } from 'fake-indexeddb'
 import { afterEach, describe, expect, it, vi } from 'vitest'
+import { createBasicChatRunClient } from '@/packages/basic-chat-run-client'
 import { CurrentSessionRepository } from '@/adapters/CurrentSessionRepository'
 import { IndexedDBSessionMetaStorage } from '@/storage/SessionMetaStorage'
 import { IndexedDBSessionRowStore } from '@/storage/SessionRowStorage'
@@ -73,6 +74,7 @@ async function setupCompaction(
   const concurrency = options.concurrency ?? 1
   const resolve = vi.fn(async () => ({ model: { chatStream, paint: async () => ['data:image/png;base64,AAAA'] }, concurrency }))
   const report = vi.fn()
+  const mirrorCompaction = vi.fn()
   const service = new BasicChatRunService(
     store,
     scheduler,
@@ -82,13 +84,71 @@ async function setupCompaction(
     undefined,
     options.readGlobalSettings ?? (() => globalSettings),
     options.resolveSummarySelection,
-    options.reservation
+    options.reservation,
+    undefined,
+    mirrorCompaction
   )
   const session = await service.create(selection)
-  return { service, session, store, resolve, report }
+  return { service, session, store, resolve, report, mirrorCompaction }
 }
 
 describe('main-host compaction', () => {
+  it('replays bounded progress to a fresh client, then resolves the full durable summary', async () => {
+    const finish = gate()
+    const full = 'x'.repeat(5000) + 'end'.repeat(100)
+    const { service, session, store, mirrorCompaction } = await setupCompaction(async function* (prompt) {
+      if (!isSummaryPrompt(prompt)) {
+        yield text('ok')
+        return
+      }
+      yield text('x'.repeat(5000))
+      for (let i = 0; i < 100; i++) yield text('end')
+      await finish.promise
+    })
+    await service.send(command(session.id, 'x'.repeat(5000)))
+    await settled(service, session.id)
+    const writes = vi.spyOn(store, 'checkpointCompaction')
+    const pending = service.compact({ sessionId: session.id, kind: 'manual' })
+    const connect = () => createBasicChatRunClient(async (channel, payload) => {
+      expect(channel).toBe(BASIC_CHAT_RUNS.read)
+      return structuredClone(await service.read(payload))
+    })
+    try {
+      await vi.waitFor(async () => {
+        const run = (await connect().read(session.id))?.compaction
+        expect(run?.status).toBe('running')
+        expect(run?.streamingText).toBe(full.slice(-4096))
+      }, { timeout: 3000 })
+      expect(writes.mock.calls.length).toBeLessThan(10)
+    } finally {
+      finish.resolve()
+    }
+    await pending
+    const run = (await connect().read(session.id))?.compaction
+    expect(run).toMatchObject({ status: 'completed', streamingText: '', summaryMessageId: expect.any(String) })
+    expect(mirrorCompaction).toHaveBeenLastCalledWith({ sessionId: session.id, compaction: run })
+    const summary = (await store.read(session.id))?.messages.find((message) => message.id === run?.summaryMessageId)
+    expect(summary?.contentParts).toEqual([{ type: 'text', text: full }])
+  })
+
+  it('replays the failed prompt and resolves interrupted checkpoints on recovery', async () => {
+    const { service, session, store } = await setupCompaction(async function* (prompt) {
+      if (isSummaryPrompt(prompt)) throw new Error('Provider unavailable')
+      yield text('ok')
+    })
+    await service.send(command(session.id, 'x'.repeat(5000)))
+    await settled(service, session.id)
+    await service.compact({ sessionId: session.id, kind: 'manual', prompt: 'Keep paths' })
+    const run = (await store.read(session.id))?.session.compaction
+    expect(run).toMatchObject({ status: 'failed', error: 'Auxiliary generation failed', retryPrompt: 'Keep paths' })
+    if (!run) throw new Error('Missing checkpoint')
+    await store.checkpointCompaction(session.id, { ...run, status: 'running', error: null })
+    await store.recover()
+    expect((await service.read(session.id))?.compaction).toMatchObject({
+      status: 'failed', error: 'Compaction interrupted', retryPrompt: 'Keep paths',
+    })
+  })
+
   it('runs the automatic threshold check inside send admission and blocks the send when the summary fails', async () => {
     const reservation = {
       reserveInference: vi.fn(async () => ({ allowed: false, reason: 'tokens' })),

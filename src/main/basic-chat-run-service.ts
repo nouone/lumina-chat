@@ -19,6 +19,8 @@ import type {
   BasicChatAuxiliaryCommand,
   BasicChatAuxiliaryPurpose,
   BasicChatAuxiliaryResult,
+  BasicChatCompactionMirrorEvent,
+  BasicChatCompactionRun,
   BasicChatCompactionResult,
   BasicChatImagePaintResult,
   BasicChatInferenceMeter,
@@ -188,7 +190,8 @@ export class BasicChatRunService {
      * RunLedger so the tool-admission gate recognises host-driven turns as
      * tracked runs. Absent in tests and headless hosts.
      */
-    private readonly mirrorRun?: (event: BasicChatRunMirrorEvent) => void
+    private readonly mirrorRun?: (event: BasicChatRunMirrorEvent) => void,
+    private readonly mirrorCompaction?: (event: BasicChatCompactionMirrorEvent) => void
   ) {}
 
   private compaction?: CompactionService
@@ -210,7 +213,7 @@ export class BasicChatRunService {
   }
 
   async read(raw: unknown): Promise<BasicChatSession | undefined> {
-    return (await this.store.read(sessionIdSchema.parse(raw)))?.session
+    return (await this.readSession(sessionIdSchema.parse(raw)))?.session
   }
 
   hasActiveRuns(): boolean {
@@ -244,7 +247,11 @@ export class BasicChatRunService {
       // send, matching the renderer's blocking threshold check.
       const compaction = await this.runCompaction(command.sessionId, { kind: 'automatic' }, undefined)
       if (compaction.status === 'failed') throw compactionFailureError(compaction.failure)
-      const read = compaction.status === 'compacted' ? (await this.store.read(command.sessionId)) ?? initial : initial
+      // Started checks checkpoint the header even when planning ultimately skips.
+      const read =
+        compaction.status === 'skipped' && (compaction.reason === 'not_needed' || compaction.reason === 'busy')
+          ? initial
+          : (await this.store.read(command.sessionId)) ?? initial
       const { session, revision, messages, settings } = read
       const provider = await this.resolveProvider(session.selection)
       const run: BasicChatRun = {
@@ -339,7 +346,11 @@ export class BasicChatRunService {
    * objects, JS callbacks and tool closures stay in the owning process: only
    * portable prompt data and JSON tool schemas cross the boundary.
    */
-  async auxiliary(raw: unknown, abortSignal?: AbortSignal): Promise<BasicChatAuxiliaryResult> {
+  async auxiliary(
+    raw: unknown,
+    abortSignal?: AbortSignal,
+    onTextDelta?: (delta: string) => void
+  ): Promise<BasicChatAuxiliaryResult> {
     const command = auxiliaryCommandSchema.parse(raw)
     const operationId = command.operationId ?? randomUUID()
     const selection = command.selection ?? this.resolveAuxiliarySelection(command.purpose)
@@ -396,6 +407,7 @@ export class BasicChatRunService {
         }
         const result = await processStreamChunk(part, state, callbacks)
         state = result.state
+        if (part.type === 'text-delta') onTextDelta?.(part.text)
       }
       controller.signal.throwIfAborted()
       const text = state.contentParts
@@ -507,6 +519,24 @@ export class BasicChatRunService {
     }
   }
 
+  // Serialize a session's progress and terminal writes, including back-to-back attempts.
+  private readonly projectionWrites = new Map<string, Promise<void>>()
+
+  private checkpointCompaction(sessionId: string, compaction: BasicChatCompactionRun) {
+    const previous = this.projectionWrites.get(sessionId) ?? Promise.resolve()
+    const write = previous
+      .then(async () => {
+        await this.store.checkpointCompaction(sessionId, compaction)
+        this.mirrorCompaction?.({ sessionId, compaction })
+      })
+      .catch(this.reportError)
+      .finally(() => {
+        if (this.projectionWrites.get(sessionId) === write) this.projectionWrites.delete(sessionId)
+      })
+    this.projectionWrites.set(sessionId, write)
+    return write
+  }
+
   private async runCompaction(
     sessionId: string,
     request: CompactionRequest,
@@ -522,7 +552,50 @@ export class BasicChatRunService {
         service.restoreCompactedSize(sessionId, read.settings.compactionBaseline)
       }
     }
-    const result = await service.run(sessionId, request, { prompt })
+    const id = randomUUID()
+    let started = false
+    let lastWrite = -Infinity
+    let pending: ReturnType<typeof setTimeout> | undefined
+    let latest = ''
+    const running = (streamingText: string) =>
+      this.checkpointCompaction(sessionId, {
+        id, status: 'running', updatedAt: Date.now(), streamingText,
+        error: null, summaryMessageId: null, retryPrompt: prompt,
+      })
+    const flush = () => {
+      pending = undefined
+      lastWrite = Date.now()
+      const visible = latest.replace(/<think>[\s\S]*?(?:<\/think>|$)/g, '')
+      void running(visible.trimEnd().slice(-4096))
+    }
+    const result = await service.run(sessionId, request, {
+      prompt,
+      onStart: () => {
+        started = true
+        void running('')
+      },
+      onStreamUpdate: (text) => {
+        // Leading and trailing updates keep a paused stream replayable.
+        latest = text
+        if (pending !== undefined) return
+        const delay = 500 - (Date.now() - lastWrite)
+        if (delay <= 0) flush()
+        else pending = setTimeout(flush, delay)
+      },
+    })
+    if (pending !== undefined) clearTimeout(pending)
+    if (started) {
+      await this.checkpointCompaction(sessionId, {
+        id,
+        updatedAt: Date.now(),
+        status: result.status === 'compacted' ? 'completed' : result.status === 'failed' ? 'failed' : 'idle',
+        streamingText: '',
+        error: result.status === 'failed' ? result.failure.message : null,
+        retryPrompt: result.status === 'failed' ? prompt : undefined,
+        // Full text lives in the committed summary row, never duplicated in the header.
+        summaryMessageId: result.status === 'compacted' ? result.summaryMessageId : null,
+      })
+    }
     if (result.status === 'compacted') {
       try {
         await this.persistCompactionBaseline(sessionId)
@@ -562,7 +635,11 @@ export class BasicChatRunService {
   private getCompactionService(): CompactionService {
     return (this.compaction ??= new CompactionService({
       sessions: {
-        getSessionHeader: (sessionId) => this.store.readSessionHeader(sessionId),
+        getSessionHeader: async (sessionId) => {
+          // Plan against the revision after the running checkpoint.
+          await this.projectionWrites.get(sessionId)
+          return this.store.readSessionHeader(sessionId)
+        },
         getSessionContextSource: (request) => this.store.readSessionContextSource(request),
         getSessionSettings: async (_sessionId, header) => header.settings ?? {},
         commitSessionCompaction: (sessionId, operation) => this.store.commitCompaction(sessionId, operation),
@@ -670,11 +747,15 @@ export class BasicChatRunService {
           return { success: false, error: new Error(`Summary budget exceeded (${decision.reason ?? 'unknown'})`) }
         }
       }
+      let progress = ''
       const result = await this.auxiliary(
         { purpose: 'summary', sessionId: input.sessionId, selection, messages },
-        input.abortSignal
+        input.abortSignal,
+        (delta) => {
+          progress += delta
+          input.onStreamUpdate?.(progress)
+        }
       )
-      input.onStreamUpdate?.(result.text)
       if (this.reservation) {
         const usage = result.usage
         const tokens =

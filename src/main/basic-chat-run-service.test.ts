@@ -119,7 +119,7 @@ describe('main-host basic chat', () => {
     })
     const { service, session } = await setup(provider, 1, undefined, undefined, undefined, mirrorRun)
     await service.send(command(session.id))
-    await vi.waitFor(() => expect(mirrorRun).toHaveBeenCalled())
+    await vi.waitFor(() => expect(mirrorRun).toHaveBeenCalledWith(expect.objectContaining({ status: 'completed' })))
     const statuses = mirrorRun.mock.calls.map(([event]) => event.status)
     expect(statuses).toContain('running')
     expect(statuses.at(-1)).not.toBe('running')

@@ -5,6 +5,7 @@ import {
   type BasicChatStorageRequest,
   basicChatImagePaintProgress,
   basicChatRunMirror,
+  basicChatCompactionMirror,
   basicChatStorageArgument,
   basicChatStorageReady,
   basicChatStorageRequest,
@@ -60,6 +61,7 @@ const electronHandler: ElectronIPC = {
   onNativeSessionEvent: createListener(NATIVE_SESSION_EVENT),
   mainInferenceScheduling: process.argv.includes(MAIN_SCHEDULER_ARGUMENT),
   onImagePaintProgress: createListener(basicChatImagePaintProgress),
+  onBasicChatCompactionMirror: createListener(basicChatCompactionMirror),
   onBasicChatRunMirror: createListener(basicChatRunMirror),
   getPathForFile: (file: File) => webUtils.getPathForFile(file),
   onSystemThemeChange: (callback: () => void) => {

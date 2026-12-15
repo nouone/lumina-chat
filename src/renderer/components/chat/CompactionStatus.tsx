@@ -8,13 +8,12 @@ import {
   IconLoader2,
   IconX,
 } from '@tabler/icons-react'
-import { useAtomValue } from 'jotai'
 import { memo, useCallback, useEffect, useMemo, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { AppTooltip as Tooltip } from '@/components/ui/tooltip'
 import { useCopied } from '@/hooks/useCopied'
 import { requestManualCompaction } from '@/packages/context-management'
-import { compactionUIStateMapAtom, setCompactionUIState } from '@/stores/atoms'
+import { useCompactionProjection } from '@/hooks/useCompactionProjection'
 import { add as addToast } from '@/stores/toastActions'
 import { ScalableIcon } from '../common/ScalableIcon'
 
@@ -46,19 +45,8 @@ interface CompactionStatusProps {
 
 export const CompactionStatus = memo(function CompactionStatus({ sessionId, onViewSummary }: CompactionStatusProps) {
   const { t } = useTranslation()
-  const compactionStateMap = useAtomValue(compactionUIStateMapAtom)
+  const { state: compactionState, dismiss: handleDismiss, updatedAt } = useCompactionProjection(sessionId)
   const [expanded, setExpanded] = useState(false)
-
-  const compactionState = useMemo(() => {
-    return (
-      compactionStateMap[sessionId] ?? {
-        status: 'idle',
-        error: null,
-        streamingText: '',
-        summaryMessageId: null,
-      }
-    )
-  }, [compactionStateMap, sessionId])
 
   const lastLine = useMemo(() => {
     const lines = compactionState.streamingText.split('\n').filter((line) => line.trim() !== '')
@@ -85,15 +73,6 @@ export const CompactionStatus = memo(function CompactionStatus({ sessionId, onVi
       .catch(() => addToast(t('Compression could not start')))
   }, [compactionState.retryPrompt, sessionId, t])
 
-  const handleDismiss = useCallback(() => {
-    setCompactionUIState(sessionId, {
-      status: 'idle',
-      error: null,
-      streamingText: '',
-      summaryMessageId: null,
-    })
-  }, [sessionId])
-
   const handleViewSummary = useCallback(() => {
     if (!compactionState.summaryMessageId) return
     onViewSummary?.(compactionState.summaryMessageId)
@@ -102,9 +81,11 @@ export const CompactionStatus = memo(function CompactionStatus({ sessionId, onVi
 
   useEffect(() => {
     if (compactionState.status !== 'completed') return
-    const timer = window.setTimeout(handleDismiss, COMPLETED_STATUS_DURATION_MS)
+    const remaining = COMPLETED_STATUS_DURATION_MS - (updatedAt ? Date.now() - updatedAt : 0)
+    if (remaining <= 0) return handleDismiss()
+    const timer = window.setTimeout(handleDismiss, remaining)
     return () => window.clearTimeout(timer)
-  }, [compactionState.status, handleDismiss])
+  }, [compactionState.status, handleDismiss, updatedAt])
 
   if (compactionState.status === 'idle') {
     return null

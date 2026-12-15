@@ -1,5 +1,6 @@
 import type { JSONValue, ProviderMetadata } from 'ai'
 import { z } from 'zod'
+import { BasicChatCompactionRunSchema } from '../basic-chat-runs'
 import { SessionSettingsSchema } from '../types/settings'
 import { MemoryToolContextSchema, SessionPromptContextSnapshotSchema } from './agent-persona'
 import { ModelProviderEnum } from './provider'
@@ -594,6 +595,7 @@ export const ImageSourceSchema = z.discriminatedUnion('type', [
 ])
 
 export const SessionHeaderSchema = z.object({
+  basicChatCompaction: BasicChatCompactionRunSchema.optional().catch(undefined),
   basicChatSnapshotImported: z.literal(true).optional(),
   id: z.string(),
   type: SessionTypeSchema.optional(),

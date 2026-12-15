@@ -1,11 +1,32 @@
 // @vitest-environment jsdom
 
 import { MantineProvider } from '@mantine/core'
-import { fireEvent, render, screen } from '@testing-library/react'
-import { getDefaultStore } from 'jotai'
+import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
+import type { BasicChatCompactionRun } from '@shared/basic-chat-runs'
 import type { ReactNode } from 'react'
-import { beforeEach, describe, expect, test, vi } from 'vitest'
-import { compactionUIStateMapAtom, getCompactionUIState } from '@/stores/atoms/compactionAtoms'
+import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest'
+import { useCompactionProjection } from '@/hooks/useCompactionProjection'
+
+vi.mock('@/hooks/useCompactionProjection', () => ({ useCompactionProjection: vi.fn() }))
+
+const dismiss = vi.fn()
+function project(run: Partial<BasicChatCompactionRun>) {
+  const state: BasicChatCompactionRun = {
+    id: 'attempt',
+    updatedAt: Date.now(),
+    status: 'idle',
+    error: null,
+    streamingText: '',
+    summaryMessageId: null,
+    ...run,
+  }
+  vi.mocked(useCompactionProjection).mockReturnValue({ state, dismiss, updatedAt: state.updatedAt })
+}
+afterEach(() => {
+  cleanup()
+  vi.useRealTimers()
+  vi.clearAllMocks()
+})
 
 vi.mock('react-i18next', () => ({
   initReactI18next: {
@@ -47,13 +68,11 @@ describe('CompactionStatus completed state', () => {
         dispatchEvent: vi.fn(),
       })),
     })
-    getDefaultStore().set(compactionUIStateMapAtom, {
-      'session-1': {
-        status: 'completed',
-        error: null,
-        streamingText: '',
-        summaryMessageId: 'summary-1',
-      },
+    project({
+      status: 'completed',
+      error: null,
+      streamingText: '',
+      summaryMessageId: 'summary-1',
     })
   })
 
@@ -69,10 +88,36 @@ describe('CompactionStatus completed state', () => {
     fireEvent.click(screen.getByText('View'))
 
     expect(onViewSummary).toHaveBeenCalledWith('summary-1')
-    expect(getCompactionUIState('session-1')).toMatchObject({
-      status: 'idle',
-      summaryMessageId: null,
+    expect(dismiss).toHaveBeenCalledOnce()
+  })
+
+  test('auto-hides the completed receipt after 15 seconds', () => {
+    vi.useFakeTimers()
+    project({ status: 'completed' })
+    render(
+      <MantineProvider>
+        <CompactionStatus sessionId="session-1" />
+      </MantineProvider>
+    )
+    act(() => {
+      vi.advanceTimersByTime(14999)
     })
+    expect(dismiss).not.toHaveBeenCalled()
+    act(() => {
+      vi.advanceTimersByTime(1)
+    })
+    expect(dismiss).toHaveBeenCalledOnce()
+  })
+
+  test('shows only the last non-empty projected line', () => {
+    project({ status: 'running', streamingText: 'first\nlast\n  ' })
+    render(
+      <MantineProvider>
+        <CompactionStatus sessionId="session-1" />
+      </MantineProvider>
+    )
+    expect(screen.getByText('last')).toBeTruthy()
+    expect(screen.queryByText('first')).toBeNull()
   })
 })
 
@@ -91,9 +136,7 @@ describe('CompactionStatus retry', () => {
         dispatchEvent: vi.fn(),
       })),
     })
-    getDefaultStore().set(compactionUIStateMapAtom, {
-      'session-1': { status: 'failed', error: 'boom', streamingText: '', summaryMessageId: null },
-    })
+    project({ status: 'failed', error: 'boom', streamingText: '', summaryMessageId: null })
   })
 
   function retry() {
@@ -106,14 +149,12 @@ describe('CompactionStatus retry', () => {
   }
 
   test('retries as an explicit compression with the failed request prompt', () => {
-    getDefaultStore().set(compactionUIStateMapAtom, {
-      'session-1': {
-        status: 'failed',
-        error: 'Network error',
-        streamingText: '',
-        summaryMessageId: null,
-        retryPrompt: 'Keep exact paths.',
-      },
+    project({
+      status: 'failed',
+      error: 'Network error',
+      streamingText: '',
+      summaryMessageId: null,
+      retryPrompt: 'Keep exact paths.',
     })
     vi.mocked(requestManualCompaction).mockResolvedValue('started')
 
@@ -130,6 +171,12 @@ describe('CompactionStatus retry', () => {
     await vi.waitFor(() =>
       expect(addToast).toHaveBeenCalledWith('Compression queued, it runs when the session is idle')
     )
+  })
+
+  test('reports a full queue on retry', async () => {
+    vi.mocked(requestManualCompaction).mockResolvedValue('queue-full')
+    retry()
+    await vi.waitFor(() => expect(addToast).toHaveBeenCalledWith('Message queue is full'))
   })
 
   test('reports a retry that could not start', async () => {

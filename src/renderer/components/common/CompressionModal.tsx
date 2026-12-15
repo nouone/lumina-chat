@@ -4,6 +4,7 @@ import { getDefaultCompactionPrompt } from '@shared/prompts'
 import type { SessionHeader } from '@shared/types/session'
 import { useState } from 'react'
 import { useTranslation } from 'react-i18next'
+import { useCompactionProjection } from '@/hooks/useCompactionProjection'
 import { languageNameMap } from '@/i18n/locales'
 import { requestManualCompaction } from '@/packages/context-management/compaction'
 import { useSettingsStore } from '@/stores/settingsStore'
@@ -28,6 +29,7 @@ export function CompressionModal({ opened, onClose, session }: CompressionModalP
 
 function CompressionForm({ session, onClose }: Pick<CompressionModalProps, 'session' | 'onClose'>) {
   const { t } = useTranslation()
+  const { state } = useCompactionProjection(session.id)
   const language = useSettingsStore((state) => state.language)
   const configuredPrompt = useSettingsStore((state) => state.compactionPrompt)
   const defaultPrompt = configuredPrompt?.trim() || getDefaultCompactionPrompt(languageNameMap[language])
@@ -96,6 +98,16 @@ function CompressionForm({ session, onClose }: Pick<CompressionModalProps, 'sess
         minRows={2}
         maxRows={4}
       />
+      {state.status === 'running' && (
+        <Text size="sm" role="status">
+          {t('Compacting conversation...')}
+        </Text>
+      )}
+      {state.status === 'failed' && !failure && (
+        <Text size="sm" c="red">
+          {state.error ?? t('Compaction failed')}
+        </Text>
+      )}
       {failure && (
         <Text size="sm" c="red">
           {failure}

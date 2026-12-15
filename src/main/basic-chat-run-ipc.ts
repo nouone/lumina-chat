@@ -1,4 +1,4 @@
-import { BASIC_CHAT_RUNS, basicChatImagePaintProgress, basicChatRunMirror } from '@shared/basic-chat-runs'
+import { BASIC_CHAT_RUNS, basicChatCompactionMirror, basicChatImagePaintProgress, basicChatRunMirror } from '@shared/basic-chat-runs'
 import type { KeyValueStoragePort } from '@chatbox/core/ports'
 import { resolveProviderConcurrency } from '@shared/inference/provider-concurrency'
 import { app, ipcMain, type WebContents } from 'electron'
@@ -93,6 +93,10 @@ export function registerBasicChatRunHandlers(
             (event) => {
               const owner = getOwner()
               if (owner && !owner.isDestroyed()) owner.send(basicChatRunMirror, event)
+            },
+            (event) => {
+              const owner = getOwner()
+              if (owner && !owner.isDestroyed()) owner.send(basicChatCompactionMirror, event)
             }
           )
           return service

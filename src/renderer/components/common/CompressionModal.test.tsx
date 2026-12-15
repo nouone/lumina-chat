@@ -6,6 +6,9 @@ import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/re
 import type { ReactNode } from 'react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
+const projected = vi.hoisted(() => vi.fn())
+vi.mock('@/hooks/useCompactionProjection', () => ({ useCompactionProjection: projected }))
+
 const { requestCompaction, addToast, settings } = vi.hoisted(() => ({
   requestCompaction: vi.fn(),
   addToast: vi.fn(),
@@ -37,6 +40,7 @@ function modal(opened: boolean, onClose = vi.fn()) {
 
 beforeEach(() => {
   vi.clearAllMocks()
+  projected.mockReturnValue({ state: { status: 'idle' } })
   settings.compactionPrompt = undefined
   requestCompaction.mockResolvedValue('started')
   Object.defineProperty(window, 'matchMedia', {
@@ -47,6 +51,18 @@ beforeEach(() => {
 afterEach(cleanup)
 
 describe('CompressionModal', () => {
+  it('shows projected progress and failure without replacing an edited draft', () => {
+    projected.mockReturnValue({ state: { status: 'running' } })
+    const view = render(modal(true))
+    expect(projected).toHaveBeenCalledWith('s1')
+    expect(screen.getByText('Compacting conversation...')).toBeTruthy()
+    fireEvent.change(screen.getByLabelText('Compaction Prompt'), { target: { value: 'Draft' } })
+    projected.mockReturnValue({ state: { status: 'failed', error: 'Provider unavailable' } })
+    view.rerender(modal(true))
+    expect(screen.getByText('Provider unavailable')).toBeTruthy()
+    expect((screen.getByLabelText('Compaction Prompt') as HTMLTextAreaElement).value).toBe('Draft')
+  })
+
   it('shows the built-in prompt and combines edits with additional instructions for one run', async () => {
     const close = vi.fn()
     render(modal(true, close))

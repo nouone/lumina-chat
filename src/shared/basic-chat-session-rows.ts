@@ -8,7 +8,7 @@ import type { SessionCompactionOperation } from '@chatbox/core/ports/session-str
 import type { SessionContextRequest, SessionContextSource } from '@chatbox/core/ports/session-context-source'
 import type { SessionHeaderRead } from '@chatbox/core/ports/session-row-repository'
 import type { CompactionQueueEntry } from '@chatbox/core/domain/settings/settings-schema'
-import type { BasicChatRead, BasicChatRun, BasicChatSession, BasicChatStorage } from '@shared/basic-chat-runs'
+import type { BasicChatCompactionRun, BasicChatRead, BasicChatRun, BasicChatSession, BasicChatStorage } from '@shared/basic-chat-runs'
 import type { Message, SessionSettings } from '@shared/types'
 
 function replyRow(run: BasicChatRun): Message {
@@ -101,6 +101,7 @@ export class BasicChatSessionRows implements BasicChatStorage {
         id: sessionId,
         selection: { provider, modelId },
         ...(context.header.copilotId ? { copilotId: context.header.copilotId } : {}),
+        compaction: context.header.basicChatCompaction,
         runs,
       },
       revision: context.revision,
@@ -171,6 +172,17 @@ export class BasicChatSessionRows implements BasicChatStorage {
     return this.repository.getSessionContextSource(request)
   }
 
+  async checkpointCompaction(sessionId: string, run: BasicChatCompactionRun): Promise<void> {
+    await this.service.initialize()
+    await this.service.writes.executeCommand(sessionId, {
+      type: 'header',
+      updater: (header) => {
+        if (!header) throw new Error('Chat session does not exist')
+        return { ...header, basicChatCompaction: run }
+      },
+    })
+  }
+
   async commitCompaction(
     sessionId: string,
     operation: SessionCompactionOperation
@@ -214,6 +226,18 @@ export class BasicChatSessionRows implements BasicChatStorage {
 
   async recover(): Promise<void> {
     await this.service.initialize()
+    for (const sessionId of await this.rows.listSessionIds()) {
+      const run = (await this.repository.getSessionHeader(sessionId))?.header.basicChatCompaction
+      if (run?.status === 'running') {
+        await this.checkpointCompaction(sessionId, {
+          ...run,
+          updatedAt: Date.now(),
+          status: 'failed',
+          error: 'Compaction interrupted',
+          streamingText: '',
+        })
+      }
+    }
     for (const { sessionId, messageId } of await this.rows.findMessagesByStatus('generating')) {
       const source = await this.repository.readSessionMessages({ sessionId, messageIds: [messageId] })
       const previous = source?.messages[0]
