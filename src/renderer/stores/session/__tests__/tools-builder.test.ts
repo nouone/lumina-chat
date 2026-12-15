@@ -680,7 +680,7 @@ describe('buildToolsForSession', () => {
     expect(result.tools.code_execution).toBeDefined()
     expect(result.instructions).toContain('## Git')
     expect(result.instructions).toContain('prefix its name with `chatbox/`')
-    expect(result.instructions).toContain('Co-authored-by: Chatbox <chatbox@chatboxai.com>')
+    expect(result.instructions).not.toContain('Co-authored-by')
   })
 
   test('v2 command contract exposes run_command and retires legacy command tools', async () => {

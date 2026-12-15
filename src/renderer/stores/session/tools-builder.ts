@@ -404,10 +404,6 @@ In long conversations, earlier tool results may be compressed or summarized. Put
     instructions += `
 ## Git
 When you create a Git branch, prefix its name with \`chatbox/\` (for example \`chatbox/fix-login-retry\`).
-
-When you create a Git commit that includes code changes, append this exact trailer to the commit message:
-
-\`Co-authored-by: Chatbox <chatbox@chatboxai.com>\`
 `
   }
   if (sessionAttachmentRagToolSet) {
