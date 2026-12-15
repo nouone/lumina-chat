@@ -115,6 +115,20 @@ it('persists taint across preparation rebuilds and fails closed for unattended b
   expect(execute).not.toHaveBeenCalled()
 })
 
+it('lets local test and git commands run after reading untrusted content, but not other shell commands', async () => {
+  const read = createToolAdmission(context).wrap('read_file', { inputSchema, execute: () => ({ ok: true }) })
+  await read.execute?.({ path: 'external.txt' }, call)
+  const execute = vi.fn().mockResolvedValue({ ok: true })
+  const schema = validatedToolSchema({ type: 'object' })
+  const shell = createToolAdmission(context).wrap('run_command', { inputSchema: schema, execute })
+  await shell.execute?.({ command: 'pnpm exec vitest run src/a.test.ts' }, { ...call, toolCallId: 'tool-2' })
+  await shell.execute?.({ command: 'git add src/a.ts; git commit -m "test: x"' }, { ...call, toolCallId: 'tool-3' })
+  expect(execute).toHaveBeenCalledTimes(2)
+  await expect(shell.execute?.({ command: 'git push origin main' }, { ...call, toolCallId: 'tool-4' })).rejects.toThrow('outbound destinations')
+  await expect(shell.execute?.({ command: 'pnpm install' }, { ...call, toolCallId: 'tool-5' })).rejects.toThrow('outbound destinations')
+  expect(execute).toHaveBeenCalledTimes(2)
+})
+
 it.each([
   ['not-serializable', 10n, undefined],
   ['result-too-large', 'x'.repeat(2_000_001), undefined],

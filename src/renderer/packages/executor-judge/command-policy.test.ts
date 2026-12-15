@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { classifyJudgeRunCommand, classifyRunCommandReadOnly } from './command-policy'
+import { classifyJudgeRunCommand, classifyLocalRunCommand, classifyRunCommandReadOnly } from './command-policy'
 
 describe('classifyRunCommandReadOnly (fail-closed)', () => {
   it('allows plain read-only cmdlets', () => {
@@ -122,5 +122,39 @@ describe('classifyJudgeRunCommand (two-tier, fail-closed)', () => {
     expect(classifyJudgeRunCommand('curl http://x').allowed).toBe(false)
     expect(classifyJudgeRunCommand('rm file.txt').allowed).toBe(false)
     expect(classifyJudgeRunCommand('').allowed).toBe(false)
+  })
+})
+describe('classifyLocalRunCommand (no network, fail-closed)', () => {
+  it('allows test, typecheck and lint runners and package-manager test scripts', () => {
+    expect(classifyLocalRunCommand('pnpm exec vitest run src/a.test.ts').allowed).toBe(true)
+    expect(classifyLocalRunCommand('pnpm exec tsc --noEmit | Select-String "RunHistory"').allowed).toBe(true)
+    expect(classifyLocalRunCommand('pnpm test').allowed).toBe(true)
+    expect(classifyLocalRunCommand('pnpm run test:unit').allowed).toBe(true)
+    expect(classifyLocalRunCommand('npx vitest run').allowed).toBe(true)
+    expect(classifyLocalRunCommand('git status --short').allowed).toBe(true)
+  })
+
+  it('allows local git add and commit', () => {
+    expect(classifyLocalRunCommand('git add src/a.ts').allowed).toBe(true)
+    expect(classifyLocalRunCommand('git commit -m "fix(main): reject duplicate send"').allowed).toBe(true)
+    expect(classifyLocalRunCommand('git add src/a.ts; git commit -m "test: x"').allowed).toBe(true)
+  })
+
+  it('denies installs, arbitrary scripts, watchers and anything that reaches the network', () => {
+    expect(classifyLocalRunCommand('pnpm install').allowed).toBe(false)
+    expect(classifyLocalRunCommand('npm ci').allowed).toBe(false)
+    expect(classifyLocalRunCommand('pnpm run deploy').allowed).toBe(false)
+    expect(classifyLocalRunCommand('pnpm exec curl http://x').allowed).toBe(false)
+    expect(classifyLocalRunCommand('pnpm exec vitest --watch').allowed).toBe(false)
+    for (const git of ['push', 'pull', 'fetch', 'clone http://x', 'remote add o http://x', 'reset --hard', 'checkout main', '-c core.sshCommand=x status']) {
+      expect(classifyLocalRunCommand(`git ${git}`).allowed).toBe(false)
+    }
+    expect(classifyLocalRunCommand('curl http://x').allowed).toBe(false)
+    expect(classifyLocalRunCommand('pnpm test && git push').allowed).toBe(false)
+  })
+
+  it('does not widen the Judge policy', () => {
+    expect(classifyJudgeRunCommand('git commit -m "x"').allowed).toBe(false)
+    expect(classifyJudgeRunCommand('git add a.ts').allowed).toBe(false)
   })
 })

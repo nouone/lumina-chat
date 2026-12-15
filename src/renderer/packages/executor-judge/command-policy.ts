@@ -118,13 +118,26 @@ function splitPipelineSegments(statement: string): string[] {
     .filter((segment) => segment.length > 0)
 }
 
-/** Whether a verification executable is used in an allowed shape. */
-function isVerificationUsage(commandName: string, args: string[]): boolean {
+/** Repo scripts the local tier may run through a package manager (`pnpm run test:unit`, ...). */
+const LOCAL_SCRIPT_PATTERN = /^(test|lint|typecheck|type-check|tsc|check|build)(:[\w.-]+)*$/i
+
+/** Whether a verification executable is used in an allowed shape. `local` also rules out anything that installs. */
+function isVerificationUsage(commandName: string, args: string[], local = false): boolean {
   if (commandName === 'npm' || commandName === 'pnpm' || commandName === 'yarn') {
     const sub = args[0]?.toLowerCase()
-    if (!sub || !PACKAGE_MANAGER_SUBCOMMANDS.has(sub)) return false
-    // `run` needs a script name from the repo's own package.json.
-    if (sub === 'run' && !args[1]) return false
+    if (local) {
+      if (sub === 'exec') {
+        if (!NPX_VERIFICATION_TOOLS.has(args[1]?.toLowerCase() ?? '')) return false
+      } else if (sub === 'run') {
+        if (!args[1] || !LOCAL_SCRIPT_PATTERN.test(args[1])) return false
+      } else if (sub !== 'test') {
+        return false
+      }
+    } else {
+      if (!sub || !PACKAGE_MANAGER_SUBCOMMANDS.has(sub)) return false
+      // `run` needs a script name from the repo's own package.json.
+      if (sub === 'run' && !args[1]) return false
+    }
   } else if (commandName === 'npx') {
     const tool = args[0]?.toLowerCase()
     if (!tool || !NPX_VERIFICATION_TOOLS.has(tool)) return false
@@ -293,6 +306,21 @@ export function classifyRunCommandReadOnly(command: string, _workdir?: string): 
  * command are allowed (`pnpm test; npx tsc --noEmit`).
  */
 export function classifyJudgeRunCommand(command: string, _workdir?: string): CommandClassification {
+  return classifyVerificationCommand(command, false)
+}
+
+/**
+ * Executor local tier: what a run that has read untrusted content may still run
+ * without destination checks, because none of it reaches the network by design.
+ * Read-only inspection, test/typecheck/lint runners (no install, no `ci`, no watchers),
+ * repo scripts named test/lint/typecheck/check/build, and local git `add` and `commit`.
+ * Never `push`, `fetch`, `pull`, `remote`, `clone` or `config`-writes.
+ */
+export function classifyLocalRunCommand(command: string, _workdir?: string): CommandClassification {
+  return classifyVerificationCommand(command, true)
+}
+
+function classifyVerificationCommand(command: string, local: boolean): CommandClassification {
   const denied = assertNoDeniedSyntax(command)
   if (denied) return { allowed: false, reason: `Denied syntax: ${denied}.` }
 
@@ -313,14 +341,16 @@ export function classifyJudgeRunCommand(command: string, _workdir?: string): Com
       if (isFilter) continue
       if (READ_ONLY_CMDLETS.has(analysis.commandName)) {
         if (analysis.commandName === 'git') {
-          const gitDenied = classifyGit(analysis.arguments)
+          const sub = analysis.arguments[0]?.toLowerCase()
+          const localWrite = local && (sub === 'add' || sub === 'commit')
+          const gitDenied = localWrite ? null : classifyGit(analysis.arguments)
           if (gitDenied) return { allowed: false, reason: `Denied: ${gitDenied}.` }
         }
         first = false
         continue
       }
       if (VERIFICATION_EXECUTABLES.has(analysis.commandName)) {
-        if (!isVerificationUsage(analysis.commandName, analysis.arguments)) {
+        if (!isVerificationUsage(analysis.commandName, analysis.arguments, local)) {
           return {
             allowed: false,
             reason: `"${analysis.commandName}" is only allowed for verification usage (test, run, install, ci, or a test/typecheck/lint tool); watcher flags are denied.`,

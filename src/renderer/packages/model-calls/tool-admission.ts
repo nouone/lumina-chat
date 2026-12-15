@@ -6,7 +6,7 @@ import { asSchema, type ToolSet } from 'ai'
 import { parseChatboxCliInput } from '@/packages/chatbox-cli/parser'
 import { isRunActive, type UnknownOutcomeReason } from '@/storage/RunLedger'
 import { initializeRunLedger, runHistoryEnabled } from '@/stores/run-history'
-import { classifyRunCommandReadOnly } from '@/packages/executor-judge/command-policy'
+import { classifyLocalRunCommand, classifyRunCommandReadOnly } from '@/packages/executor-judge/command-policy'
 import { UserExecApprovalPausedError } from '@/packages/user-exec-approval'
 import { ToolPolicyError, type ToolActionClass, type ToolAdmissionDecision } from '@shared/tool-admission'
 import type { Message } from '@shared/types'
@@ -129,7 +129,11 @@ export function createToolAdmission(context: AdmissionContext) {
         if (actionClass === 'unverifiable' && (context.autonomous || run.origin === 'autonomous' || run.origin === 'scheduled')) {
           return deny('Unverifiable tools are unavailable to unattended runs.')
         }
-        if (tainted && actionClass === 'unverifiable' && name !== 'browser') {
+        // Local test, typecheck, lint and git add/commit commands never reach the network, so reading
+        // untrusted content does not make them unverifiable. Commands on the user's always-ask list do not qualify.
+        const localOnly = name === 'run_command' && typeof command === 'string' && !!safety &&
+          !requiresCommandApproval(command, safety.alwaysAskCommands) && classifyLocalRunCommand(command).allowed
+        if (tainted && actionClass === 'unverifiable' && name !== 'browser' && !localOnly) {
           return deny('This command cannot verify outbound destinations after reading untrusted content.')
         }
         // The current browser upload and external tool contracts do not bind the ultimate destination.
