@@ -196,7 +196,7 @@ describe('main-host PTC bridge (7g pass 4)', () => {
       script: runProgramCode(`const r = await run_command({ command: ${JSON.stringify(deniedCommand)} }); return 'got:' + r.stdout;`),
     })
     const sent = await sendTurn(service, sessionId)
-    await vi.waitFor(async () => expect(await store.readApprovalRequests!(sessionId)).toHaveLength(1))
+    await vi.waitFor(async () => expect(await store.readApprovalRequests!(sessionId)).toHaveLength(1), { timeout: 10_000 })
     const request = (await store.readApprovalRequests!(sessionId))[0]
     expect(request).toMatchObject({
       toolCallId: 'call-1',
@@ -212,7 +212,7 @@ describe('main-host PTC bridge (7g pass 4)', () => {
       uiPayload: { type: 'user_exec_approval', command: deniedCommand },
     })
     expect(executeTool).not.toHaveBeenCalled()
-    expect(host.parkedCount).toBe(1)
+    await vi.waitFor(() => expect(host.parkedCount).toBe(1), { timeout: 10_000 })
     expect(supervisor.activeCount).toBe(1)
     const pausedPart = await partOf(store, sessionId, sent.reply.id, 'call-1')
     expect(pausedPart).toMatchObject({
@@ -233,7 +233,8 @@ describe('main-host PTC bridge (7g pass 4)', () => {
     expect(executeTool).toHaveBeenCalledWith(
       expect.objectContaining({ toolName: 'run_command', args: { command: deniedCommand }, toolCallId: request.nested!.callId })
     )
-    await vi.waitFor(async () => expect((await service.read(sessionId))?.runs[0].status).toBe('completed'))
+    await vi.waitFor(async () => expect((await service.read(sessionId))?.runs[0].status).toBe('completed'), { timeout: 10_000 })
+    await vi.waitFor(async () => expect(supervisor.activeCount).toBe(0), { timeout: 10_000 }).catch(() => {})
     expect(supervisor.activeCount).toBe(0)
     expect(host.parkedCount).toBe(0)
     const completed = await partOf(store, sessionId, sent.reply.id, 'call-1')

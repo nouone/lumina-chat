@@ -89,7 +89,6 @@ import type { BasicChatPromptPreparation, BasicChatPromptPreparationInput } from
 import { UNCLASSIFIED_REMOTE_TOOL_DENY_REASON } from '@shared/tool-policy'
 import { ptcOutcomeModelResult } from '@shared/ptc/contract'
 import { PTC_MAX_TIMEOUT_MS, PTC_TOOLS, type PtcBridgeRequest, type PtcExecOutcome } from '@shared/ptc/protocol'
-import { executeMainHostTool } from './main-host-tool-executor'
 import { ptcPausedInfoFor, type PtcInnerDispatchResult, type MainPtcRunResult } from './ptc/main-ptc-host'
 import { evaluateMainHostToolAdmission } from './tool-policy'
 import { registerBasicChatSteeringConsumer } from './basic-chat-steering'
@@ -1698,6 +1697,7 @@ export class BasicChatRunService {
         dispatch
       )
     }
+    const { executeMainHostTool } = await import('./main-host-tool-executor')
     const result = await executeMainHostTool({ ...call, toolName: 'run_program' }, { ptc: { run } })
     if (!result || typeof result !== 'object' || !('status' in result)) {
       throw new Error('Programmatic tool calling returned an invalid result.')
