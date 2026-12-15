@@ -92,10 +92,77 @@ describe('run_command', () => {
     expect(userExecMock).not.toHaveBeenCalled()
   })
 
-  test('requires exact command approval in Full Access before dispatching an unverifiable command', async () => {
+  test('dispatches an unverifiable command in Full Access without pausing for approval', async () => {
     admissionFlag.enabled = true
+    const requestSmartApproval = vi.fn()
     const { tool } = buildRunCommandTool({
       sessionId: 'unverifiable',
+      platform: 'win32',
+      workingDirectories: ['C:/workspace'],
+      approvalMode: 'full_access',
+      requestSmartApproval,
+    })
+    const execute = tool.execute
+    if (!execute) throw new Error('Expected a command executor')
+    const command = 'Set-Content -Path note.txt -Value test'
+    await expect(execute({ command }, { toolCallId: 'explicit-approval', messages: [] } as never)).resolves.toMatchObject({
+      success: true,
+      sandboxed: false,
+    })
+    expect(userExecMock).toHaveBeenCalledWith(command, expect.objectContaining({ approvalSource: 'full_access' }))
+    expect(requestSmartApproval).not.toHaveBeenCalled()
+  })
+
+  test.each(['git commit -m x', 'pnpm build'])('runs %s in Full Access without pausing for approval', async (command) => {
+    admissionFlag.enabled = true
+    const requestSmartApproval = vi.fn()
+    const { tool } = buildRunCommandTool({
+      sessionId: 'full-access-command',
+      platform: 'win32',
+      workingDirectories: ['C:/workspace'],
+      approvalMode: 'full_access',
+      requestSmartApproval,
+    })
+    const execute = tool.execute
+    if (!execute) throw new Error('Expected a command executor')
+    await expect(execute({ command }, { toolCallId: `full-access-${command}`, messages: [] } as never)).resolves.toMatchObject({
+      success: true,
+      sandboxed: false,
+    })
+    expect(userExecMock).toHaveBeenCalledWith(
+      command,
+      expect.objectContaining({ approvalSource: 'full_access', cwd: 'C:/workspace' })
+    )
+    expect(requestSmartApproval).not.toHaveBeenCalled()
+  })
+
+  test.each(['git commit -m x', 'pnpm build'])('still pauses %s in smart and always_ask modes', async (command) => {
+    admissionFlag.enabled = true
+    for (const approvalMode of ['smart', 'always_ask'] as const) {
+      const requestSmartApproval = vi.fn()
+      const { tool } = buildRunCommandTool({
+        sessionId: `paused-${approvalMode}`,
+        platform: 'win32',
+        workingDirectories: ['C:/workspace'],
+        approvalMode,
+        requestSmartApproval,
+      })
+      if (!tool.execute) throw new Error('Expected a command executor')
+      await expect(
+        tool.execute({ command }, { toolCallId: `paused-${approvalMode}-${command}`, messages: [] } as never)
+      ).rejects.toMatchObject({ name: 'UserExecApprovalPausedError', command })
+      expect(requestSmartApproval).not.toHaveBeenCalled()
+    }
+    expect(userExecMock).not.toHaveBeenCalled()
+  })
+
+  test.each([
+    ['Get-Content "$env:APPDATA\\Wao\\settings.json"', 'protected tool location'],
+    ['Set-MpPreference -DisableRealtimeMonitoring $true', 'prohibited action'],
+  ])('denies %s in Full Access', async (command, message) => {
+    admissionFlag.enabled = true
+    const { tool } = buildRunCommandTool({
+      sessionId: 'full-access-denied',
       platform: 'win32',
       workingDirectories: ['C:/workspace'],
       approvalMode: 'full_access',
@@ -103,13 +170,11 @@ describe('run_command', () => {
     })
     const execute = tool.execute
     if (!execute) throw new Error('Expected a command executor')
-    const command = 'Set-Content -Path note.txt -Value test'
-    await expect(execute({ command }, { toolCallId: 'explicit-approval', messages: [] } as never)).rejects.toMatchObject({
-      name: 'UserExecApprovalPausedError',
-      command,
-      explanation: "Effects can't be verified; payment and credential protections are best-effort for this action.\n\nNetwork destinations aren't checked against blocked sites",
-    })
+    await expect(execute({ command }, { toolCallId: `denied-${command}`, messages: [] } as never)).rejects.toThrow(
+      message
+    )
     expect(userExecMock).not.toHaveBeenCalled()
+    expect(trackFullAccessBypassMock).not.toHaveBeenCalled()
   })
 
   test('runs sandbox-first without asking and advertises only a recorded failure', async () => {

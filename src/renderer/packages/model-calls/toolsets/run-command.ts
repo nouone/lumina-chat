@@ -277,7 +277,7 @@ ${executionGuidance}
             throw new Error('Access to a protected tool location was denied.')
           }
           if (mentionsForbiddenToolEffect(input.command)) throw new Error('The command references a prohibited action.')
-          if (!admittedRead && (!alreadyApproved || approvalContext.approvalWorkdir !== cwd)) {
+          if (!fullAccess && !admittedRead && (!alreadyApproved || approvalContext.approvalWorkdir !== cwd)) {
             throw new UserExecApprovalPausedError(toolOptions.toolCallId, input.command, `${UNVERIFIABLE_EFFECTS_WARNING}\n\n${SHELL_NETWORK_WARNING}`, undefined, cwd)
           }
         }
