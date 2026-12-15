@@ -672,6 +672,9 @@ it.skipIf(process.platform === 'linux' && !process.env.DISPLAY)(
         tsconfig: join(root, 'tsconfig.json'),
         bundle: true,
         platform: 'node',
+        // Vite defaults plus `.cjs`, matching vitest.config.ts and electron-vite
+        // (vendored modules such as src/main/mcp/shell-env.cjs are imported extensionless).
+        resolveExtensions: ['.mjs', '.js', '.mts', '.ts', '.jsx', '.tsx', '.json', '.cjs'],
         // libsql's native binding is a .node package that esbuild cannot inline;
         // bundling it yields "databaseOpen is not a function" at runtime.
         external: ['electron', 'libsql'],
