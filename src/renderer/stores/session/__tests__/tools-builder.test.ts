@@ -679,7 +679,7 @@ describe('buildToolsForSession', () => {
     }
     expect(result.tools.code_execution).toBeDefined()
     expect(result.instructions).toContain('## Git')
-    expect(result.instructions).toContain('prefix its name with `chatbox/`')
+    expect(result.instructions).toContain('prefix its name with `lumina/`')
     expect(result.instructions).not.toContain('Co-authored-by')
   })
 

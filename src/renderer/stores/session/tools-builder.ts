@@ -403,7 +403,7 @@ In long conversations, earlier tool results may be compressed or summarized. Put
     instructions += options.workspaceInstructionsOverride ?? (await buildWorkspaceInstructions(userWorkingDirectories))
     instructions += `
 ## Git
-When you create a Git branch, prefix its name with \`chatbox/\` (for example \`chatbox/fix-login-retry\`).
+When you create a Git branch, prefix its name with \`lumina/\` (for example \`lumina/fix-login-retry\`).
 `
   }
   if (sessionAttachmentRagToolSet) {

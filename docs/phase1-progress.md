@@ -154,6 +154,11 @@ Per the design doc's runtime-placement coupling table and implementation-order r
 - Constraints: fail closed; user lists may add to or narrow the built-in tiers but never allow redirection, script blocks, `git push`/`pull`/`fetch`, installs or `curl` (the denied-syntax rules stay hard-coded). No "approve and remember" per command unless it goes through the same list.
 - Open question: whether "remember this approval" belongs on the approval card (today approvals apply to one call and workdir only).
 
+## Backlog — Chatbox naming cleanup
+
+- The app is Lumina Chat. About 940 source files still say "chatbox" (display strings, `@chatbox/*` package scope, `chatbox-*` Tailwind and CSS tokens, `ChatboxAI` provider and API names, `chatbox_cli`, `chatboxai.com` URLs). Done so far: agent git instructions no longer add a Co-authored-by trailer and use the `lumina/` branch prefix.
+- Do in this order, one commit per step: (1) user-visible strings and window/app titles; (2) agent-visible text (tool descriptions, skill names such as `chatbox-product-info`); (3) only then consider internal names. Leave the `ChatboxAI` provider, its endpoints and the `@chatbox/*` package scope alone unless the provider is removed, since renaming them changes behavior or breaks imports.
+
 ## Slice 7e handoff: Queue and steering (passes 1-3)
 
 - Pass 1: main-host durable message queue. `send()` queues a busy session's message durably instead of throwing; delivers in order once the prior turn settles, resumes idempotently after restart, pauses rather than misdelivers into a diverged conversation. Took three rounds on a genuine concurrency bug — the per-session generation lock is held for the whole turn, so a naive busy-check inside the lock can never observe "busy" (by the time a second caller gets the lock, the first turn already finished); fixed by peeking `hasPendingSessionGeneration` before attempting the lock, plus correct admission-promise settlement across all four combinations of {fulfilled, rejected} × {admitted, not yet admitted}.
