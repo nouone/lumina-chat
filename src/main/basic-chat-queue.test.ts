@@ -207,15 +207,7 @@ describe('main-host durable send queue', () => {
     const entries = await store.readQueuedRequests(session.id)
     const anchor = entries[0]?.kind === 'message' ? entries[0].conversationAnchorId : undefined
     if (!anchor) throw new Error('Missing conversation anchor')
-    await store.queueRequest(session.id, {
-      kind: 'message',
-      id: commandId,
-      createdAt: Date.now(),
-      text: 'second',
-      commandId,
-      conversationAnchorId: randomUUID(),
-    })
-    await store.removeQueuedRequest(session.id, commandId)
+    await store.replaceQueuedRequest(session.id, { ...entries[0], conversationAnchorId: randomUUID() })
     finish.resolve()
     await send
     await vi.waitFor(async () => {
