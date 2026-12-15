@@ -277,6 +277,32 @@ export const CompactionQueueEntrySchema = z.object({
 
 export type CompactionQueueEntry = z.infer<typeof CompactionQueueEntrySchema>
 
+/**
+ * A send accepted while its session was busy. It rides the session's same
+ * durable queue as a compaction request, so queued work keeps the order the
+ * user sees and survives a restart.
+ */
+export const QueuedMessageEntrySchema = z.object({
+  kind: z.literal('message'),
+  id: z.string(),
+  createdAt: z.number(),
+  /** The user text to send once the session is free. */
+  text: z.string(),
+  /** Stable send identity; a redelivery after a crash must not admit it twice. */
+  commandId: z.string(),
+  /** Conversation binding, same meaning as on a queued compaction. */
+  conversationAnchorId: z.string().optional().catch(undefined),
+  /** Delivery in progress; the item stays durable until delivery is confirmed. */
+  inFlight: z.boolean().optional().catch(undefined),
+})
+
+export type QueuedMessageEntry = z.infer<typeof QueuedMessageEntrySchema>
+
+/** One accepted-while-busy request, either kind, in one durable per-session queue. */
+export const BasicChatQueueEntrySchema = z.union([QueuedMessageEntrySchema, CompactionQueueEntrySchema])
+
+export type BasicChatQueueEntry = z.infer<typeof BasicChatQueueEntrySchema>
+
 /** The request size a committed compaction left, so a restart does not re-trigger immediately. */
 export const CompactionBaselineSchema = z.object({
   tokens: z.number(),
@@ -294,6 +320,9 @@ export const SessionSettingsSchema = GlobalSessionSettingsSchema.extend({
   // while the session was busy, and the size baseline a committed compaction
   // left so a restart does not compact again immediately.
   queuedCompactionRequests: z.array(CompactionQueueEntrySchema).optional().catch(undefined),
+  // The unified accepted-while-busy queue (messages and compactions). The field
+  // above stays readable so a queue written before the unification still drains.
+  queuedRequests: z.array(BasicChatQueueEntrySchema).optional().catch(undefined),
   compactionBaseline: CompactionBaselineSchema.optional().catch(undefined),
   // Claude prompt caching uses the provider default when omitted. Persist only
   // explicit overrides here so reasoning option updates cannot clear them.

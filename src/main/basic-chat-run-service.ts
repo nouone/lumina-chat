@@ -25,13 +25,16 @@ import type {
   BasicChatImagePaintResult,
   BasicChatInferenceMeter,
   BasicChatInferenceReservation,
+  BasicChatQueueEntry,
   BasicChatRead,
   BasicChatRun,
   BasicChatRunMirrorEvent,
   BasicChatSelection,
   BasicChatSession,
   BasicChatStorage,
+  BasicChatSendResult,
 } from '@shared/basic-chat-runs'
+import { MAX_QUEUED_BASIC_CHAT_REQUESTS } from '@shared/basic-chat-runs'
 import type { InferenceScheduler } from '@shared/inference/local-scheduler'
 import { getRegistryModelMeta } from '@shared/model-registry/enrich'
 import type { ModelInterface } from '@shared/models/types'
@@ -123,6 +126,12 @@ const auxiliaryCommandSchema = z
     maxSteps: z.number().int().min(1).max(4).optional(),
   })
   .strict()
+
+// Queue delivery backoff and the cap after which a session's queue parks rather
+// than dropping a message the user already committed.
+const RETRY_DELAY_MS = 1_000
+const MAX_RETRY_DELAY_MS = 30_000
+const MAX_QUEUED_DELIVERY_ATTEMPTS = 10
 
 const auxiliaryPriority: Record<BasicChatAuxiliaryPurpose, 'interactive' | 'scheduled'> = {
   autoTitle: 'interactive',
@@ -221,6 +230,17 @@ export class BasicChatRunService {
     return this.active.size > 0
   }
 
+  /**
+   * A restart loses the in-memory drain state, so the durable queue is re-driven
+   * here: every session that still holds accepted-while-busy requests drains
+   * again, and an item whose admission already landed resumes idempotently.
+   */
+  async recoverQueuedWork(): Promise<void> {
+    for (const sessionId of await this.store.readQueuedSessionIds()) {
+      this.scheduleDrain(sessionId)
+    }
+  }
+
   cancel(raw: unknown): boolean {
     const controller = this.active.get(readId.parse(raw))
     if (!controller || controller.signal.aborted) return false
@@ -228,22 +248,70 @@ export class BasicChatRunService {
     return true
   }
 
-  async send(raw: unknown): Promise<BasicChatRun> {
+  async send(raw: unknown): Promise<BasicChatSendResult> {
     const command = commandSchema.parse(raw)
-    let accept!: (run: BasicChatRun) => void
+    let accept!: (result: BasicChatSendResult) => void
     let reject!: (error: unknown) => void
-    const admission = new Promise<BasicChatRun>((resolve, fail) => {
+    const admission = new Promise<BasicChatSendResult>((resolve, fail) => {
       accept = resolve
       reject = fail
     })
     let admitted = false
-    void withSessionGenerationLock(command.sessionId, async () => {
+    // The busy-check must run before the lock is acquired: the generation lock is
+    // held for the whole turn, so a second send for a busy session would only
+    // reach its own check after the first turn had already settled. This mirrors
+    // the compaction command's deferIfBusy peek.
+    if (hasPendingSessionGeneration(command.sessionId)) {
+      void this.enqueueSend(command).then(accept, reject)
+      return await admission
+    }
+    void withSessionGenerationLock(command.sessionId, () =>
+      this.admitSend(command, (run) => {
+        admitted = true
+        accept(structuredClone(run))
+      })
+    ).then(
+      // A fulfillment here is only reached without admission via the in-lock
+      // re-check's enqueue path (a generation that started between the pre-lock
+      // peek and lock acquisition). Once admitted, the task's eventual
+      // fulfillment (finishing after generate()) is stale and must not touch
+      // the already-settled admission promise.
+      (value) => {
+        if (!admitted) accept(value)
+      },
+      (error: unknown) => {
+        // Pre-admission failure: the caller is still waiting and must see it.
+        // Post-admission failure (inside generate() or its finally): admission
+        // already settled via onAdmitted, so this is reported, not surfaced
+        // through the (already-resolved) admission promise.
+        if (admitted) this.reportError(error)
+        else reject(error)
+      }
+    )
+    return await admission
+  }
+
+  /**
+   * The admission logic of `send`, assuming the caller already holds the
+   * session's generation lock. `send` acquires the lock and delegates here;
+   * queued delivery calls this directly, because re-acquiring the same
+   * session's non-reentrant lock from inside itself would deadlock.
+   */
+  private async admitSend(
+    command: z.infer<typeof commandSchema>,
+    onAdmitted: (run: BasicChatRun) => void
+  ): Promise<void> {
+    {
       const initial = await this.store.read(command.sessionId)
       if (!initial) throw new Error('Chat session does not exist')
       if (initial.session.runs.some((run) => run.commandId === command.commandId)) {
         throw new Error('Chat command was already admitted')
       }
-      if (initial.messages.some((message) => message.generating)) throw new Error('Chat session is generating')
+      if (initial.messages.some((message) => message.generating)) {
+        // The pre-lock peek normally catches this; the re-check under the lock
+        // covers a generation that started between the two.
+        return await this.enqueueSend(command)
+      }
       // Automatic pre-send compaction check: a failed compression blocks the
       // send, matching the renderer's blocking threshold check.
       const compaction = await this.runCompaction(command.sessionId, { kind: 'automatic' }, undefined)
@@ -311,8 +379,9 @@ export class BasicChatRunService {
       }
       const controller = new AbortController()
       this.active.set(run.id, controller)
-      admitted = true
-      accept(structuredClone(run))
+      // Admission settles the caller here, independent of how the turn below
+      // later finishes.
+      onAdmitted(structuredClone(run))
       this.mirrorRun?.({
         sessionId: command.sessionId,
         userMessageId: run.user.id,
@@ -332,11 +401,7 @@ export class BasicChatRunService {
           status: persisted?.status ?? 'failed',
         })
       }
-    }).catch((error: unknown) => {
-      if (admitted) this.reportError(error)
-      else reject(error)
-    })
-    return await admission
+    }
   }
 
   /**
@@ -510,6 +575,177 @@ export class BasicChatRunService {
       await this.drainQueuedCompactions(command.sessionId)
       return result
     })
+  }
+
+  /**
+   * Accepts a send into the session's durable queue. The item carries the send
+   * identity (so a redelivery cannot admit it twice) and the newest message id
+   * at enqueue time as its conversation anchor.
+   */
+  private async enqueueSend(command: z.infer<typeof commandSchema>): Promise<BasicChatSendResult> {
+    const queued = await this.store.readQueuedRequests(command.sessionId)
+    if (queued.some((entry) => entry.kind === 'message' && entry.commandId === command.commandId)) {
+      return { status: 'queued', entryId: command.commandId }
+    }
+    if (queued.length >= MAX_QUEUED_BASIC_CHAT_REQUESTS) throw new Error('Chat queue is full')
+    const read = await this.readSession(command.sessionId)
+    const anchorId = read?.messages.at(-1)?.id
+    await this.store.queueRequest(command.sessionId, {
+      kind: 'message',
+      id: command.commandId,
+      createdAt: Date.now(),
+      text: command.text,
+      commandId: command.commandId,
+      ...(anchorId ? { conversationAnchorId: anchorId } : {}),
+    })
+    this.scheduleDrain(command.sessionId)
+    return { status: 'queued', entryId: command.commandId }
+  }
+
+  // Delivery bookkeeping is per process: a restart retries a parked item from a
+  // clean counter, which is why the item itself, not the counter, is durable.
+  private readonly queuedDeliveryAttempts = new Map<string, number>()
+  private readonly queuedDrains = new Map<string, ReturnType<typeof setTimeout>>()
+  private readonly queuedPaused = new Map<string, string>()
+
+  private scheduleDrain(sessionId: string, delay = 0): void {
+    if (this.queuedDrains.has(sessionId)) return
+    this.queuedDrains.set(
+      sessionId,
+      setTimeout(() => {
+        this.queuedDrains.delete(sessionId)
+        void this.drainQueuedMessages(sessionId).catch(this.reportError)
+      }, delay)
+    )
+  }
+
+  /**
+   * Delivers queued sends in order. A deferred item (the session is still busy)
+   * keeps its place and retries behind a backoff; a failed delivery parks the
+   * queue after the attempt cap instead of dropping the message.
+   */
+  private async drainQueuedMessages(sessionId: string): Promise<void> {
+    if (this.queuedPaused.has(sessionId)) return
+    let delay: number | undefined
+    for (;;) {
+      const [entry] = await this.store.readQueuedRequests(sessionId)
+      if (!entry || entry.kind !== 'message') break
+      if (this.queuedPaused.has(sessionId)) break
+      try {
+        const outcome = await this.deliverQueuedMessage(sessionId, entry)
+        if (outcome.outcome === 'delivered' || outcome.outcome === 'stale') {
+          this.queuedDeliveryAttempts.delete(sessionId)
+          continue
+        }
+        if (outcome.outcome === 'discard') {
+          await this.store.removeQueuedRequest(sessionId, entry.id)
+          break
+        }
+        if (outcome.outcome === 'deferred') {
+          delay = this.retryDelay((this.queuedDeliveryAttempts.get(sessionId) ?? 0) + 1)
+          this.queuedDeliveryAttempts.set(sessionId, (this.queuedDeliveryAttempts.get(sessionId) ?? 0) + 1)
+          break
+        }
+        this.queuedPaused.set(sessionId, outcome.reason)
+        break
+      } catch (error) {
+        const attempts = (this.queuedDeliveryAttempts.get(sessionId) ?? 0) + 1
+        this.queuedDeliveryAttempts.set(sessionId, attempts)
+        this.reportError(error)
+        if (attempts >= MAX_QUEUED_DELIVERY_ATTEMPTS) this.queuedPaused.set(sessionId, 'error')
+        else delay = this.retryDelay(attempts)
+        break
+      }
+    }
+    const remaining = await this.store.readQueuedRequests(sessionId)
+    if (remaining.length === 0) {
+      this.queuedDeliveryAttempts.delete(sessionId)
+      this.queuedPaused.delete(sessionId)
+      return
+    }
+    if (delay !== undefined) this.scheduleDrain(sessionId, delay)
+  }
+
+  private retryDelay(attempt: number): number {
+    return Math.min(RETRY_DELAY_MS * 2 ** Math.max(0, attempt - 1), MAX_RETRY_DELAY_MS)
+  }
+
+  /**
+   * Delivers one queued send. The conversation anchor is checked against the
+   * durable active path, so a fork or thread switch pauses the queue instead of
+   * sending the message into the wrong context.
+   */
+  private async deliverQueuedMessage(
+    sessionId: string,
+    entry: Extract<BasicChatQueueEntry, { kind: 'message' }>
+  ): Promise<
+    { outcome: 'delivered' } | { outcome: 'stale' } | { outcome: 'discard' } | { outcome: 'deferred' } | { outcome: 'paused'; reason: string }
+  > {
+    return withSessionGenerationLock(sessionId, async () => {
+      const queued = await this.store.readQueuedRequests(sessionId)
+      if (queued[0]?.id !== entry.id) return { outcome: 'stale' }
+      const header = await this.store.readSessionHeader(sessionId)
+      if (!header) return { outcome: 'discard' }
+      if (header.control.generatingAssistantCount > 0) return { outcome: 'deferred' }
+      if (entry.conversationAnchorId) {
+        const source = await this.store.readSessionContextSource({
+          sessionId,
+          messageIds: [entry.id, entry.conversationAnchorId],
+        })
+        if (!source) return { outcome: 'discard' }
+        if (!source.pathMessageIds.includes(entry.conversationAnchorId)) {
+          return { outcome: 'paused', reason: 'conversation-changed' }
+        }
+      }
+      const read = await this.readSession(sessionId)
+      if (!read) return { outcome: 'discard' }
+      // The last assistant row decides the three terminal pause reasons; all
+      // three are readable from durable storage, none needs renderer state.
+      const lastAssistant = [...read.messages].reverse().find((message) => message.role === 'assistant')
+      if (lastAssistant && !this.queuedPaused.has(sessionId)) {
+        if (lastAssistant.finishReason === 'canceled') return { outcome: 'paused', reason: 'stopped' }
+        if (lastAssistant.error !== undefined || lastAssistant.errorCode !== undefined)
+          return { outcome: 'paused', reason: 'error' }
+        if (lastAssistant.finishReason === 'agent-mode-suggested')
+          return { outcome: 'paused', reason: 'agent-mode-suggested' }
+      }
+      await this.store.markQueuedRequestInFlight(sessionId, entry.id, true)
+      try {
+        // A crash after admission leaves the user row and its reply row already
+        // written together (one `admit` call), so resume that run instead of
+        // admitting a second one.
+        const admitted = read.session.runs.find((run) => run.commandId === entry.commandId)
+        if (admitted) {
+          await this.resumeAdmittedRun(sessionId, read, admitted)
+        } else {
+          // The lock is already held here; go straight to the admission logic
+          // instead of through `send`, whose own acquisition would deadlock.
+          await this.admitSend({ sessionId, commandId: entry.commandId, text: entry.text }, () => {})
+        }
+      } finally {
+        await this.store.markQueuedRequestInFlight(sessionId, entry.id, false)
+      }
+      await this.store.removeQueuedRequest(sessionId, entry.id)
+      return { outcome: 'delivered' }
+    })
+  }
+
+  /** Re-dispatches generation for a run whose admission already landed durably. */
+  private async resumeAdmittedRun(
+    sessionId: string,
+    read: NonNullable<Awaited<ReturnType<BasicChatRunService['readSession']>>>,
+    run: BasicChatRun
+  ): Promise<void> {
+    const session: BasicChatSession = { id: sessionId, selection: read.session.selection, runs: read.session.runs }
+    const provider = await this.resolveProvider(session.selection)
+    const prompt: ModelMessage[] = read.messages
+      .filter((message) => message.id !== run.reply.id)
+      .flatMap((message): ModelMessage[] =>
+        message.role === 'user' || message.role === 'assistant' || message.role === 'system'
+          ? [{ role: message.role, content: getMessageText(message) }]
+          : []
+      )
+    await this.generate(session, { ...run, status: 'running' }, provider, prompt, new AbortController().signal)
   }
 
   private async queueCompaction(command: z.infer<typeof compactionCommandSchema>): Promise<string> {
@@ -955,6 +1191,9 @@ export class BasicChatRunService {
       // The settled session may owe queued compressions; drain them here so a
       // reply never starts mid-summary and a summary never covers a half-written reply.
       await this.drainQueuedCompactions(session.id)
+      // Queued sends wait for exactly this moment: the turn that made the session
+      // busy has settled, so the head of the durable queue can be delivered.
+      this.scheduleDrain(session.id)
     }
   }
 }

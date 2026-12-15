@@ -5,7 +5,7 @@ import type {
 } from '@chatbox/core/ports'
 import type { SessionCompactionOperation } from '@chatbox/core/ports/session-structure-command'
 import type { SessionHeaderRead } from '@chatbox/core/ports/session-row-repository'
-import type { CompactionQueueEntry } from '@chatbox/core/domain/settings/settings-schema'
+import type { BasicChatQueueEntry, CompactionQueueEntry } from '@chatbox/core/domain/settings/settings-schema'
 import { z } from 'zod'
 import type { Message, SessionSettings } from './types'
 
@@ -125,6 +125,18 @@ export type BasicChatCompactionResult =
   | CompactionServiceResult
   | { status: 'queued'; entryId: string }
 
+/**
+ * A send's admission outcome. A send to a busy session is accepted into the
+ * session's durable queue instead of being rejected, mirroring the compaction
+ * command's queued variant.
+ */
+export type BasicChatSendResult = BasicChatRun | { status: 'queued'; entryId: string }
+
+/** How many accepted-while-busy requests one session may hold. */
+export const MAX_QUEUED_BASIC_CHAT_REQUESTS = 20
+
+export type { BasicChatQueueEntry }
+
 /** Run-ledger-shaped meter categories for one main-host inference charge. */
 export type BasicChatInferenceMeter = 'priced' | 'unmetered' | 'local' | 'subscription' | 'unknown'
 
@@ -211,6 +223,21 @@ export interface BasicChatStorage {
   queueCompaction(sessionId: string, entry: CompactionQueueEntry): Promise<void>
   readQueuedCompactions(sessionId: string): Promise<CompactionQueueEntry[]>
   removeQueuedCompaction(sessionId: string, entryId: string): Promise<void>
+  /**
+   * The unified accepted-while-busy queue: queued sends and compaction requests
+   * share one durable, ordered per-session queue.
+   */
+  queueRequest(sessionId: string, entry: BasicChatQueueEntry): Promise<void>
+  readQueuedRequests(sessionId: string): Promise<BasicChatQueueEntry[]>
+  removeQueuedRequest(sessionId: string, entryId: string): Promise<void>
+  /**
+   * Sets the crash-safety marker on one queued item. The item stays durable
+   * while its delivery is in progress, so a crash before delivery is confirmed
+   * retries the item instead of losing it.
+   */
+  markQueuedRequestInFlight(sessionId: string, entryId: string, inFlight: boolean): Promise<void>
+  /** Sessions whose durable queue still holds accepted-while-busy requests. */
+  readQueuedSessionIds(): Promise<string[]>
 }
 
 export const basicChatStorageArgument = '--lumina-basic-chat-storage'

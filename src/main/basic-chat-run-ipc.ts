@@ -99,6 +99,8 @@ export function registerBasicChatRunHandlers(
               if (owner && !owner.isDestroyed()) owner.send(basicChatCompactionMirror, event)
             }
           )
+          // A restart must re-drive whatever the durable queue still holds.
+          void service.recoverQueuedWork().catch((error: unknown) => log.error('Queued work recovery failed', error))
           return service
         })
         .catch((error: unknown) => {
