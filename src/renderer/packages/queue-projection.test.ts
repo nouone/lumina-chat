@@ -34,7 +34,7 @@ it('reads presence and pause reason from the main host when the flag is on', asy
       pausedReason: 'error',
     }
   })
-  vi.stubGlobal('electronAPI', { mainInferenceScheduling: true, invoke })
+  vi.stubGlobal('window', { electronAPI: { mainInferenceScheduling: true, invoke } })
   await expect(readQueuedWork('s1')).resolves.toBe(true)
   await expect(readQueuePausedReason('s1')).resolves.toBe('error')
   expect(mocks.hasQueuedWork).not.toHaveBeenCalled()
@@ -42,9 +42,11 @@ it('reads presence and pause reason from the main host when the flag is on', asy
 })
 
 it('reports no queued work for an empty projected queue', async () => {
-  vi.stubGlobal('electronAPI', {
-    mainInferenceScheduling: true,
-    invoke: vi.fn(async () => ({ entries: [] })),
+  vi.stubGlobal('window', {
+    electronAPI: {
+      mainInferenceScheduling: true,
+      invoke: vi.fn(async () => ({ entries: [] })),
+    },
   })
   await expect(readQueuePresence('s1')).resolves.toEqual({ queued: false })
 })

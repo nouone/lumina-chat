@@ -243,7 +243,7 @@ describe('maybeAutoReviewAfterGeneration', () => {
       expect(channel).toBe(BASIC_CHAT_RUNS.readQueue)
       return { entries: [{ kind: 'message', id: 'm1', createdAt: 1, text: 'queued', commandId: 'm1' }] }
     })
-    vi.stubGlobal('electronAPI', { mainInferenceScheduling: true, invoke })
+    vi.stubGlobal('window', { electronAPI: { mainInferenceScheduling: true, invoke } })
     try {
       expect(await maybeAutoReviewAfterGeneration('s1')).toEqual({ triggered: false, reason: 'queued' })
       expect(invoke).toHaveBeenCalledWith(BASIC_CHAT_RUNS.readQueue, 's1')
