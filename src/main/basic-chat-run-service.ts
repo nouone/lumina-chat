@@ -25,6 +25,7 @@ import type {
   BasicChatInferenceReservation,
   BasicChatRead,
   BasicChatRun,
+  BasicChatRunMirrorEvent,
   BasicChatSelection,
   BasicChatSession,
   BasicChatStorage,
@@ -181,7 +182,13 @@ export class BasicChatRunService {
     /** Summary model selection; defaults to the session's own selection. */
     private readonly resolveSummarySelection?: (sessionSettings: SessionSettings) => BasicChatSelection,
     /** Run-ledger-shaped reservation for summary inference charges. */
-    private readonly reservation?: BasicChatInferenceReservation
+    private readonly reservation?: BasicChatInferenceReservation,
+    /**
+     * Mirrors this run's admission and terminal state to the renderer's
+     * RunLedger so the tool-admission gate recognises host-driven turns as
+     * tracked runs. Absent in tests and headless hosts.
+     */
+    private readonly mirrorRun?: (event: BasicChatRunMirrorEvent) => void
   ) {}
 
   private compaction?: CompactionService
@@ -298,10 +305,24 @@ export class BasicChatRunService {
       this.active.set(run.id, controller)
       admitted = true
       accept(structuredClone(run))
+      this.mirrorRun?.({
+        sessionId: command.sessionId,
+        userMessageId: run.user.id,
+        replyId: run.reply.id,
+        status: 'running',
+      })
       try {
         await this.generate(session, run, provider, prompt, controller.signal)
       } finally {
         this.active.delete(run.id)
+        const final = await this.store.read(command.sessionId).catch(() => undefined)
+        const persisted = final?.session.runs.find((candidate) => candidate.id === run.id)
+        this.mirrorRun?.({
+          sessionId: command.sessionId,
+          userMessageId: run.user.id,
+          replyId: run.reply.id,
+          status: persisted?.status ?? 'failed',
+        })
       }
     }).catch((error: unknown) => {
       if (admitted) this.reportError(error)

@@ -1,0 +1,34 @@
+import type { BasicChatRunMirrorEvent } from '@shared/basic-chat-runs'
+import { mainHostAuxiliaryEnabled } from '@/packages/host-auxiliary-generation'
+import { initializeRunLedger, runHistoryEnabled } from '@/stores/run-history'
+
+/**
+ * Main-host run mirror. Host-driven turns (BasicChatRunService via
+ * 'basic-chat:send') never pass through the renderer's message-submission
+ * path, so no RunLedger row exists for them and the tool-admission gate
+ * denies every tool with "This tool requires a tracked active run". This
+ * listener recreates the same ledger rows the renderer path would create:
+ * start + linkReply at admission, terminal status at completion.
+ */
+export function startBasicChatRunMirror(): void {
+  const desktop = typeof window !== 'undefined' ? window.electronAPI : undefined
+  if (!desktop?.onBasicChatRunMirror) return
+  desktop.onBasicChatRunMirror((event) => {
+    void applyMirrorEvent(event).catch(() => {})
+  })
+}
+
+async function applyMirrorEvent(event: BasicChatRunMirrorEvent): Promise<void> {
+  if (!runHistoryEnabled || !mainHostAuxiliaryEnabled()) return
+  const ledger = await initializeRunLedger()
+  if (event.status === 'running') {
+    const run = await ledger.start({
+      sessionId: event.sessionId,
+      userMessageId: event.userMessageId,
+      origin: 'interactive',
+    })
+    if (run) await ledger.linkReply(run.id, event.replyId)
+    return
+  }
+  await ledger.setStatus(JSON.stringify([event.sessionId, event.userMessageId]), event.status)
+}

@@ -137,6 +137,20 @@ export interface BasicChatImagePaintResult {
 
 export const basicChatImagePaintProgress = 'basic-chat:image-paint-progress'
 
+/** Push channel: main-host run state mirrored into the renderer's RunLedger. */
+export const basicChatRunMirror = 'basic-chat:run-mirror'
+
+/**
+ * A main-host run's admission and terminal state, mirrored so the renderer's
+ * tool-admission gate (RunLedger) recognises host-driven turns as tracked runs.
+ */
+export interface BasicChatRunMirrorEvent {
+  sessionId: string
+  userMessageId: string
+  replyId: string
+  status: 'running' | 'completed' | 'failed' | 'canceled' | 'interrupted'
+}
+
 /** One in-flight paint image forwarded to the initiating window during an operation. */
 export interface BasicChatImagePaintProgressEvent {
   operationId: string

@@ -1,4 +1,4 @@
-import { BASIC_CHAT_RUNS, basicChatImagePaintProgress } from '@shared/basic-chat-runs'
+import { BASIC_CHAT_RUNS, basicChatImagePaintProgress, basicChatRunMirror } from '@shared/basic-chat-runs'
 import type { KeyValueStoragePort } from '@chatbox/core/ports'
 import { resolveProviderConcurrency } from '@shared/inference/provider-concurrency'
 import { app, ipcMain, type WebContents } from 'electron'
@@ -86,7 +86,14 @@ export function registerBasicChatRunHandlers(
               }
               throw new Error('No summary model is configured')
             },
-            createBasicChatInferenceReservation(basicChatMemoryStorage())
+            createBasicChatInferenceReservation(basicChatMemoryStorage()),
+            // Run-ledger mirror: host-driven turns have no renderer-side run row,
+            // so push admission and terminal state into the renderer's ledger to
+            // keep the tool-admission gate satisfied.
+            (event) => {
+              const owner = getOwner()
+              if (owner && !owner.isDestroyed()) owner.send(basicChatRunMirror, event)
+            }
           )
           return service
         })

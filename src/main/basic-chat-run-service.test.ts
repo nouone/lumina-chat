@@ -42,7 +42,8 @@ async function setup(
     signal?: AbortSignal,
     callback?: (picBase64: string) => void | Promise<void>
   ) => Promise<string[]> = async () => ['data:image/png;base64,AAAA'],
-  preparePrompt?: (input: BasicChatPromptPreparationInput) => Promise<BasicChatPromptPreparation>
+  preparePrompt?: (input: BasicChatPromptPreparationInput) => Promise<BasicChatPromptPreparation>,
+  mirrorRun?: (event: import('@shared/basic-chat-runs').BasicChatRunMirrorEvent) => void
 ) {
   vi.stubGlobal('indexedDB', new IDBFactory())
   function openRows() {
@@ -66,7 +67,7 @@ async function setup(
   const enqueues = vi.spyOn(scheduler, 'enqueue')
   const resolve = vi.fn(async () => ({ model: { chatStream, paint }, concurrency }))
   const report = vi.fn()
-  const service = new BasicChatRunService(store, scheduler, resolve, report, resolveAuxiliarySelection, preparePrompt)
+  const service = new BasicChatRunService(store, scheduler, resolve, report, resolveAuxiliarySelection, preparePrompt, undefined, undefined, undefined, mirrorRun)
   const session = await service.create(selection)
   return { service, session, store, repository, openRows, transcript, hostEvents, scheduler, enqueues, resolve, report }
 }
@@ -111,6 +112,23 @@ function connect(service: BasicChatRunService) {
 }
 
 describe('main-host basic chat', () => {
+  it('mirrors run admission and terminal state for the renderer ledger gate', async () => {
+    const mirrorRun = vi.fn()
+    const provider = vi.fn(async function* () {
+      yield text('done')
+    })
+    const { service, session } = await setup(provider, 1, undefined, undefined, undefined, mirrorRun)
+    await service.send(command(session.id))
+    await vi.waitFor(() => expect(mirrorRun).toHaveBeenCalled())
+    const statuses = mirrorRun.mock.calls.map(([event]) => event.status)
+    expect(statuses).toContain('running')
+    expect(statuses.at(-1)).not.toBe('running')
+    const start = mirrorRun.mock.calls.find(([event]) => event.status === 'running')![0]
+    expect(start.sessionId).toBe(session.id)
+    expect(start.replyId).toBeTruthy()
+    expect(start.userMessageId).toBeTruthy()
+  })
+
   it('durably admits one turn, finishes while disconnected and reconnects with the same identities', async () => {
     const finish = gate()
     const provider = vi.fn(async function* () {

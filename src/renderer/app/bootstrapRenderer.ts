@@ -92,6 +92,9 @@ export async function bootstrapRenderer(application: RendererApplication): Promi
   ])
 
   if (runHistoryEnabled) void initializeRunLedger().catch((error) => log.error('Run ledger recovery failed', error))
+  // Host-driven turns mirror their run state into the ledger from main; keep
+  // the listener registered so the tool-admission gate sees them as tracked.
+  if (runHistoryEnabled) void import('./basic-chat-run-mirror').then((mod) => mod.startBasicChatRunMirror())
   // Register configured providers with the inference scheduler at startup;
   // the adapter re-syncs on provider settings changes.
   syncInferenceProviders()

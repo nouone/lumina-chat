@@ -28,6 +28,10 @@ export interface ElectronIPC {
   onImagePaintProgress?: (
     callback: (event: import('./basic-chat-runs').BasicChatImagePaintProgressEvent) => void
   ) => () => void
+  /** Main-host run start/terminal mirror for the renderer's RunLedger gate. */
+  onBasicChatRunMirror?: (
+    callback: (event: import('./basic-chat-runs').BasicChatRunMirrorEvent) => void
+  ) => () => void
   onLocalChatApiRequest: (handler: (call: LocalChatCall) => Promise<LocalChatResult>) => () => void
   invoke: (channel: string, ...args: any[]) => Promise<any>
   getPathForFile: (file: File) => string
