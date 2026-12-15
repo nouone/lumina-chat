@@ -49,16 +49,24 @@ const styles = {
   'budget-extended': { color: 'blue', icon: IconPointFilled },
 } satisfies Record<RunEventKind, { color: string; icon: typeof IconCheck | null }>
 
-function RunStatusLabel({ state }: { state: RunEventKind }) {
+// live=false (timeline/history rows) never animates: a logged 'running' event is a record
+// of a moment that already passed, not something happening now. Only the current, top-level
+// status badge (live=true, the default) should spin while a run is genuinely still running.
+function RunStatusLabel({ state, live = true }: { state: RunEventKind; live?: boolean }) {
   const { t } = useTranslation()
   const { color, icon: Icon } = styles[state]
+  const spinning = !Icon && live
   return (
     <Badge
       color={color}
       variant="light"
       size="md"
       tt="none"
-      leftSection={Icon ? <Icon size={13} aria-hidden /> : <Loader size={11} color={color} aria-hidden />}
+      leftSection={
+        Icon ? <Icon size={13} aria-hidden /> : spinning
+          ? <Loader size={11} color={color} aria-hidden />
+          : <IconPointFilled size={13} aria-hidden />
+      }
     >
       {t(labels[state])}
     </Badge>
@@ -330,7 +338,7 @@ function RunDetail({ run, onOpenChat }: { run: Run; onOpenChat?: (sessionId: str
             {run.events.map((event) => (
               <li key={event.sequence} style={{ display: 'flex', alignItems: 'center', gap: 8, paddingBlock: 5 }}>
                 <IconPointFilled size={14} color="var(--mantine-color-dimmed)" aria-hidden />
-                <RunStatusLabel state={event.kind} />
+                <RunStatusLabel state={event.kind} live={false} />
                 {event.admission && <Text size="xs">{event.admission.tool} · {event.admission.outcome} {event.admission.reason}</Text>}
                 {event.blockedRequest && <Text size="xs">{event.blockedRequest.method} {event.blockedRequest.origin} · {event.blockedRequest.reason}</Text>}
                 <Text component="time" dateTime={new Date(event.at).toISOString()} size="xs" c="dimmed"
