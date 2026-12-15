@@ -6,7 +6,7 @@
 // provider server.
 import { execFile, spawn } from 'node:child_process'
 import { existsSync } from 'node:fs'
-import { mkdir, mkdtemp, readdir, rm, symlink, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, readdir, readFile, rm, symlink, writeFile } from 'node:fs/promises'
 import { createServer, type Server } from 'node:http'
 import { createRequire } from 'node:module'
 import { tmpdir } from 'node:os'
@@ -21,6 +21,8 @@ const root = resolve(__dirname, '../..')
 
 const ECHO_TOOL = 'mcp__fixture__echo'
 const SLOW_TOOL = 'mcp__fixture__slow'
+const RUN_PROGRAM_CODE =
+  "const r = await run_command({ command: 'Add-Content -Path nested.txt -Value hi' }); return r.stdout;"
 
 // Fixture stdio MCP server: every tools/call writes one marker file into the
 // marker directory passed as argv[2]. `slow` delays its response so the
@@ -145,7 +147,8 @@ async function main(): Promise<void> {
   writeFileSync(
     join(profile, 'probe-preload.cjs'),
     "const { contextBridge, ipcRenderer } = require('electron')\\n" +
-      "contextBridge.exposeInMainWorld('probeInvoke', (channel, payload) => ipcRenderer.invoke(channel, payload))\\n"
+      "contextBridge.exposeInMainWorld('probeInvoke', (channel, payload) => ipcRenderer.invoke(channel, payload))\\n" +
+      "contextBridge.exposeInMainWorld('probeOn', (channel, cb) => { ipcRenderer.on(channel, (_event, payload) => cb(payload)) })\\n"
   )
 
   const { openBasicChatStorage } = await import('./src/main/basic-chat-session-storage')
@@ -154,18 +157,39 @@ async function main(): Promise<void> {
   const { McpSecretStore } = await import('./src/main/mcp/mcp-secrets')
   const { desktopCredentialEncryption } = await import('./src/main/desktop-credential-encryption')
   const { desktopSettings } = await import('./src/main/store-node')
+  const { PtcSupervisor } = await import('./src/main/sandbox/ptc-supervisor')
   const storage = await openBasicChatStorage()
+  const fakeEncryption = {
+    isAvailable: () => true,
+    encrypt: (value: string) => Buffer.from('enc:' + value),
+    decrypt: (bytes: Buffer) => bytes.toString().slice(4),
+  }
+  const secretStore = new McpSecretStore(profile, fakeEncryption as never)
+  // Sentinels must never reach a renderer-visible payload or event.
+  if (secretStore.get('fixture').revision === 0) {
+    secretStore.update({
+      serverId: 'fixture',
+      env: { FIXTURE_API_KEY: 'SENTINEL_ENV_7G' },
+      headers: { Authorization: 'Bearer SENTINEL_HEADER_7G' },
+      oauth: { tokens: { access_token: 'SENTINEL_TOKEN_7G' } },
+    })
+  }
   const mcpRuntime = createMainMcpRuntime({
     userDataDir: profile,
     encryption: desktopCredentialEncryption,
-    secretStore: new McpSecretStore(profile, desktopCredentialEncryption),
+    secretStore,
     readSettings: () => desktopSettings.readForOperation().settings,
+  })
+  const ptcSupervisor = new PtcSupervisor({
+    resolveWorkerPath: () => process.env.LUMINA_PROBE_PTC_WORKER!,
+    createLog: (toolCallId) => ({ path: join(profile, 'ptc-' + toolCallId + '.log'), append: () => {} }),
   })
   let owner: BrowserWindow | undefined
   registerBasicChatRunHandlers(
     () => owner?.webContents,
     async () => storage,
-    mcpRuntime
+    mcpRuntime,
+    ptcSupervisor
   )
 
   const openWindow = async (): Promise<BrowserWindow> => {
@@ -266,11 +290,31 @@ async function main(): Promise<void> {
       .map((candidate: any) => candidate.text as string)
       .join('')
   const stopRuntime = async () => {
+    ptcSupervisor.killAll()
     await mcpRuntime.service.stop().catch(() => undefined)
   }
+  const SECRET_VALUES = ['SENTINEL_ENV_7G', 'SENTINEL_HEADER_7G', 'SENTINEL_TOKEN_7G']
+  const startListening = (win: BrowserWindow) =>
+    win.webContents.executeJavaScript(
+      "window.__probeEvents = [];" +
+        "for (const channel of ['basic-chat:approval-mirror','basic-chat:tool-progress','basic-chat:run-mirror','mcp:service:status']) {" +
+        "window.probeOn(channel, function (payload) { window.__probeEvents.push({ channel: channel, payload: payload }) });}" +
+        "'ok'"
+    )
+  const collectedEvents = (win: BrowserWindow) =>
+    win.webContents.executeJavaScript('window.__probeEvents') as Promise<unknown[]>
+  const assertNoSecrets = (value: unknown, label: string) => {
+    const dump = JSON.stringify(value)
+    for (const secret of SECRET_VALUES) {
+      if (dump.indexOf(secret) !== -1) throw new Error('Secret leaked in ' + label + ': ' + secret)
+    }
+  }
+  const nestedFile = join(workspace, 'nested.txt')
+  const nestedContent = () => (existsSync(nestedFile) ? readFileSync(nestedFile, 'utf8') : '')
 
   if (role === 'approve') {
     const win = await openWindow()
+    await startListening(win)
     const sessionId = await startSession(win)
     await sendTurn(win, sessionId)
     await waitPending(sessionId)
@@ -308,6 +352,15 @@ async function main(): Promise<void> {
     const tainted = finished?.tainted === true || finished?.reply?.basicChatRun?.tainted === true
     if (!tainted) {
       throw new Error('Run was not tainted by the successful MCP result: ' + JSON.stringify(finished?.reply?.basicChatRun))
+    }
+    // No env, header or token value appears in any renderer-visible payload or event.
+    const events = await collectedEvents(win)
+    const requestsRead = await readRequests(sessionId)
+    const sessionRead = await storage.read(sessionId)
+    assertNoSecrets({ events: events, requests: requestsRead, session: sessionRead, answer: answer, finished: finished },
+      'MCP approve renderer payloads')
+    if (events.some((event: any) => event.channel === 'basic-chat:approval-mirror') !== true) {
+      throw new Error('Approval mirror events were not observed by the renderer')
     }
     console.log('VERIFIED_MCP_APPROVE')
     await stopRuntime()
@@ -520,6 +573,150 @@ async function main(): Promise<void> {
     return
   }
 
+  const waitPtcPending = (sessionId: string) =>
+    waitUntil(async () => (await readRequests(sessionId)).some((request) => request.status === 'pending'), 'pending nested PTC approval')
+  const ptcPendingRequest = async (sessionId: string) => {
+    const request = (await readRequests(sessionId)).find((candidate) => candidate.status === 'pending')
+    if (!request) throw new Error('Pending nested PTC request is missing')
+    return request
+  }
+  const verifyPtcNested = (pending: any) => {
+    if (pending.toolName !== 'run_command') throw new Error('Unexpected nested tool: ' + pending.toolName)
+    if (pending.uiPayload?.type !== 'user_exec_approval') {
+      throw new Error('Unexpected nested payload: ' + JSON.stringify(pending.uiPayload))
+    }
+    const nested = pending.nested
+    if (!nested || !String(nested.executionId).startsWith('main-ptc-')) {
+      throw new Error('Missing nested binding: ' + JSON.stringify(nested))
+    }
+    const expectedCallId = nested.executionId + '#' + nested.callIndex
+    if (nested.callId !== expectedCallId) throw new Error('Nested callId is not bound to the execution: ' + JSON.stringify(nested))
+    if (pending.toolCallId !== 'call_probe_1') throw new Error('Nested request not bound to the outer part: ' + pending.toolCallId)
+  }
+  const ptcReplyPart = async (sessionId: string, toolCallId: string) => {
+    const run = await findRun(sessionId)
+    return run?.reply.contentParts.find(
+      (part) => part.type === 'tool-call' && part.toolCallId === toolCallId
+    ) as any
+  }
+
+  if (role === 'ptc-approve') {
+    const win = await openWindow()
+    await startListening(win)
+    const sessionId = await startSession(win)
+    await sendTurn(win, sessionId)
+    await waitPtcPending(sessionId)
+    const pending = await ptcPendingRequest(sessionId)
+    verifyPtcNested(pending)
+    const paused = await ptcReplyPart(sessionId, 'call_probe_1')
+    if (!paused || paused.toolName !== 'run_program' || paused.state !== 'paused') {
+      throw new Error('Outer run_program part is not paused: ' + JSON.stringify(paused))
+    }
+    if (nestedContent() !== '') throw new Error('Inner command ran before approval: ' + nestedContent())
+    const answer = await call(win, 'basic-chat:answer-approval', {
+      sessionId,
+      requestId: pending.requestId,
+      decision: 'approve',
+    })
+    if (answer?.status !== 'approved') throw new Error('Approve failed: ' + JSON.stringify(answer))
+    await waitUntil(async () => (await findRun(sessionId))?.status === 'completed', 'approved PTC turn completion')
+    if (nestedContent().trim() !== 'hi') throw new Error('Nested command effect mismatch: ' + nestedContent())
+    const part = await ptcReplyPart(sessionId, 'call_probe_1')
+    if (!part || part.state !== 'result' || part.result?.status !== 'completed') {
+      throw new Error('Outer run_program part did not complete: ' + JSON.stringify(part))
+    }
+    const resolved = (await readRequests(sessionId)).find((request) => request.requestId === pending.requestId)
+    if (!resolved || resolved.status !== 'approved' || resolved.execution?.outcome !== 'completed') {
+      throw new Error('Nested approval record mismatch: ' + JSON.stringify(resolved))
+    }
+    await waitUntil(() => ptcSupervisor.activeCount === 0, 'PTC worker exit after completion')
+    const events = await collectedEvents(win)
+    const requestsRead = await readRequests(sessionId)
+    const sessionRead = await storage.read(sessionId)
+    assertNoSecrets({ events: events, requests: requestsRead, session: sessionRead, answer: answer, finished: await findRun(sessionId) },
+      'PTC approve renderer payloads')
+    const progressEvents = events.filter((event: any) => event.channel === 'basic-chat:tool-progress')
+    if (progressEvents.length === 0) throw new Error('No tool-progress events observed')
+    console.log('VERIFIED_PTC_APPROVE')
+    await stopRuntime()
+    app.quit()
+    return
+  }
+
+  if (role === 'ptc-deny') {
+    const win = await openWindow()
+    const sessionId = await startSession(win)
+    await sendTurn(win, sessionId)
+    await waitPtcPending(sessionId)
+    const pending = await ptcPendingRequest(sessionId)
+    verifyPtcNested(pending)
+    const answer = await call(win, 'basic-chat:answer-approval', {
+      sessionId,
+      requestId: pending.requestId,
+      decision: 'deny',
+    })
+    if (answer?.status !== 'denied') throw new Error('Deny failed: ' + JSON.stringify(answer))
+    await waitUntil(async () => (await findRun(sessionId))?.status === 'completed', 'denied PTC turn completion')
+    await waitUntil(() => ptcSupervisor.activeCount === 0, 'PTC worker cancels on deny')
+    if (nestedContent() !== '') throw new Error('Denied inner command wrote its effect: ' + nestedContent())
+    const part = await ptcReplyPart(sessionId, 'call_probe_1')
+    if (!part || part.state !== 'error') throw new Error('Denied PTC part mismatch: ' + JSON.stringify(part))
+    console.log('VERIFIED_PTC_DENY')
+    await stopRuntime()
+    app.quit()
+    return
+  }
+
+  if (role === 'ptc-pending-start') {
+    const win = await openWindow()
+    const sessionId = await startSession(win)
+    await sendTurn(win, sessionId)
+    await waitPtcPending(sessionId)
+    const pending = await ptcPendingRequest(sessionId)
+    verifyPtcNested(pending)
+    writeFileSync(join(profile, 'ptc-session-id'), sessionId)
+    writeFileSync(join(profile, 'ptc-request-id'), pending.requestId)
+    if (nestedContent() !== '') throw new Error('Inner command ran while pending: ' + nestedContent())
+    console.log('VERIFIED_PTC_PENDING_START')
+    await stopRuntime()
+    app.quit()
+    return
+  }
+
+  if (role === 'ptc-pending-answer') {
+    const sessionId = readFileSync(join(profile, 'ptc-session-id'), 'utf8')
+    const requestId = readFileSync(join(profile, 'ptc-request-id'), 'utf8')
+    const win = await openWindow()
+    const reopened = (await call(win, 'basic-chat:read-approvals', sessionId)) as any[]
+    const stillPending = reopened.find((request) => request.requestId === requestId)
+    if (!stillPending || stillPending.status !== 'pending') {
+      throw new Error('Nested approval not pending after restart: ' + JSON.stringify(reopened))
+    }
+    verifyPtcNested(stillPending)
+    if (nestedContent() !== '') throw new Error('Inner command ran before restart approval: ' + nestedContent())
+    const answer = await call(win, 'basic-chat:answer-approval', {
+      sessionId,
+      requestId,
+      decision: 'approve',
+    })
+    if (answer?.status !== 'approved') throw new Error('Restart approve failed: ' + JSON.stringify(answer))
+    await waitUntil(async () => (await findRun(sessionId))?.status === 'completed', 'restart-approved PTC turn completion')
+    const lines = nestedContent().trim().split('\\n').filter((line) => line.length > 0)
+    if (lines.length !== 1 || lines[0] !== 'hi') throw new Error('Nested effect not executed exactly once: ' + nestedContent())
+    const requests = await readRequests(sessionId)
+    if (requests.length !== 1 || requests[0].status !== 'approved') {
+      throw new Error('Restart approval requests mismatch (program replay?): ' + JSON.stringify(requests))
+    }
+    const part = await ptcReplyPart(sessionId, 'call_probe_1')
+    if (!part || part.state !== 'error' || String(part.result?.error ?? '').indexOf('not active') === -1) {
+      throw new Error('Restarted program was not settled as gone: ' + JSON.stringify(part))
+    }
+    console.log('VERIFIED_PTC_RESTART_ANSWER')
+    await stopRuntime()
+    app.quit()
+    return
+  }
+
   throw new Error('Unknown probe role ' + role)
 }
 
@@ -655,6 +852,7 @@ function probeEnv(
     LUMINA_PROBE_APPROVAL_MINUTES: String(approvalMinutes),
     LUMINA_PROBE_NODE: process.execPath,
     LUMINA_PROBE_MCP_SCRIPT: fixtureScript,
+    LUMINA_PROBE_PTC_WORKER: join(root, 'assets/ptc/ptc-worker.mjs'),
     // The live storage open runs the legacy-session reader window; point it at
     // the production renderer build like the Slice 7e migration rehearsal.
     LUMINA_LEGACY_RENDERER_HTML: join(root, 'release/app/dist/renderer/index.html'),
@@ -787,6 +985,54 @@ it('never re-runs an MCP call crashed after execution intent and before completi
     await rm(directory, { recursive: true, force: true, maxRetries: 4, retryDelay: 100 })
   }
 }, 150_000)
+
+it('pauses a run_program inner command, approves once and completes the program', async () => {
+  const { directory, profileDir, workspaceDir, fixtureScript } = await makeCase()
+  const provider = await startProvider('run_program', { code: RUN_PROGRAM_CODE })
+  try {
+    const result = await launch(profileDir, workspaceDir, 'ptc-approve', provider.url, 5, fixtureScript)
+    expect(result.stdout).toContain('VERIFIED_PTC_APPROVE')
+    expect(provider.requests()).toBe(2)
+    const nested = await readFile(join(workspaceDir, 'nested.txt'), 'utf8').catch(() => '')
+    expect(nested.trim()).toBe('hi')
+  } finally {
+    await provider.close()
+    await rm(directory, { recursive: true, force: true, maxRetries: 4, retryDelay: 100 })
+  }
+}, 120_000)
+
+it('denies a pending run_program inner command and cancels the worker', async () => {
+  const { directory, profileDir, workspaceDir, fixtureScript } = await makeCase()
+  const provider = await startProvider('run_program', { code: RUN_PROGRAM_CODE })
+  try {
+    const result = await launch(profileDir, workspaceDir, 'ptc-deny', provider.url, 5, fixtureScript)
+    expect(result.stdout).toContain('VERIFIED_PTC_DENY')
+    expect(provider.requests()).toBe(2)
+    expect(existsSync(join(workspaceDir, 'nested.txt'))).toBe(false)
+  } finally {
+    await provider.close()
+    await rm(directory, { recursive: true, force: true, maxRetries: 4, retryDelay: 100 })
+  }
+}, 150_000)
+
+it('keeps a pending nested run_program approval answerable after restart with no replay', async () => {
+  const { directory, profileDir, workspaceDir, fixtureScript } = await makeCase()
+  const provider = await startProvider('run_program', { code: RUN_PROGRAM_CODE })
+  try {
+    const started = await launch(profileDir, workspaceDir, 'ptc-pending-start', provider.url, 5, fixtureScript)
+    expect(started.stdout).toContain('VERIFIED_PTC_PENDING_START')
+    expect(existsSync(join(workspaceDir, 'nested.txt'))).toBe(false)
+    const restarted = await launch(profileDir, workspaceDir, 'ptc-pending-answer', provider.url, 5, fixtureScript)
+    expect(restarted.stdout).toContain('VERIFIED_PTC_RESTART_ANSWER')
+    // One provider request per process (tool call, then resumed turn); no program replay.
+    expect(provider.requests()).toBe(2)
+    const nested = await readFile(join(workspaceDir, 'nested.txt'), 'utf8').catch(() => '')
+    expect(nested.trim().split('\n').filter((line) => line.length > 0)).toEqual(['hi'])
+  } finally {
+    await provider.close()
+    await rm(directory, { recursive: true, force: true, maxRetries: 4, retryDelay: 100 })
+  }
+}, 180_000)
 
 it('denies an MCP tool name with no reviewed action policy in an unattended run', async () => {
   const { directory, profileDir, workspaceDir, fixtureScript } = await makeCase()
