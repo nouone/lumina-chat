@@ -116,6 +116,7 @@ import * as sessionHelpers from '../../stores/sessionHelpers'
 import * as toastActions from '../../stores/toastActions'
 import type { PreprocessedFile } from '../../types/input-box'
 import { CompactionStatus } from '../chat/CompactionStatus'
+import { ChatRunHeader } from '../session/RunHistory'
 import { AdaptiveModal } from '../common/AdaptiveModal'
 import { CompressionModal } from '../common/CompressionModal'
 import { ScalableIcon } from '../common/ScalableIcon'
@@ -140,6 +141,7 @@ import { MessageInputField, type MessageInputFieldRef } from './MessageInputFiel
 import PendingActionBar from './PendingActionBar'
 import { cleanupFile, markFileProcessing, onFileProcessed, storeFilePromise } from './preprocessState'
 import { QueuedMessagesBar } from './QueuedMessagesBar'
+import { runHistoryEnabled } from '@/stores/run-history'
 import ReasoningControlButton from './ReasoningControlButton'
 import { mergeSessionAttachmentStatesIntoFiles, shouldRefetchSessionAttachmentStates } from './sessionAttachmentState'
 import { getTrailingSkillCommand, insertSkillCommandText } from './skillCommand'
@@ -1610,6 +1612,7 @@ const InputBox = forwardRef<InputBoxRef, InputBoxProps>(
           {currentSessionId && (
             <CompactionStatus sessionId={currentSessionId} onViewSummary={onViewCompactionSummary} />
           )}
+          {currentSessionId && runHistoryEnabled && <ChatRunHeader sessionId={currentSessionId} />}
           {!isNewSession && headerRead && (
             <WebSearchUnavailableBanner
               sessionId={headerRead.header.id}
