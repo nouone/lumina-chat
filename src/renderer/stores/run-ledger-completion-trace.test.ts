@@ -75,14 +75,30 @@ it('traces a multi-step Work Mode reply: final persist carries no checkpoint and
   const sessionsPort = {
     getSessionContextSource: async () => ({
       header: session,
-      candidateMessages: [userMessage],
+      // A continuation (appendToMessage) reads the reply itself as a candidate; the first send does not have one yet.
+      candidateMessages: (() => {
+        const live = session.messages.find((candidate) => candidate.id === replyMessage.id)
+        return live && live.contentParts.length > 0 ? [userMessage, live] : [userMessage]
+      })(),
       // Resolve the live reply from the session so a continuation sees the
       // paused tool-call part written by the previous round, not the stale seed.
       targetMessage: session.messages.find((candidate) => candidate.id === replyMessage.id) ?? replyMessage,
-      beforeTarget: { userMessageCount: 1, lastUserMessageId: 'user-1', fileResourceKeys: [] },
+      beforeTarget: {
+        userMessageCount: 1,
+        lastUserMessageId: 'user-1',
+        hasAssistantMessage: false,
+        hasLegacyCommandHistory: false,
+        sandboxSeedAttachments: [],
+        fileResourceKeys: [],
+      },
       compactionPoints: [],
     }),
-    readSessionMessages: async () => ({ messages: session.messages }),
+    // Honor messageIds like the real port: the continuation checks that the stored reply is still the one it reviewed.
+    readSessionMessages: async (request?: { messageIds?: string[] }) => ({
+      messages: request?.messageIds
+        ? session.messages.filter((candidate) => request.messageIds?.includes(candidate.id))
+        : session.messages,
+    }),
     isSessionMissingError: () => false,
     getSessionSettings: async () => sessionSettings,
     updateSessionSettings: async () => undefined,
