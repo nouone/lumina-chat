@@ -76,7 +76,9 @@ it('traces a multi-step Work Mode reply: final persist carries no checkpoint and
     getSessionContextSource: async () => ({
       header: session,
       candidateMessages: [userMessage],
-      targetMessage: replyMessage,
+      // Resolve the live reply from the session so a continuation sees the
+      // paused tool-call part written by the previous round, not the stale seed.
+      targetMessage: session.messages.find((candidate) => candidate.id === replyMessage.id) ?? replyMessage,
       beforeTarget: { userMessageCount: 1, lastUserMessageId: 'user-1', fileResourceKeys: [] },
       compactionPoints: [],
     }),
