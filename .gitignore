@@ -229,3 +229,9 @@ devshot*.png
 
 __pycache__/
 *.pyc
+
+# Local scratch artifacts: full-suite JSON reports, peak-usage probes, parallel build output
+vitest-*.json
+check_peak.py
+peak_users*.py
+release/build_v1/
