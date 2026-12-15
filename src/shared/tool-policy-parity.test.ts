@@ -1,0 +1,148 @@
+import { mkdtempSync, mkdirSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import path from 'node:path'
+import { IDBFactory } from 'fake-indexeddb'
+import { afterAll, beforeEach, expect, it, vi } from 'vitest'
+import { DEFAULT_ALWAYS_ASK_COMMANDS, type SafetyLists } from './safety-lists'
+import { DEFAULT_BLOCKED_DOMAINS } from './tool-policy'
+import { validatedToolSchema } from './validated-tool-schema'
+import { createRunLedger } from '@/storage/RunLedger'
+import { initializeRunLedger } from '@/stores/run-history'
+import { createToolAdmission } from '@/packages/model-calls/tool-admission'
+import { evaluateMainHostToolPolicy } from '../main/tool-policy'
+import { assertToolPathAllowed } from '../main/tool-protected-paths'
+
+const state = vi.hoisted(() => ({
+  safety: null as { blockedSites: readonly string[]; protectedFolders: readonly string[]; alwaysAskCommands: readonly string[] } | null,
+}))
+
+vi.mock('@/stores/run-history', () => ({ runHistoryEnabled: true, initializeRunLedger: vi.fn() }))
+vi.mock('@/packages/model-calls/safety-policy-settings', () => ({
+  getEffectiveToolSafetyLists: async () => state.safety,
+}))
+
+const root = mkdtempSync(path.join(tmpdir(), 'lumina-tool-policy-parity-'))
+const profile = path.join(root, 'profile')
+const protectedFolder = path.join(root, 'protected')
+const workspace = path.join(root, 'workspace')
+for (const directory of [profile, protectedFolder, workspace]) mkdirSync(directory)
+
+const safety: SafetyLists = {
+  blockedSites: DEFAULT_BLOCKED_DOMAINS,
+  protectedFolders: [profile, protectedFolder],
+  alwaysAskCommands: [...DEFAULT_ALWAYS_ASK_COMMANDS, 'get-content'],
+}
+state.safety = safety
+
+afterAll(() => rmSync(root, { recursive: true, force: true }))
+
+type PolicyCase = {
+  name: string
+  tool: 'run_command' | 'read_file' | 'write_file'
+  args: Record<string, unknown>
+  path?: string
+  tainted?: boolean
+  unattended?: boolean
+  judge?: boolean
+  expected: 'allowed' | 'denied'
+  reason?: string
+}
+
+const pathCommand = (target: string) => `Get-Content -LiteralPath "${target}"`
+
+const policyTable: PolicyCase[] = [
+  { name: 'command: read-only cmdlet', tool: 'run_command', args: { command: 'Get-Content file.txt' }, expected: 'allowed' },
+  { name: 'command: read-only filter pipeline', tool: 'run_command', args: { command: 'Get-ChildItem -Recurse -Filter *.ts | Measure-Object' }, expected: 'allowed' },
+  { name: 'command: read-only git', tool: 'run_command', args: { command: 'git status --short' }, expected: 'allowed' },
+  { name: 'command: local vitest after taint', tool: 'run_command', args: { command: 'pnpm exec vitest run src/a.test.ts' }, tainted: true, expected: 'allowed' },
+  { name: 'command: local git add/commit after taint', tool: 'run_command', args: { command: 'git add src/a.ts; git commit -m "test: x"' }, tainted: true, expected: 'allowed' },
+  { name: 'command: unverifiable after taint', tool: 'run_command', args: { command: 'Set-Content -Path note.txt -Value test' }, tainted: true, expected: 'denied', reason: 'This command cannot verify outbound destinations after reading untrusted content.' },
+  { name: 'command: install after taint', tool: 'run_command', args: { command: 'pnpm install' }, tainted: true, expected: 'denied', reason: 'This command cannot verify outbound destinations after reading untrusted content.' },
+  { name: 'command: always-ask overrides local tier', tool: 'run_command', args: { command: 'Get-Content file.txt' }, tainted: true, expected: 'denied', reason: 'This command cannot verify outbound destinations after reading untrusted content.' },
+  { name: 'command: git push after taint', tool: 'run_command', args: { command: 'git push origin main' }, tainted: true, expected: 'denied', reason: 'This command cannot verify outbound destinations after reading untrusted content.' },
+  { name: 'command: denied syntax after taint', tool: 'run_command', args: { command: 'Get-ChildItem | Where-Object { $_.Length -gt 0 }' }, tainted: true, expected: 'denied', reason: 'This command cannot verify outbound destinations after reading untrusted content.' },
+  { name: 'command: blocked site', tool: 'run_command', args: { command: 'curl https://chase.com' }, expected: 'denied', reason: 'blocked site' },
+  { name: 'command: protected settings file', tool: 'run_command', args: { command: "Set-Content agent-safety-lists.json '{}'" }, expected: 'denied', reason: 'protected tool location' },
+  { name: 'command: forbidden effect', tool: 'run_command', args: { command: "fetch('/payments/confirm')" }, expected: 'denied', reason: 'The command references a protected resource or prohibited action.' },
+  { name: 'command: unattended unverifiable', tool: 'run_command', args: { command: 'Remove-Item file.txt' }, unattended: true, expected: 'denied', reason: 'Unverifiable tools are unavailable to unattended runs.' },
+  { name: 'command: read tool', tool: 'read_file', args: { path: 'notes.txt' }, expected: 'allowed' },
+  { name: 'command: write tool', tool: 'write_file', args: { path: 'notes.txt' }, expected: 'allowed' },
+  { name: 'command: judge write', tool: 'write_file', args: { path: 'notes.txt' }, judge: true, expected: 'denied', reason: 'The Judge has read-only tool access.' },
+  { name: 'path: profile file', tool: 'run_command', args: { command: pathCommand(path.join(profile, 'settings.json')) }, path: path.join(profile, 'settings.json'), expected: 'denied', reason: 'protected tool location' },
+  { name: 'path: protected folder file', tool: 'run_command', args: { command: pathCommand(path.join(protectedFolder, 'note.txt')) }, path: path.join(protectedFolder, 'note.txt'), expected: 'denied', reason: 'protected tool location' },
+  { name: 'path: credential location', tool: 'run_command', args: { command: pathCommand(path.join(workspace, '.ssh', 'config')) }, path: path.join(workspace, '.ssh', 'config'), expected: 'denied', reason: 'protected tool location' },
+  { name: 'path: ordinary workspace file', tool: 'run_command', args: { command: pathCommand(path.join(workspace, 'notes.txt')) }, path: path.join(workspace, 'notes.txt'), expected: 'allowed' },
+  { name: 'path: profile directory', tool: 'run_command', args: { command: `Get-ChildItem -LiteralPath "${profile}"` }, path: profile, expected: 'denied', reason: 'protected tool location' },
+]
+
+let factory: IDBFactory
+beforeEach(async () => {
+  factory = new IDBFactory()
+  const ledger = createRunLedger(factory)
+  vi.mocked(initializeRunLedger).mockResolvedValue(ledger)
+  const run = await ledger.start({ sessionId: 's', userMessageId: 'u' })
+  if (!run) throw new Error('Run missing')
+  await ledger.linkReply(run.id, 'r')
+})
+
+const normalizeReason = (reason: string | undefined) => reason?.replace(/[.!]$/, '')
+
+async function rendererDecision(entry: PolicyCase) {
+  const execute = vi.fn().mockResolvedValue({ ok: true })
+  const tool = createToolAdmission({
+    sessionId: 's',
+    replyId: 'r',
+    ...(entry.tainted ? { source: [{ files: [{ name: 'external.txt' }] }] as never } : {}),
+    ...(entry.unattended ? { autonomous: true } : {}),
+    ...(entry.judge ? { judge: true } : {}),
+  }).wrap(entry.tool, {
+    inputSchema: validatedToolSchema({ type: 'object', additionalProperties: true }),
+    execute,
+  })
+  try {
+    await tool.execute?.(entry.args, {
+      toolCallId: `parity-${entry.name}`,
+      messages: [],
+      context: undefined,
+    } as never)
+    if (!execute.mock.calls.length) throw new Error('Renderer admission returned without executing or denying')
+    return { outcome: 'allowed' as const }
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error)
+    const match = message.match(/^Blocked by Lumina policy \((.*)\)\. Do not attempt this through other tools\.$/)
+    if (!match) throw error
+    return { outcome: 'denied' as const, reason: match[1] }
+  }
+}
+
+function mainDecision(entry: PolicyCase) {
+  const decision = evaluateMainHostToolPolicy({
+    toolName: entry.tool,
+    args: entry.args,
+    safety,
+    tainted: entry.tainted ?? false,
+    unattended: entry.unattended ?? false,
+    judge: entry.judge ?? false,
+  })
+  return {
+    outcome: decision.outcome === 'allowed' ? 'allowed' as const : 'denied' as const,
+    reason: decision.reason,
+  }
+}
+
+it.each(policyTable)('main and renderer policy agree: $name', async (entry) => {
+  const renderer = await rendererDecision(entry)
+  const main = mainDecision(entry)
+
+  expect(renderer.outcome).toBe(main.outcome)
+  expect(renderer.outcome).toBe(entry.expected)
+  if (entry.expected === 'denied') {
+    expect(normalizeReason(renderer.reason)).toBe(normalizeReason(main.reason))
+    expect(normalizeReason(main.reason)).toBe(normalizeReason(entry.reason))
+  }
+  if (entry.path) {
+    const roots = [profile, protectedFolder]
+    if (entry.expected === 'denied') expect(() => assertToolPathAllowed(entry.path!, roots)).toThrow()
+    else expect(() => assertToolPathAllowed(entry.path!, roots)).not.toThrow()
+  }
+})
