@@ -100,12 +100,22 @@ export function RunFileChangesForReply({ sessionId, messageId }: { sessionId: st
   useEffect(() => {
     if (!runHistoryEnabled || !window.electronAPI) return
     let current = true
+    let unsubscribe: (() => void) | undefined
     void import('@/stores/run-history').then(async ({ initializeRunLedger }) => {
       const ledger = await initializeRunLedger()
-      const found = await ledger.findByReply(sessionId, messageId)
-      if (current && found) setRun(found)
+      if (!current) return
+      // One-shot lookup goes stale once the run finishes (status changes from
+      // running to a terminal state); subscribe so Rewind re-enables itself
+      // instead of staying disabled with "Stop the run to rewind" forever.
+      const refresh = () => {
+        void ledger.findByReply(sessionId, messageId).then((found) => {
+          if (current && found) setRun(found)
+        }).catch(() => {})
+      }
+      unsubscribe = ledger.subscribe(refresh)
+      refresh()
     }).catch(() => {})
-    return () => { current = false }
+    return () => { current = false; unsubscribe?.() }
   }, [sessionId, messageId])
   if (!run) return null
   return <RunFileChanges key={run.id} runId={run.id} active={isRunActive(run.status)} />
