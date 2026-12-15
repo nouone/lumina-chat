@@ -179,3 +179,7 @@ Six commits landed outside slice 7 (five bugs plus one pure layout follow-on), v
 - Run status badge placement (`8b45baea`, `0ee13abf`): the badge moved from the page header into the input toolbar, then merged into the Work Mode status row when that row is showing, instead of rendering separately.
 - Stuck Running badge (`4ac485d4`): `modifyMessage`'s observe condition in `CurrentGenerationService` never matched a normal successful finish, so a terminal `finishReason` was never written to the RunLedger and the badge stayed Running forever. A 210-line completion-trace test landed with the fix (not executed in this round).
 - Timeline Loader spinner (`abf56a94`): a logged `'running'` event in the Run History timeline reused the live-status badge component, so a past event animated forever. The spinner is now live-only; a history row gets a static icon instead.
+
+## Known test issues
+
+- inference-scheduling.integration.test.ts 'shares one provider permit...' still fails on hasActiveRuns staying true: the harness's createModel one-shot mock is consumed by the renderer leg, so the main-host run's generate never enqueues or unwinds and its active controller is never released. The test now cancels the lingering run; the cancel does not clear the non-aborted auxiliary controller that keeps hasActiveRuns true.
