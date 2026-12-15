@@ -32,6 +32,8 @@ import type {
   BasicChatInferenceMeter,
   BasicChatInferenceReservation,
   BasicChatQueueEntry,
+  BasicChatQueueMigrationDroppedItem,
+  BasicChatQueueMigrationResult,
   BasicChatQueuePausedReason,
   BasicChatQueueState,
   BasicChatRead,
@@ -99,6 +101,42 @@ const updateQueuedCommandSchema = z
       .refine((text) => Boolean(text.trim())),
   })
   .strict()
+const queueMigrationItemSchema = z.union([
+  z
+    .object({
+      kind: z.literal('compaction'),
+      id: z.string().min(1).max(256),
+      createdAt: z.number(),
+      prompt: z.string().max(10_000).optional(),
+      force: z.boolean().optional(),
+      conversationAnchorId: z.string().min(1).max(256).optional(),
+      inFlight: z.boolean().optional(),
+    })
+    .passthrough(),
+  z
+    .object({
+      // Entries written before the queue held more than one kind have no `kind`.
+      kind: z.literal('message').optional(),
+      id: z.string().min(1).max(256),
+      createdAt: z.number(),
+      message: z
+        .object({
+          id: z.string().optional(),
+          contentParts: z.array(z.object({ type: z.string() }).passthrough()).default([]),
+          files: z.array(z.unknown()).optional(),
+          links: z.array(z.unknown()).optional(),
+        })
+        .passthrough(),
+      conversationAnchorId: z.string().min(1).max(256).optional(),
+      inFlight: z.boolean().optional(),
+      steerRequested: z.boolean().optional(),
+    })
+    .passthrough(),
+])
+const queueMigrationCommandSchema = z.object({
+  sessionId: sessionIdSchema,
+  items: z.array(queueMigrationItemSchema).max(200),
+})
 const compactionCommandSchema = z
   .object({
     sessionId: sessionIdSchema,
@@ -268,6 +306,88 @@ export class BasicChatRunService {
    */
   async recoverQueuedWork(): Promise<void> {
     for (const sessionId of await this.store.readQueuedSessionIds()) {
+      // A session whose localStorage queue is being migrated must not start
+      // draining until that migration has fully written; the migration reschedules
+      // the drain once its batch write settles.
+      const migration = this.queueMigrations.get(sessionId)
+      if (migration) await migration
+      this.scheduleDrain(sessionId)
+    }
+  }
+
+  /**
+   * One-time cutover of a session's renderer-persisted queue into the main-host
+   * durable queue. The renderer has already stopped its own drain for this
+   * session before invoking; nothing here schedules delivery until the batch
+   * write is durable, so the two drain loops can never race on the same queue.
+   */
+  async migrateQueue(raw: unknown): Promise<BasicChatQueueMigrationResult> {
+    const command = queueMigrationCommandSchema.parse(raw)
+    const { sessionId } = command
+    let release!: () => void
+    const barrier = new Promise<void>((resolve) => {
+      release = resolve
+    })
+    this.queueMigrations.set(sessionId, barrier)
+    const entries: BasicChatQueueEntry[] = []
+    const migrated: string[] = []
+    const dropped: BasicChatQueueMigrationDroppedItem[] = []
+    try {
+      for (const item of command.items) {
+        if (item.kind === 'compaction') {
+          entries.push({
+            kind: 'compaction',
+            id: item.id,
+            createdAt: item.createdAt,
+            ...(item.prompt !== undefined ? { prompt: item.prompt } : {}),
+            ...(item.force === true ? { force: true } : {}),
+            ...(item.conversationAnchorId ? { conversationAnchorId: item.conversationAnchorId } : {}),
+          })
+          migrated.push(item.id)
+          continue
+        }
+        // The main-host send command is text-only. A part the command cannot
+        // carry (an image, a tool call, reasoning, ...) drops just this item; the
+        // user re-typing it is strictly better than blocking the cutover.
+        const unsupported = item.message.contentParts.find((part) => part.type !== 'text' && part.type !== 'info')
+        if (unsupported) {
+          dropped.push({ id: item.id, reason: `unsupported content part type: ${unsupported.type}` })
+          continue
+        }
+        if ((item.message.files?.length ?? 0) > 0 || (item.message.links?.length ?? 0) > 0) {
+          dropped.push({ id: item.id, reason: 'message carries file or link attachments' })
+          continue
+        }
+        // Reuse the shared extraction path the send/prompt code already uses.
+        const text = getMessageText(item.message as unknown as Message, false)
+        if (!text.trim()) {
+          dropped.push({ id: item.id, reason: 'message has no text content' })
+          continue
+        }
+        entries.push({
+          kind: 'message',
+          id: item.id,
+          createdAt: item.createdAt,
+          text,
+          // The queued message id is a UUID and the main-host queue already keys
+          // entries by commandId; admission dedups only against run.commandId,
+          // which cannot equal this never-admitted id. inFlight/steerRequested
+          // are dropped: they referred to a generation that no longer exists.
+          commandId: item.id,
+          ...(item.conversationAnchorId ? { conversationAnchorId: item.conversationAnchorId } : {}),
+        })
+        migrated.push(item.id)
+      }
+      if (entries.length > 0) {
+        if (this.store.queueRequests) await this.store.queueRequests(sessionId, entries)
+        else for (const entry of entries) await this.store.queueRequest(sessionId, entry)
+      }
+      return { sessionId, migrated, dropped }
+    } finally {
+      if (this.queueMigrations.get(sessionId) === barrier) this.queueMigrations.delete(sessionId)
+      release()
+      // The batch write settled (or failed without writing anything): recovery
+      // and enqueue may now drain this session.
       this.scheduleDrain(sessionId)
     }
   }
@@ -733,6 +853,9 @@ export class BasicChatRunService {
   // clean counter, which is why the item itself, not the counter, is durable.
   private readonly queuedDeliveryAttempts = new Map<string, number>()
   private readonly queuedDrains = new Map<string, ReturnType<typeof setTimeout>>()
+  // Sessions whose renderer queue is mid-migration: recovery and drains wait on
+  // the barrier and never read/write the queue beside the migration.
+  private readonly queueMigrations = new Map<string, Promise<void>>()
   private readonly queuedPaused = new Map<string, BasicChatQueuePausedReason>()
   // "Send now" on a paused queue must release the stopped/error/agent-mode gate
   // once, matching the renderer queue's forceResume flag.
@@ -745,6 +868,7 @@ export class BasicChatRunService {
   }
 
   private scheduleDrain(sessionId: string, delay = 0): void {
+    if (this.queueMigrations.has(sessionId)) return
     if (this.queuedDrains.has(sessionId)) return
     this.queuedDrains.set(
       sessionId,
@@ -761,9 +885,10 @@ export class BasicChatRunService {
    * queue after the attempt cap instead of dropping the message.
    */
   private async drainQueuedMessages(sessionId: string): Promise<void> {
-    if (this.queuedPaused.has(sessionId)) return
+    if (this.queuedPaused.has(sessionId) || this.queueMigrations.has(sessionId)) return
     let delay: number | undefined
     for (;;) {
+      if (this.queueMigrations.has(sessionId)) return
       const [entry] = await this.store.readQueuedRequests(sessionId)
       if (!entry || entry.kind !== 'message') break
       if (this.queuedPaused.has(sessionId)) break

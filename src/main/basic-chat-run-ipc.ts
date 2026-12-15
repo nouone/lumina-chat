@@ -129,6 +129,7 @@ export function registerBasicChatRunHandlers(
       'updateQueued',
       'clearQueued',
       'resumeQueue',
+      'migrateQueue',
     ] as const) {
       ipcMain.handle(BASIC_CHAT_RUNS[operation], async (event, raw: unknown) => {
         const owner = getOwner()
@@ -141,6 +142,14 @@ export function registerBasicChatRunHandlers(
           return service.imagePaint(raw, (progress) => {
             if (!event.sender.isDestroyed()) event.sender.send(basicChatImagePaintProgress, progress)
           })
+        }
+        if (operation === 'migrateQueue') {
+          const result = await service.migrateQueue(raw)
+          // Dropped items are visible with their session and item id for follow-up.
+          for (const dropped of result.dropped) {
+            log.warn(`Queue migration dropped item ${dropped.id} for session ${result.sessionId}: ${dropped.reason}`)
+          }
+          return result
         }
         return service[operation](raw)
       })

@@ -128,6 +128,14 @@ export async function bootstrapRenderer(application: RendererApplication): Promi
   scheduleStorageCleanup(sessionMigrationTrickle)
 
   if (platform.type === 'desktop') {
+    // First activation under LUMINA_MAIN_BASIC_CHAT: hand any renderer-persisted
+    // queue entries to the main-host durable queue before the app can drain them.
+    try {
+      const { migratePersistedQueueToMainHost } = await import('@/stores/session/message-queue-migration')
+      await migratePersistedQueueToMainHost()
+    } catch (error) {
+      log.error('Queue migration to the main host failed', error)
+    }
     initLocalChatApiBridge()
     initUpdateListeners()
     initSessionAttachmentRagMaintenance({ sessionMigrationDone: sessionMigrationTrickle.done })

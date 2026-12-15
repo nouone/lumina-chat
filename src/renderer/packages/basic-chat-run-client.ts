@@ -6,6 +6,8 @@ import {
   type BasicChatCompactionCommand,
   type BasicChatCompactionResult,
   type BasicChatQueueEntryCommand,
+  type BasicChatQueueMigrationCommand,
+  type BasicChatQueueMigrationResult,
   type BasicChatQueueState,
   type BasicChatRun,
   type BasicChatSendResult,
@@ -59,6 +61,10 @@ export function createBasicChatRunClient(invoke: (channel: string, payload: unkn
     },
     resumeQueue(sessionId: string): Promise<BasicChatQueueState> {
       return invoke(BASIC_CHAT_RUNS.resumeQueue, sessionId) as Promise<BasicChatQueueState>
+    },
+    /** One-time handoff of a session's renderer-persisted queue to the durable host queue. */
+    migrateQueue(command: BasicChatQueueMigrationCommand): Promise<BasicChatQueueMigrationResult> {
+      return invoke(BASIC_CHAT_RUNS.migrateQueue, command) as Promise<BasicChatQueueMigrationResult>
     },
   }
 }

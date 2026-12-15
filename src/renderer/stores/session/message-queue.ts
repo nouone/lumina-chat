@@ -151,6 +151,10 @@ const deferralCounters = new Map<string, number>()
 // canceled/error state; the flag is consumed by the first gate check that would
 // otherwise pause the queue again.
 const forceResume = new Set<string>()
+// Sessions whose persisted queue has been handed to the main host under
+// LUMINA_MAIN_BASIC_CHAT. From the moment a handoff starts, the renderer's own
+// drain loop must not act on that session again: the main host owns it now.
+const handedOff = new Set<string>()
 
 function getQueue(sessionId: string): QueuedItem[] {
   return messageQueueStore.getState().queues[sessionId] ?? []
@@ -189,6 +193,7 @@ function retryDelay(attempts: number): number {
 }
 
 function scheduleDrain(sessionId: string, delay = 0): void {
+  if (handedOff.has(sessionId)) return
   if (!getQueue(sessionId).length || timers.has(sessionId) || draining.has(sessionId)) return
   if (getQueuePausedReason(sessionId)) return
   const timer = setTimeout(() => {
@@ -220,8 +225,8 @@ type DeliveryOutcome = 'delivered' | 'deferred' | 'discard' | 'stale' | { paused
 
 function deliverQueuedMessage(sessionId: string, item: QueuedUserMessage): Promise<DeliveryOutcome> {
   return withSessionGenerationLock(sessionId, async (): Promise<DeliveryOutcome> => {
-    // Steering may have consumed this item while we waited for the lock.
-    if (getQueue(sessionId)[0]?.id !== item.id) return 'stale'
+    // Steering or a main-host handoff may have consumed this item while we waited for the lock.
+    if (handedOff.has(sessionId) || getQueue(sessionId)[0]?.id !== item.id) return 'stale'
 
     const session = await rendererApplication.sessions.readSessionConversationState({
       sessionId,
@@ -334,7 +339,7 @@ function deliverQueuedMessage(sessionId: string, item: QueuedUserMessage): Promi
  */
 function deliverQueuedCompaction(sessionId: string, item: QueuedCompactionRequest): Promise<DeliveryOutcome> {
   return withSessionGenerationLock(sessionId, async (): Promise<DeliveryOutcome> => {
-    if (getQueue(sessionId)[0]?.id !== item.id) return 'stale'
+    if (handedOff.has(sessionId) || getQueue(sessionId)[0]?.id !== item.id) return 'stale'
 
     const session = await rendererApplication.sessions.readSessionConversationState({
       sessionId,
@@ -391,11 +396,11 @@ function deliverQueuedCompaction(sessionId: string, item: QueuedCompactionReques
 }
 
 async function drainQueue(sessionId: string): Promise<void> {
-  if (draining.has(sessionId)) return
+  if (draining.has(sessionId) || handedOff.has(sessionId)) return
   draining.add(sessionId)
   let delay: number | undefined
   try {
-    while (getQueue(sessionId).length > 0 && !getQueuePausedReason(sessionId)) {
+    while (getQueue(sessionId).length > 0 && !getQueuePausedReason(sessionId) && !handedOff.has(sessionId)) {
       const next = getQueue(sessionId)[0]
       try {
         // 'delivered' implies the delivery already removed the item from the queue.
@@ -596,6 +601,54 @@ export function removeQueuedMessage(sessionId: string, messageId: string): void 
   setQueue(sessionId, remaining)
 }
 
+/**
+ * Cutover handoff: synchronously stop the renderer drain for one session and
+ * return its pending items for the main-host migration. Called before the IPC
+ * await so no renderer timer or in-flight drain can act on the session while
+ * the main host writes it.
+ */
+export function claimQueueForMainHostMigration(sessionId: string): QueuedItem[] {
+  handedOff.add(sessionId)
+  const timer = timers.get(sessionId)
+  if (timer) {
+    clearTimeout(timer)
+    timers.delete(sessionId)
+  }
+  wakeAfterDrain.delete(sessionId)
+  return [...getQueue(sessionId)]
+}
+
+/**
+ * Removes exactly this session's migrated queue state from the renderer store
+ * (and therefore its own entry in the persisted localStorage map), leaving
+ * every other session's persisted queue untouched.
+ */
+export function completeQueueForMainHostMigration(sessionId: string): void {
+  messageQueueStore.setState((state) => {
+    if (!(sessionId in state.queues) && !(sessionId in state.paused)) return state
+    const queues = { ...state.queues }
+    delete queues[sessionId]
+    const paused = { ...state.paused }
+    delete paused[sessionId]
+    return { queues, paused }
+  })
+  attemptCounters.delete(sessionId)
+  deferralCounters.delete(sessionId)
+  forceResume.delete(sessionId)
+}
+
+/**
+ * Reverts a claim when the main-host handoff failed (the IPC call threw, so
+ * nothing was durably written there). The localStorage copy was never
+ * touched by the claim, so the renderer resumes draining it immediately as a
+ * fallback instead of leaving it stuck until the next app launch retries the
+ * migration.
+ */
+export function abandonQueueForMainHostMigration(sessionId: string): void {
+  handedOff.delete(sessionId)
+  scheduleDrain(sessionId)
+}
+
 export function clearQueue(sessionId: string): void {
   setQueue(sessionId, [])
   setPaused(sessionId, undefined)
@@ -729,7 +782,7 @@ export function takeRequestedSteerableMessage(
 
 /** Inspect the same first candidate as the atomic claim without taking it out of the queue. */
 export function peekRequestedSteerableMessage(sessionId: string): QueuedUserMessage | undefined {
-  if (getQueuePausedReason(sessionId)) return undefined
+  if (handedOff.has(sessionId) || getQueuePausedReason(sessionId)) return undefined
   return getQueue(sessionId).find(
     (queued): queued is QueuedUserMessage =>
       isQueuedMessage(queued) &&
@@ -772,7 +825,7 @@ export function releaseInFlightQueuedMessage(sessionId: string, itemId: string):
 
 /** Kick the queue right after a generation settles instead of waiting out a retry timer. */
 export function wakeQueuedUserMessages(sessionId: string): void {
-  if (!getQueue(sessionId).length) return
+  if (handedOff.has(sessionId) || !getQueue(sessionId).length) return
   if (draining.has(sessionId)) {
     wakeAfterDrain.add(sessionId)
     return
@@ -789,6 +842,7 @@ export function resetMessageQueueForTests(): void {
   for (const timer of timers.values()) clearTimeout(timer)
   timers.clear()
   draining.clear()
+  handedOff.clear()
   wakeAfterDrain.clear()
   attemptCounters.clear()
   deferralCounters.clear()

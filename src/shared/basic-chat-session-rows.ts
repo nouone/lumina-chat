@@ -218,6 +218,27 @@ export class BasicChatSessionRows implements BasicChatStorage {
   }
 
   /**
+   * Appends several accepted-while-busy entries in one header write. The
+   * migration uses this so a failed write leaves the durable queue unchanged
+   * and the renderer's localStorage copy can still be retried cleanly.
+   */
+  async queueRequests(sessionId: string, entries: BasicChatQueueEntry[]): Promise<void> {
+    if (entries.length === 0) return
+    await this.service.initialize()
+    await this.service.writes.executeCommand(sessionId, {
+      type: 'header',
+      updater: (header) => {
+        if (!header) throw new Error('Chat session does not exist')
+        const queued = header.settings?.queuedRequests ?? []
+        const existing = new Set(queued.map((entry) => entry.id))
+        const additions = entries.filter((entry) => !existing.has(entry.id))
+        if (additions.length === 0) return header
+        return { ...header, settings: { ...header.settings, queuedRequests: [...queued, ...additions] } }
+      },
+    })
+  }
+
+  /**
    * The session's durable accepted-while-busy queue in delivery order. Entries
    * written before the message/compaction unification still live in
    * `queuedCompactionRequests` and are folded in behind the current ones.

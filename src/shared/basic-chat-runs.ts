@@ -23,6 +23,7 @@ export const BASIC_CHAT_RUNS = {
   updateQueued: 'basic-chat:update-queued',
   clearQueued: 'basic-chat:clear-queued',
   resumeQueue: 'basic-chat:resume-queue',
+  migrateQueue: 'basic-chat:migrate-queue',
 } as const
 
 export interface BasicChatSelection {
@@ -149,6 +150,45 @@ export const MAX_QUEUED_BASIC_CHAT_REQUESTS = 20
 
 export type { BasicChatQueueEntry }
 
+/** One renderer-persisted queue entry handed to the main host at cutover. */
+export interface BasicChatQueueMigrationMessageItem {
+  kind: 'message'
+  id: string
+  createdAt: number
+  message: Message
+  conversationAnchorId?: string
+  inFlight?: boolean
+  steerRequested?: boolean
+}
+
+export interface BasicChatQueueMigrationCompactionItem {
+  kind: 'compaction'
+  id: string
+  createdAt: number
+  prompt?: string
+  force?: boolean
+  conversationAnchorId?: string
+  inFlight?: boolean
+}
+
+export type BasicChatQueueMigrationItem = BasicChatQueueMigrationMessageItem | BasicChatQueueMigrationCompactionItem
+
+export interface BasicChatQueueMigrationCommand {
+  sessionId: string
+  items: BasicChatQueueMigrationItem[]
+}
+
+export interface BasicChatQueueMigrationDroppedItem {
+  id: string
+  reason: string
+}
+
+export interface BasicChatQueueMigrationResult {
+  sessionId: string
+  migrated: string[]
+  dropped: BasicChatQueueMigrationDroppedItem[]
+}
+
 /** Why a session's durable queue stopped draining (mirrors the renderer's reasons). */
 export type BasicChatQueuePausedReason = 'stopped' | 'error' | 'agent-mode-suggested' | 'conversation-changed'
 
@@ -258,6 +298,8 @@ export interface BasicChatStorage {
    * share one durable, ordered per-session queue.
    */
   queueRequest(sessionId: string, entry: BasicChatQueueEntry): Promise<void>
+  /** Appends several entries in one header write, so a failed migration writes none of them. */
+  queueRequests?(sessionId: string, entries: BasicChatQueueEntry[]): Promise<void>
   readQueuedRequests(sessionId: string): Promise<BasicChatQueueEntry[]>
   removeQueuedRequest(sessionId: string, entryId: string): Promise<void>
   /** Replaces one queued entry in place (edit-in-place keeps its queue position). */
