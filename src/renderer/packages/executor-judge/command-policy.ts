@@ -320,6 +320,31 @@ export function classifyLocalRunCommand(command: string, _workdir?: string): Com
   return classifyVerificationCommand(command, true)
 }
 
+/**
+ * Commands the executor may run without an approval prompt: vitest only
+ * (`vitest`, `npx vitest`, `pnpm|npm|yarn exec vitest`), optionally followed by
+ * read-only filters. Everything else still follows the normal approval path.
+ */
+export function classifyVitestRunCommand(command: string): CommandClassification {
+  const local = classifyLocalRunCommand(command)
+  if (!local.allowed) return local
+  for (const statement of splitTopLevel(command)) {
+    for (const [index, segment] of splitPipelineSegments(statement).entries()) {
+      const analysis = analyzeCommand(segment)
+      if ('error' in analysis) return { allowed: false, reason: `Denied: ${analysis.error}.` }
+      const name = analysis.commandName
+      const args = analysis.arguments.map((arg) => arg.toLowerCase())
+      if (index > 0 && FILTER_CMDLETS.has(name)) continue
+      const isVitest =
+        name === 'vitest' ||
+        (name === 'npx' && args[0] === 'vitest') ||
+        ((name === 'pnpm' || name === 'npm' || name === 'yarn') && args[0] === 'exec' && args[1] === 'vitest')
+      if (!isVitest) return { allowed: false, reason: 'Only vitest runs skip the approval prompt.' }
+    }
+  }
+  return { allowed: true }
+}
+
 function classifyVerificationCommand(command: string, local: boolean): CommandClassification {
   const denied = assertNoDeniedSyntax(command)
   if (denied) return { allowed: false, reason: `Denied syntax: ${denied}.` }

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { classifyJudgeRunCommand, classifyLocalRunCommand, classifyRunCommandReadOnly } from './command-policy'
+import { classifyJudgeRunCommand, classifyLocalRunCommand, classifyRunCommandReadOnly, classifyVitestRunCommand } from './command-policy'
 
 describe('classifyRunCommandReadOnly (fail-closed)', () => {
   it('allows plain read-only cmdlets', () => {
@@ -156,5 +156,22 @@ describe('classifyLocalRunCommand (no network, fail-closed)', () => {
   it('does not widen the Judge policy', () => {
     expect(classifyJudgeRunCommand('git commit -m "x"').allowed).toBe(false)
     expect(classifyJudgeRunCommand('git add a.ts').allowed).toBe(false)
+  })
+})
+
+describe('classifyVitestRunCommand (no approval prompt)', () => {
+  it('allows vitest in its usual forms, with read-only filters', () => {
+    expect(classifyVitestRunCommand('pnpm exec vitest run src/a.test.ts | Select-Object -Last 40').allowed).toBe(true)
+    expect(classifyVitestRunCommand('npx vitest run').allowed).toBe(true)
+    expect(classifyVitestRunCommand('vitest run src/a.test.ts').allowed).toBe(true)
+  })
+
+  it('does not extend to other commands, watch mode, redirection or installs', () => {
+    expect(classifyVitestRunCommand('pnpm exec tsc --noEmit').allowed).toBe(false)
+    expect(classifyVitestRunCommand('git commit -m "x"').allowed).toBe(false)
+    expect(classifyVitestRunCommand('pnpm install').allowed).toBe(false)
+    expect(classifyVitestRunCommand('npx vitest --watch').allowed).toBe(false)
+    expect(classifyVitestRunCommand('npx vitest run > out.log').allowed).toBe(false)
+    expect(classifyVitestRunCommand('npx vitest run; curl http://x').allowed).toBe(false)
   })
 })

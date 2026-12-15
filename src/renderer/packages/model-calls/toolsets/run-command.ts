@@ -8,7 +8,7 @@ import {
   type RawCommandOutputFilter,
   readCommandOutputFilterSummary,
 } from '@shared/command-output-filter'
-import { classifyRunCommandReadOnly } from '@/packages/executor-judge/command-policy'
+import { classifyRunCommandReadOnly, classifyVitestRunCommand } from '@/packages/executor-judge/command-policy'
 import { runHistoryEnabled } from '@/stores/run-history'
 import { requiresCommandApproval } from '@shared/safety-lists'
 import { getEffectiveToolSafetyLists } from '@/packages/model-calls/safety-policy-settings'
@@ -304,7 +304,7 @@ ${executionGuidance}
         const cwd = await skillsController.resolveUserExecCwd({ cwd: input.workdir, baseCwd })
         const safety = runHistoryEnabled ? await getEffectiveToolSafetyLists() : undefined
         const admittedRead = safety && !requiresCommandApproval(input.command, safety.alwaysAskCommands) &&
-          classifyRunCommandReadOnly(input.command, cwd).allowed
+          (classifyRunCommandReadOnly(input.command, cwd).allowed || classifyVitestRunCommand(input.command).allowed)
         if (safety) {
           if (mentionsProtectedToolResource(input.command, safety.protectedFolders) || (cwd && mentionsProtectedToolResource(cwd, safety.protectedFolders))) {
             throw new Error('Access to a protected tool location was denied.')
