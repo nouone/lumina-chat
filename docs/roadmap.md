@@ -29,7 +29,7 @@ Shipped:
 In progress / next, in order:
 
 - **7f passes 3-5**: main-host work-mode tool execution (the real dispatcher behind the persisted approvals from pass 2), desktop IPC + approval UI, isolated Electron rehearsal.
-- **7g**: PTC bridge and MCP stdio/HTTP/OAuth onto the service.
+- **7g**: PTC bridge and MCP stdio/HTTP/OAuth onto the service. Scoping: `docs/Slice-7g-scoping.md`.
 - **7h**: Judge orchestration and review lifecycle onto the service.
 - **7i**: built-in browser / page DOM onto the service (flagged as the riskiest, most Electron-specific slice — last of the capability moves).
 - **7j**: desktop/HTTP/phone client-boundary integration — the slice that ties 7a-7i together and carries Slice 7's own acceptance test (destroy/reopen the desktop window mid-run, verify HTTP/phone access with the window absent, verify event replay and single ownership). This is also where two gaps already found during 7e/7f get resolved: `local-chat-api/desktop.ts`'s dispatch still requiring a live renderer window, and flag-on parity for image/voice sends and the desktop composer's own send/steer path.
