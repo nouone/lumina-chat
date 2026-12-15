@@ -10,7 +10,7 @@ import {
 import { compactFileEditSummary } from '@shared/file-edit-summary'
 import { type FileEditResult, type TextEdit } from '@shared/file-edits'
 import { buildEditStats, buildWriteStats } from '@shared/file-mutation-stats'
-import { normalizeEditArguments, RUN_COMMAND_MAX_TIMEOUT_MS, runCommandShell } from '@shared/main-host-tools'
+import { isMcpToolName, normalizeEditArguments, RUN_COMMAND_MAX_TIMEOUT_MS, runCommandShell } from '@shared/main-host-tools'
 import type { CommandApprovalMode } from '@shared/types/command-execution'
 import { resolveFailedCommandRetry } from './command-execution-policy'
 import { editTextFile, writeTextFile } from './file-mutations'
@@ -433,8 +433,20 @@ async function executeFileTool(input: BasicChatToolExecutionInput): Promise<unkn
   }
 }
 
+export interface MainHostToolExecutorOptions {
+  /** Main-owned MCP service; MCP calls execute in-process through it. */
+  mcp?: { callTool(toolName: string, args: Record<string, unknown>): Promise<unknown> }
+}
+
 /** Real main-host executors behind the pass 2 `executeTool` seam; no preload IPC. */
-export async function executeMainHostTool(input: BasicChatToolExecutionInput): Promise<unknown> {
+export async function executeMainHostTool(
+  input: BasicChatToolExecutionInput,
+  options: MainHostToolExecutorOptions = {}
+): Promise<unknown> {
+  if (isMcpToolName(input.toolName)) {
+    if (!options.mcp) throw new Error('MCP tool execution is unavailable.')
+    return await options.mcp.callTool(input.toolName, input.args)
+  }
   if (input.toolName === 'run_command') return await executeRunCommand(input)
   return await executeFileTool(input)
 }

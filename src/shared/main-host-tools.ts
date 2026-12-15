@@ -24,6 +24,11 @@ export const MAIN_HOST_TOOL_NAMES = [
 
 export type MainHostToolName = (typeof MAIN_HOST_TOOL_NAMES)[number]
 
+/** Normalized main-host MCP tool names (`mcp__<server>__<tool>`); they carry no action class. */
+export function isMcpToolName(toolName: string): boolean {
+  return toolName.startsWith('mcp__')
+}
+
 export type MainHostFileWriteToolName = (typeof MAIN_HOST_FILE_WRITE_TOOLS)[number]
 
 type ToolJsonSchema = JSONSchema7 & Record<string, unknown>

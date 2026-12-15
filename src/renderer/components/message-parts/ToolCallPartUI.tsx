@@ -1421,7 +1421,9 @@ const PausedToolCallDetails: FC<{ part: MessageToolCallPart; sessionId?: string 
             ? t('Approval required before modifying files.')
             : pauseReason?.type === 'app_action_approval'
               ? pauseReason.title
-              : t('Tool execution is paused.')
+              : pauseReason?.type === 'mcp_tool_approval'
+                ? t('Approval required before calling this MCP tool.')
+                : t('Tool execution is paused.')
   // Legacy pauses recover the counts by diffing the persisted preview — memoized
   // so highlight/expand re-renders don't redo that work.
   const fileMutationSummary = useMemo(() => {
@@ -1445,7 +1447,9 @@ const PausedToolCallDetails: FC<{ part: MessageToolCallPart; sessionId?: string 
           ? fileMutationSummary
           : pauseReason?.type === 'app_action_approval'
             ? pauseReason.preview
-            : stringifyToolPayload(part.args)
+            : pauseReason?.type === 'mcp_tool_approval'
+              ? `${pauseReason.serverName} / ${pauseReason.toolName}\n\n${pauseReason.argsPreview}`
+              : stringifyToolPayload(part.args)
   return (
     <Stack data-tool-call-id={part.toolCallId} gap="xs">
       <Text size="xs" c="chatbox-secondary">

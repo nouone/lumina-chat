@@ -287,6 +287,13 @@ export const MessageToolCallPartSchema = z.object({
         preview: z.string(),
         details: AppActionApprovalDetailsSchema.optional(),
       }),
+      z.object({
+        type: z.literal('mcp_tool_approval'),
+        serverId: z.string(),
+        serverName: z.string(),
+        toolName: z.string(),
+        argsPreview: z.string(),
+      }),
     ])
     .optional(),
   /** When the original result exceeded the size limit, the full result is stored in blob storage under this key. */
@@ -499,6 +506,8 @@ export const MessageSchema = z.object({
     commandId: z.string(),
     userId: z.string(),
     status: z.enum(['running', 'waiting', 'completed', 'failed', 'canceled', 'interrupted']),
+    /** A successful MCP tool result tainted this run; survives restart. */
+    tainted: z.boolean().optional(),
   }).optional(),
   /** Remote turns play only on the requesting device, never via Desktop auto-read. */
   suppressDesktopAutoRead: z.boolean().optional(),

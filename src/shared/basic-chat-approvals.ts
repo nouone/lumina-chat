@@ -36,6 +36,15 @@ export const BasicChatApprovalUiPayloadSchema = z.discriminatedUnion('type', [
       .object({ version: z.string(), diffTruncated: z.boolean().optional() })
       .optional(),
   }),
+  z.object({
+    type: z.literal('mcp_tool_approval'),
+    serverId: z.string(),
+    serverName: z.string(),
+    /** Raw MCP tool name on its server. */
+    toolName: z.string(),
+    /** Bounded argument preview; never carries server secrets. */
+    argsPreview: z.string(),
+  }),
 ])
 
 export type BasicChatApprovalUiPayload = z.infer<typeof BasicChatApprovalUiPayloadSchema>
@@ -66,6 +75,14 @@ export const BasicChatApprovalExecutionSchema = z.object({
 
 export type BasicChatApprovalExecution = z.infer<typeof BasicChatApprovalExecutionSchema>
 
+/** MCP server binding the reviewed remote call is valid against. */
+export const BasicChatApprovalMcpBindingSchema = z.object({
+  serverId: z.string(),
+  configRevision: z.string(),
+})
+
+export type BasicChatApprovalMcpBinding = z.infer<typeof BasicChatApprovalMcpBindingSchema>
+
 export const BasicChatApprovalRequestSchema = z.object({
   requestId: z.string(),
   sessionId: z.string(),
@@ -85,6 +102,8 @@ export const BasicChatApprovalRequestSchema = z.object({
   resolvedAt: z.number().optional(),
   resolutionReason: z.string().optional(),
   execution: BasicChatApprovalExecutionSchema.optional(),
+  /** Present for `mcp_tool_approval` requests: bound server config revision. */
+  mcp: BasicChatApprovalMcpBindingSchema.optional(),
 })
 
 export type BasicChatApprovalRequest = z.infer<typeof BasicChatApprovalRequestSchema>

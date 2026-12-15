@@ -13,7 +13,14 @@ export type ApprovalDenyReason = 'user' | 'timeout'
 
 export type ApprovalPauseReason = Extract<
   NonNullable<MessageToolCallPart['pauseReason']>,
-  { type: 'user_exec_approval' | 'command_escalation_approval' | 'file_mutation_approval' | 'app_action_approval' }
+  {
+    type:
+      | 'user_exec_approval'
+      | 'command_escalation_approval'
+      | 'file_mutation_approval'
+      | 'app_action_approval'
+      | 'mcp_tool_approval'
+  }
 >
 
 export type PendingApprovalToolCall = {
@@ -29,7 +36,8 @@ export function isApprovalPauseReason(
     pauseReason?.type === 'user_exec_approval' ||
     pauseReason?.type === 'command_escalation_approval' ||
     pauseReason?.type === 'file_mutation_approval' ||
-    pauseReason?.type === 'app_action_approval'
+    pauseReason?.type === 'app_action_approval' ||
+    pauseReason?.type === 'mcp_tool_approval'
   )
 }
 

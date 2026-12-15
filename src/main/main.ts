@@ -78,8 +78,10 @@ import { parseFile } from './file-parser'
 import { isQuitForInstallRequested } from './installer-command'
 import Locale from './locales'
 import * as mcpIpc from './mcp/ipc-stdio-transport'
+import { MCP_SERVICE_STATUS } from '@shared/mcp-secrets'
 import { McpSecretStore } from './mcp/mcp-secrets'
 import { registerMcpSecretHandlers } from './mcp/mcp-secrets-ipc'
+import { createMainMcpRuntime } from './mcp/mcp-runtime'
 import { desktopCredentialEncryption } from './desktop-credential-encryption'
 import MenuBuilder from './menu'
 import { registerProviderDiscoveryHandler } from './provider-discovery-ipc'
@@ -1162,10 +1164,31 @@ ipcMain.handle('getConfig', (event) => {
   return getConfig()
 })
 
-registerMcpSecretHandlers(
-  () => mainWindow?.webContents,
-  new McpSecretStore(app.getPath('userData'), desktopCredentialEncryption)
-)
+const mcpSecretStore = new McpSecretStore(app.getPath('userData'), desktopCredentialEncryption)
+const mcpRuntime = mainInferenceSchedulingEnabled
+  ? createMainMcpRuntime({
+      userDataDir: app.getPath('userData'),
+      encryption: desktopCredentialEncryption,
+      secretStore: mcpSecretStore,
+      readSettings: () => desktopSettings.readForOperation().settings,
+      onStatus: (event) => {
+        const owner = mainWindow?.webContents
+        if (owner && !owner.isDestroyed()) owner.send(MCP_SERVICE_STATUS, event)
+      },
+    })
+  : undefined
+if (mcpRuntime) {
+  const syncMcp = () => {
+    void mcpRuntime.sync().catch((error: unknown) => log.warn('MCP server sync failed', error))
+  }
+  desktopSettings.subscribe(syncMcp)
+  syncMcp()
+}
+
+registerMcpSecretHandlers(() => mainWindow?.webContents, mcpSecretStore, () => {
+  if (!mcpRuntime) return
+  void mcpRuntime.sync().catch((error: unknown) => log.warn('MCP server sync failed', error))
+})
 
 registerDesktopSettingsHandlers(() => mainWindow?.webContents, desktopSettings, () => {
   try {
@@ -1511,7 +1534,7 @@ registerInferenceSchedulingHandlers(() => mainWindow?.webContents)
 registerNativeSessionStorage(() => mainWindow?.webContents)
 registerProviderDiscoveryHandler(() => mainWindow?.webContents, desktopSettings, createDiscoveryDependencies)
 registerProviderConnectionHandler(() => mainWindow?.webContents, desktopSettings, createDiscoveryDependencies, getConfig)
-const hasActiveBasicChatRuns = registerBasicChatRunHandlers(() => mainWindow?.webContents)
+const hasActiveBasicChatRuns = registerBasicChatRunHandlers(() => mainWindow?.webContents, undefined, mcpRuntime)
 if (!IS_HARMONY_BUILD) {
   registerSubscriptionHandlers(() => mainWindow?.webContents)
   registerDesktopDirectRequestHandlers(undefined, () => mainWindow?.webContents)

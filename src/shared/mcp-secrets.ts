@@ -2,6 +2,9 @@
 // OAuth state; renderer reads and changed events carry names and status only.
 import { z } from 'zod'
 
+/** Push channel for main-owned MCP service status events (pass 1+). */
+export const MCP_SERVICE_STATUS = 'mcp:service:status'
+
 export const MCP_SECRETS = {
   read: 'mcp:secrets:read',
   update: 'mcp:secrets:update',

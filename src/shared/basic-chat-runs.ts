@@ -74,6 +74,8 @@ export interface BasicChatRun {
   status: 'running' | 'waiting' | 'completed' | 'failed' | 'canceled' | 'interrupted'
   user: Message
   reply: Message
+  /** A successful MCP tool result tainted this run; persisted in run state. */
+  tainted?: boolean
 }
 
 export interface BasicChatSession {

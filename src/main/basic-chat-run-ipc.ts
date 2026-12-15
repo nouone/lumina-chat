@@ -22,6 +22,7 @@ import {
   mainHostFileMutationAdmission,
   mainHostResolveCommandRetry,
 } from './main-host-tool-executor'
+import type { MainMcpRuntime } from './mcp/mcp-runtime'
 import { effectiveSafetyLists } from './safety-list-settings'
 import { desktopSettings, store } from './store-node'
 import { getLogger } from './util'
@@ -56,7 +57,8 @@ function basicChatMemoryStorage(): Pick<KeyValueStoragePort, 'get' | 'set'> {
 
 export function registerBasicChatRunHandlers(
   getOwner: () => WebContents | undefined,
-  openStorage = openBasicChatStorage
+  openStorage = openBasicChatStorage,
+  mcp?: MainMcpRuntime
 ) {
   const log = getLogger('basic-chat-runs')
   let service: BasicChatRunService | undefined
@@ -68,7 +70,10 @@ export function registerBasicChatRunHandlers(
     })
     function getService() {
       opening ??= openStorage()
-        .then((storage) => {
+        .then(async (storage) => {
+          if (mcp) {
+            await mcp.sync().catch((error: unknown) => log.warn('MCP server sync failed', error))
+          }
           service = new BasicChatRunService(
             storage,
             inferenceScheduler,
@@ -129,10 +134,11 @@ export function registerBasicChatRunHandlers(
             // executors and main-side admission behind the approval service.
             {
               readSafetyLists: effectiveSafetyLists,
-              executeTool: executeMainHostTool,
+              executeTool: (input) => executeMainHostTool(input, mcp ? { mcp: mcp.service } : {}),
               resolveCommandRetry: mainHostResolveCommandRetry,
               fileMutationAdmission: mainHostFileMutationAdmission,
               checkFileVersion: mainHostCheckFileVersion,
+              ...(mcp ? { mcp: mcp.service } : {}),
             },
             // Approval request push: created and resolved requests reach the renderer.
             (event) => {

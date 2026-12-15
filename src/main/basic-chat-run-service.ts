@@ -11,6 +11,7 @@ import {
 import {
   BasicChatApprovalDecisionSchema,
   BasicChatApprovalUiPayloadSchema,
+  type BasicChatApprovalMcpBinding,
   type BasicChatApprovalRequest,
   type BasicChatApprovalUiPayload,
 } from '@shared/basic-chat-approvals'
@@ -53,7 +54,12 @@ import type {
 } from '@shared/basic-chat-runs'
 import { MAX_QUEUED_BASIC_CHAT_REQUESTS } from '@shared/basic-chat-runs'
 import type { InferenceScheduler } from '@shared/inference/local-scheduler'
-import { MAIN_HOST_FILE_READ_TOOLS, mainHostToolDefinitions, runCommandShell } from '@shared/main-host-tools'
+import {
+  isMcpToolName,
+  MAIN_HOST_FILE_READ_TOOLS,
+  mainHostToolDefinitions,
+  runCommandShell,
+} from '@shared/main-host-tools'
 import { getRegistryModelMeta } from '@shared/model-registry/enrich'
 import type { ModelInterface } from '@shared/models/types'
 import { subscriptionProviderId } from '@shared/oauth/chatgpt-subscription-shared'
@@ -73,10 +79,12 @@ import {
   approvalUiPayload,
   canonicalWorkingDirectory,
   findPausedToolPart,
+  mcpToolApprovalPayload,
   resolveApprovalWorkingDirectory,
   type BasicChatApprovalOptions,
 } from './basic-chat-approval'
 import type { BasicChatPromptPreparation, BasicChatPromptPreparationInput } from './basic-chat-prompt-preparation'
+import { UNCLASSIFIED_REMOTE_TOOL_DENY_REASON } from '@shared/tool-policy'
 import { evaluateMainHostToolAdmission } from './tool-policy'
 import { registerBasicChatSteeringConsumer } from './basic-chat-steering'
 
@@ -276,6 +284,12 @@ function toToolJsonValue(value: unknown): unknown {
   } catch {
     return null
   }
+}
+
+function mcpResultSucceeded(result: unknown): boolean {
+  if (!result || typeof result !== 'object') return false
+  const record = result as { isError?: unknown; error?: unknown }
+  return record.isError !== true && record.error === undefined
 }
 
 function toolResultOutput(part: { state?: unknown; result?: unknown }) {
@@ -529,22 +543,30 @@ export class BasicChatRunService {
     const settings = read.settings ?? {}
     const workingDirectory = resolveApprovalWorkingDirectory(command, settings)
     const policy = approvalPolicyContext(settings, safety, command.tainted ?? false)
+    const mcpCall = isMcpToolName(command.toolName)
+    const mcpInfo = mcpCall ? this.approvals.mcp?.describeTool(command.toolName) : undefined
     let payload: BasicChatApprovalUiPayload | undefined
+    if (mcpCall && mcpInfo) payload = mcpToolApprovalPayload(mcpInfo, command.args)
     const uiPayload = (): BasicChatApprovalUiPayload => {
       if (payload) return payload
-      if (command.uiPayload) return (payload = command.uiPayload)
+      if (command.uiPayload) {
+        payload = command.uiPayload
+        return payload
+      }
       try {
-        return (payload = approvalUiPayload(command.toolName, command.args, workingDirectory, {
+        payload = approvalUiPayload(command.toolName, command.args, workingDirectory, {
           sessionId: command.sessionId,
           shell: runCommandShellForPlatform(),
           ...(this.approvals?.resolveCommandRetry ? { resolveCommandRetry: this.approvals.resolveCommandRetry } : {}),
-        }))
+        })
+        return payload
       } catch {
-        return (payload = {
+        payload = {
           type: 'user_exec_approval',
           command: typeof command.args.command === 'string' ? command.args.command : '',
           workdir: workingDirectory,
-        })
+        }
+        return payload
       }
     }
     const decision = evaluateMainHostToolAdmission({
@@ -575,16 +597,44 @@ export class BasicChatRunService {
         state,
       })
     }
+    let needsApproval = decision.outcome === 'approval-required'
     if (decision.outcome === 'denied') {
       const reason = decision.reason ?? 'The call was denied by policy.'
-      const result = approvalDeniedResult(uiPayload(), reason)
+      const unreviewedRemote = mcpCall && reason === UNCLASSIFIED_REMOTE_TOOL_DENY_REASON
+      if (unreviewedRemote && !command.unattended && mcpInfo?.running) {
+        // An interactive run reviews an unclassified remote call as a persisted request;
+        // the shared remote-tool rule still denies every automatic path.
+        needsApproval = true
+      } else if (unreviewedRemote && !command.unattended) {
+        const unavailable = 'MCP server is not running.'
+        const result = { isError: true, error: unavailable }
+        await refuse(result)
+        return { status: 'denied', reason: unavailable, result }
+      } else {
+        const result = payload ? approvalDeniedResult(payload, reason) : mcpCall ? { isError: true, error: `MCP tool denied: ${reason}` } : approvalDeniedResult(uiPayload(), reason)
+        await refuse(result)
+        return { status: 'denied', reason, result }
+      }
+    }
+    if (mcpCall && !needsApproval) {
+      if (command.unattended) {
+        const reason = UNCLASSIFIED_REMOTE_TOOL_DENY_REASON
+        const result = payload ? approvalDeniedResult(payload, reason) : { isError: true, error: `MCP tool denied: ${reason}` }
+        await refuse(result)
+        return { status: 'denied', reason, result }
+      }
+      needsApproval = true
+    }
+    if (mcpCall && needsApproval && (!mcpInfo || !mcpInfo.running)) {
+      const reason = 'MCP server is not running.'
+      const result = { isError: true, error: reason }
       await refuse(result)
       return { status: 'denied', reason, result }
     }
-    let needsApproval = decision.outcome === 'approval-required'
     let explicitPayload: BasicChatApprovalUiPayload | undefined
     if (
       !needsApproval &&
+      !mcpCall &&
       (command.toolName === 'write_file' || command.toolName === 'edit_file') &&
       this.approvals.fileMutationAdmission
     ) {
@@ -644,6 +694,9 @@ export class BasicChatRunService {
       status: 'pending',
       createdAt: now,
       expiresAt: now + approvalTimeoutMs(this.readGlobalSettings?.()),
+      ...(mcpCall && mcpInfo
+        ? { mcp: { serverId: mcpInfo.serverId, configRevision: mcpInfo.configRevision } satisfies BasicChatApprovalMcpBinding }
+        : {}),
     }
     if (!this.store.createApprovalRequest) throw new Error('Approval request storage is unavailable')
     const created = await this.store.createApprovalRequest(command.sessionId, request)
@@ -762,6 +815,43 @@ export class BasicChatRunService {
           'Approval is no longer valid because the working directory changed.'
         )
       }
+      const mcpPayload = request.uiPayload.type === 'mcp_tool_approval' ? request.uiPayload : undefined
+      if (mcpPayload) {
+        const boundRun = read.session.runs.find((candidate) => candidate.id === request.runId)
+        if ((boundRun?.tainted === true) !== (request.policy.tainted ?? false)) {
+          return await this.invalidateApproval(
+            command.sessionId,
+            request,
+            command.clientId,
+            'Approval is no longer valid because the run changed after untrusted tool output.'
+          )
+        }
+        const serverState = approvals.mcp?.serverState(mcpPayload.serverId)
+        if (!request.mcp || !serverState) {
+          return await this.invalidateApproval(
+            command.sessionId,
+            request,
+            command.clientId,
+            'Approval is no longer valid because the MCP server is no longer configured.'
+          )
+        }
+        if (!serverState.running) {
+          return await this.invalidateApproval(
+            command.sessionId,
+            request,
+            command.clientId,
+            'Approval is no longer valid because the MCP server is not running.'
+          )
+        }
+        if (serverState.configRevision !== request.mcp.configRevision) {
+          return await this.invalidateApproval(
+            command.sessionId,
+            request,
+            command.clientId,
+            'Approval is no longer valid because the MCP server configuration changed.'
+          )
+        }
+      }
       const policyCheck = evaluateMainHostToolAdmission({
         toolName: request.toolName,
         args: partArgs,
@@ -771,7 +861,10 @@ export class BasicChatRunService {
         unattended: false,
         approved: false,
       })
-      if (policyCheck.outcome === 'denied') {
+      // A reviewed MCP request is the only path an unclassified remote tool may take;
+      // any other policy denial (for example a blocked site) still invalidates it.
+      const expectedRemoteDeny = mcpPayload !== undefined && policyCheck.reason === UNCLASSIFIED_REMOTE_TOOL_DENY_REASON
+      if (policyCheck.outcome === 'denied' && !expectedRemoteDeny) {
         return await this.invalidateApproval(
           command.sessionId,
           request,
@@ -849,6 +942,10 @@ export class BasicChatRunService {
         return { status: 'approved', request: completed ?? intentRequest, error: reason }
       }
       await this.projectToolCallResult(command.sessionId, approved, result)
+      if (request.uiPayload.type === 'mcp_tool_approval' && mcpResultSucceeded(result)) {
+        // Successful remote output taints the run durably; later policy contexts read it.
+        await this.markRunTainted(command.sessionId, request.replyMessageId)
+      }
       const completed = await this.completeExecution(command.sessionId, request.requestId, 'completed')
       await this.resumeAfterApproval(command.sessionId, request.replyMessageId)
       return { status: 'approved', request: completed ?? intentRequest, result }
@@ -919,6 +1016,9 @@ export class BasicChatRunService {
         const message = read.messages.find((candidate) => candidate.id === request.replyMessageId)
         const part = message && findPausedToolPart(message, request.toolCallId)
         if (part?.state === 'result' && part.pauseReason === undefined) {
+          if (request.uiPayload.type === 'mcp_tool_approval' && mcpResultSucceeded(part.result)) {
+            await this.markRunTainted(sessionId, request.replyMessageId)
+          }
           await this.completeExecution(sessionId, request.requestId, 'completed')
           continue
         }
@@ -1261,6 +1361,13 @@ export class BasicChatRunService {
     )
   }
 
+  /** Persists run taint on the reply row so it survives restart and later policy contexts. */
+  private async markRunTainted(sessionId: string, replyMessageId: string): Promise<void> {
+    await this.updateReplyMessage(sessionId, replyMessageId, (current) =>
+      current.basicChatRun ? { ...current, basicChatRun: { ...current.basicChatRun, tainted: true } } : current
+    )
+  }
+
   private async updateReplyMessage(
     sessionId: string,
     messageId: string,
@@ -1350,6 +1457,15 @@ export class BasicChatRunService {
           definition.normalize ? { normalize: definition.normalize } : {}
         ),
       }
+    }
+    // MCP tool schemas come from the main-owned service; execute closures stay in main.
+    for (const [name, tool] of Object.entries(this.approvals.mcp?.getAvailableTools() ?? {})) {
+      if (!isMcpToolName(name)) continue
+      tools[name] = {
+        ...(tool.description ? { description: tool.description } : {}),
+        ...(tool.title ? { title: tool.title } : {}),
+        inputSchema: tool.inputSchema,
+      } as ToolSet[string]
     }
     return tools
   }
@@ -1481,7 +1597,13 @@ export class BasicChatRunService {
       generating: true,
       finishReason: undefined,
       status: [],
-      basicChatRun: { id: run.id, commandId: run.commandId, userId: run.user.id, status: 'running' },
+      basicChatRun: {
+        id: run.id,
+        commandId: run.commandId,
+        userId: run.user.id,
+        status: 'running',
+        ...(run.tainted || reply.basicChatRun?.tainted ? { tainted: true } : {}),
+      },
     }
     const controller = new AbortController()
     this.active.set(run.id, controller)
@@ -2565,7 +2687,7 @@ export class BasicChatRunService {
     const workingDirectories = (settings?.workingDirectories ?? []).filter((directory) => directory.trim().length > 0)
     const approvalMode = resolveCommandApprovalMode(settings ?? {})
     const unattended = settings?.executorJudge?.mode === 'autonomous'
-    let tainted = false
+    let tainted = run.tainted === true || run.reply.basicChatRun?.tainted === true
     let pausedTurn = false
     let toolSteps = 0
     try {
@@ -2740,7 +2862,13 @@ export class BasicChatRunService {
             ...(run.reply.suppressDesktopAutoRead !== undefined
               ? { suppressDesktopAutoRead: run.reply.suppressDesktopAutoRead }
               : {}),
-            basicChatRun: { id: run.id, commandId: run.commandId, userId: run.user.id, status: run.status },
+            basicChatRun: {
+              id: run.id,
+              commandId: run.commandId,
+              userId: run.user.id,
+              status: run.status,
+              ...(run.tainted || tainted ? { tainted: true } : {}),
+            },
           }
           if (!splitGeneratingReply) throw new Error('Steering segment split is unavailable')
           await splitGeneratingReply(session.id, {
@@ -2865,10 +2993,12 @@ export class BasicChatRunService {
               patchPart({ state: succeeded ? 'result' : 'error', result, duration, pauseReason: undefined })
               if (
                 succeeded &&
-                toolName !== 'run_command' &&
-                (MAIN_HOST_FILE_READ_TOOLS as readonly string[]).includes(toolName)
+                ((toolName !== 'run_command' &&
+                  (MAIN_HOST_FILE_READ_TOOLS as readonly string[]).includes(toolName)) ||
+                  (isMcpToolName(toolName) && mcpResultSucceeded(result)))
               ) {
                 tainted = true
+                run.tainted = true
               }
             }
             if (pausedByTool) {

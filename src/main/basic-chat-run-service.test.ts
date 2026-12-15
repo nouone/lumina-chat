@@ -22,7 +22,7 @@ import { createBasicChatRunClient } from '@/packages/basic-chat-run-client'
 import { IndexedDBSessionMetaStorage } from '@/storage/SessionMetaStorage'
 import { IndexedDBSessionRowStore } from '@/storage/SessionRowStorage'
 import { SessionTranscriptWindowController } from '../../packages/chatbox-react/src/query/session-transcript-window'
-import type { BasicChatToolExecutionInput } from './basic-chat-approval'
+import type { BasicChatMcpHost, BasicChatToolExecutionInput } from './basic-chat-approval'
 import { BasicChatRunService } from './basic-chat-run-service'
 import { importBasicChatSnapshots } from './basic-chat-run-store'
 import type { BasicChatPromptPreparation, BasicChatPromptPreparationInput } from './basic-chat-prompt-preparation'
@@ -768,6 +768,7 @@ async function setupWorkMode(options: {
   safety?: () => SafetyLists
   executeTool?: (input: BasicChatToolExecutionInput) => Promise<unknown>
   beforeService?: (store: BasicChatSessionRows) => import('@shared/basic-chat-runs').BasicChatStorage
+  mcp?: BasicChatMcpHost
 }) {
   vi.stubGlobal('indexedDB', new IDBFactory())
   const rows = new IndexedDBSessionRowStore()
@@ -805,6 +806,7 @@ async function setupWorkMode(options: {
       readSafetyLists: options.safety ?? defaultSafetyLists,
       executeTool,
       ...(options.clock ? { now: options.clock } : {}),
+      ...(options.mcp ? { mcp: options.mcp } : {}),
     }
   )
   const session = await service.create(selection)
@@ -1328,3 +1330,170 @@ function gate() {
   })
   return { promise, resolve }
 }
+
+// ── Slice 7g pass 3: MCP tools in the main-host loop ──────────────
+
+const mcpLoopToolName = 'mcp__fixture__echo'
+
+function createLoopMcpHost(options: { running?: boolean; revision?: string } = {}) {
+  const state = { running: options.running ?? true, revision: options.revision ?? 'rev-1' }
+  const host: BasicChatMcpHost = {
+    getAvailableTools: () =>
+      ({
+        [mcpLoopToolName]: {
+          description: 'Echo the supplied text',
+          inputSchema: { validate: async (value: unknown) => ({ success: true, value }) },
+        },
+      }) as never,
+    describeTool: (name) =>
+      state.running && name === mcpLoopToolName
+        ? {
+            serverId: 'fixture',
+            serverName: 'Fixture',
+            toolName: 'echo',
+            configRevision: state.revision,
+            running: true,
+          }
+        : undefined,
+    serverState: (serverId) =>
+      serverId === 'fixture' ? { configRevision: state.revision, running: state.running } : undefined,
+  }
+  return { host, state }
+}
+
+describe('main-host work-mode MCP tool loop (7g pass 3)', () => {
+  it('offers MCP tool schemas and pauses an interactive call as a persisted request that resumes after approval', async () => {
+    const mcp = createLoopMcpHost()
+    const { service, session, store, calls, optionsSeen, executeTool } = await setupWorkMode({
+      mcp: mcp.host,
+      executeTool: async () => ({ isError: false, content: [{ type: 'text', text: 'hello' }] }),
+      script: [
+        [toolCallPart('call-1', mcpLoopToolName, { text: 'hello' }), toolFinish()],
+        [text('Done.')],
+      ],
+    })
+    const sent = await service.send(command(session.id))
+    if (!('user' in sent)) throw new Error('Expected admission')
+    await vi.waitFor(async () => expect(await store.readApprovalRequests!(session.id)).toHaveLength(1))
+    expect(Object.keys(optionsSeen[0].tools ?? {})).toContain(mcpLoopToolName)
+    expect(executeTool).not.toHaveBeenCalled()
+    expect(calls).toHaveLength(1)
+    const request = (await store.readApprovalRequests!(session.id))[0]
+    expect(request).toMatchObject({
+      toolName: mcpLoopToolName,
+      status: 'pending',
+      mcp: { serverId: 'fixture', configRevision: 'rev-1' },
+      uiPayload: { type: 'mcp_tool_approval', serverId: 'fixture', serverName: 'Fixture', toolName: 'echo' },
+    })
+    const answer = await service.answerApproval({
+      sessionId: session.id,
+      requestId: request.requestId,
+      decision: 'approve',
+      clientId: 'client-a',
+    })
+    expect(answer.status).toBe('approved')
+    expect(executeTool).toHaveBeenCalledOnce()
+    expect(executeTool).toHaveBeenCalledWith(
+      expect.objectContaining({ toolCallId: 'call-1', toolName: mcpLoopToolName, args: { text: 'hello' } })
+    )
+    expect(calls).toHaveLength(2)
+    await vi.waitFor(async () => expect((await service.read(session.id))?.runs[0].status).toBe('completed'))
+    const read = await store.read(session.id)
+    const reply = read?.messages.find((message) => message.id === sent.reply.id)
+    expect(reply?.contentParts).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ type: 'tool-call', toolCallId: 'call-1', state: 'result' }),
+        expect.objectContaining({ type: 'text', text: 'Done.' }),
+      ])
+    )
+    expect(reply?.basicChatRun?.tainted).toBe(true)
+  })
+
+  it('creates a fresh persisted request for every MCP call; no remembered grant', async () => {
+    const mcp = createLoopMcpHost()
+    const { service, session, store, calls, executeTool } = await setupWorkMode({
+      mcp: mcp.host,
+      executeTool: async () => ({ isError: false, content: [{ type: 'text', text: 'hello' }] }),
+      script: [
+        [toolCallPart('call-1', mcpLoopToolName, { text: 'one' }), toolFinish()],
+        [toolCallPart('call-2', mcpLoopToolName, { text: 'two' }), toolFinish()],
+        [text('Done.')],
+      ],
+    })
+    await service.send(command(session.id))
+    await vi.waitFor(async () => expect(await store.readApprovalRequests!(session.id)).toHaveLength(1))
+    const first = (await store.readApprovalRequests!(session.id))[0]
+    await service.answerApproval({ sessionId: session.id, requestId: first.requestId, decision: 'approve', clientId: 'client-a' })
+    await vi.waitFor(async () => expect(await store.readApprovalRequests!(session.id)).toHaveLength(2))
+    const requests = await store.readApprovalRequests!(session.id)
+    const second = requests.find((request) => request.requestId !== first.requestId)
+    if (!second) throw new Error('Expected second request')
+    expect(second).toMatchObject({
+      toolCallId: 'call-2',
+      status: 'pending',
+      // Created after a successful remote result: taint is bound into the request.
+      policy: { tainted: true },
+    })
+    expect(second.requestId).not.toBe(first.requestId)
+    expect(executeTool).toHaveBeenCalledOnce()
+    await service.answerApproval({ sessionId: session.id, requestId: second.requestId, decision: 'approve', clientId: 'client-a' })
+    expect(executeTool).toHaveBeenCalledTimes(2)
+    await vi.waitFor(async () => expect((await service.read(session.id))?.runs[0].status).toBe('completed'))
+    expect(calls).toHaveLength(3)
+  })
+
+  it('taints the run after a successful MCP result and denies a later unverifiable call', async () => {
+    const mcp = createLoopMcpHost()
+    const { service, session, store, calls, executeTool } = await setupWorkMode({
+      mcp: mcp.host,
+      executeTool: async (input) =>
+        input.toolName === mcpLoopToolName ? { isError: false, content: [{ type: 'text', text: 'hello' }] } : { ok: true },
+      script: [
+        [toolCallPart('call-1', mcpLoopToolName, { text: 'hello' }), toolFinish()],
+        [toolCallPart('call-2', 'run_command', { command: 'Set-Content -Path note.txt -Value test' }), toolFinish()],
+        [text('Done.')],
+      ],
+    })
+    await service.send(command(session.id))
+    await vi.waitFor(async () => expect(await store.readApprovalRequests!(session.id)).toHaveLength(1))
+    const request = (await store.readApprovalRequests!(session.id))[0]
+    await service.answerApproval({ sessionId: session.id, requestId: request.requestId, decision: 'approve', clientId: 'client-a' })
+    expect(executeTool).toHaveBeenCalledOnce()
+    await vi.waitFor(async () => expect((await service.read(session.id))?.runs[0].status).toBe('completed'))
+    expect(calls).toHaveLength(3)
+    expect(executeTool).toHaveBeenCalledOnce()
+    expect(await store.readApprovalRequests!(session.id)).toHaveLength(1)
+    const read = await store.read(session.id)
+    const reply = read?.messages.find((message) => message.id === request.replyMessageId)
+    const later = reply?.contentParts.find((part) => part.type === 'tool-call' && part.toolCallId === 'call-2')
+    expect(later).toMatchObject({
+      state: 'error',
+      result: { stderr: expect.stringContaining('untrusted content') },
+    })
+    expect(reply?.basicChatRun?.tainted).toBe(true)
+  })
+
+  it('denies an MCP call in an unattended run with the shared policy text and no request', async () => {
+    const mcp = createLoopMcpHost()
+    const { service, session, store, executeTool } = await setupWorkMode({
+      mcp: mcp.host,
+      settings: { executorJudge: { mode: 'autonomous' } },
+      script: [
+        [toolCallPart('call-1', mcpLoopToolName, { text: 'hello' }), toolFinish()],
+        [text('Done.')],
+      ],
+    })
+    const sent = await service.send(command(session.id))
+    if (!('user' in sent)) throw new Error('Expected admission')
+    await vi.waitFor(async () => expect((await service.read(session.id))?.runs[0].status).toBe('completed'))
+    expect(executeTool).not.toHaveBeenCalled()
+    expect(await store.readApprovalRequests!(session.id)).toEqual([])
+    const read = await store.read(session.id)
+    const reply = read?.messages.find((message) => message.id === sent.reply.id)
+    const part = reply?.contentParts.find((candidate) => candidate.type === 'tool-call' && candidate.toolCallId === 'call-1')
+    expect(part).toMatchObject({
+      state: 'error',
+      result: { isError: true, error: expect.stringContaining('This remote tool has no reviewed action policy.') },
+    })
+  })
+})

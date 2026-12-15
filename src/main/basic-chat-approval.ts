@@ -8,6 +8,7 @@ import {
 import type { SafetyLists } from '@shared/safety-lists'
 import type { SessionSettings, Settings } from '@shared/types'
 import { type CommandApprovalMode, resolveCommandApprovalMode, type RunCommandShell } from '@shared/types/command-execution'
+import type { ToolSet } from 'ai'
 
 export interface BasicChatToolCallAdmissionInput {
   sessionId: string
@@ -64,9 +65,27 @@ export type BasicChatFileApprovalResult =
   | { status: 'approval-required'; payload: BasicChatApprovalUiPayload }
   | { status: 'error'; result: unknown }
 
+export interface BasicChatMcpToolInfo {
+  serverId: string
+  serverName: string
+  /** Raw MCP tool name on its server. */
+  toolName: string
+  configRevision: string
+  running: boolean
+}
+
+/** Main-owned MCP service view used by admission and answer revalidation. */
+export interface BasicChatMcpHost {
+  getAvailableTools(): ToolSet
+  describeTool(normalizedToolName: string): BasicChatMcpToolInfo | undefined
+  serverState(serverId: string): { configRevision: string; running: boolean } | undefined
+}
+
 export interface BasicChatApprovalOptions {
   /** Main effective safety lists; never supplied by a renderer for a main-host run. */
   readSafetyLists: () => SafetyLists
+  /** Main-owned MCP service; absent when MCP tools are not offered. */
+  mcp?: BasicChatMcpHost
   /** Tool execution seam; pass 2 tests inject a fake tool, pass 3 the real dispatcher. */
   executeTool?: BasicChatToolExecutor
   now?: () => number
@@ -202,6 +221,29 @@ export function approvalUiPayload(
   throw new Error('No main-host approval payload is defined for this tool')
 }
 
+const MCP_ARGS_PREVIEW_MAX_LENGTH = 2_000
+
+/** Bounded JSON preview of reviewed remote-tool arguments; never carries server secrets. */
+export function mcpArgsPreview(args: Record<string, unknown>): string {
+  let text: string
+  try {
+    text = JSON.stringify(args) ?? '{}'
+  } catch {
+    text = '{}'
+  }
+  return text.length > MCP_ARGS_PREVIEW_MAX_LENGTH ? `${text.slice(0, MCP_ARGS_PREVIEW_MAX_LENGTH)}…` : text
+}
+
+export function mcpToolApprovalPayload(info: BasicChatMcpToolInfo, args: Record<string, unknown>): BasicChatApprovalUiPayload {
+  return {
+    type: 'mcp_tool_approval',
+    serverId: info.serverId,
+    serverName: info.serverName,
+    toolName: info.toolName,
+    argsPreview: mcpArgsPreview(args),
+  }
+}
+
 export function approvalTimeoutMs(settings: Settings | undefined): number {
   const minutes = settings?.runBudgets?.approvalMinutes
   return minutes === undefined ? DEFAULT_BASIC_CHAT_APPROVAL_TIMEOUT_MS : minutes * 60_000
@@ -231,6 +273,16 @@ export function approvalDeniedResult(
         : reason
           ? `File mutation denied: ${reason}`
           : 'File mutation denied by user.',
+    }
+  }
+  if (payload.type === 'mcp_tool_approval') {
+    return {
+      isError: true,
+      error: expired
+        ? 'MCP tool not run. The approval expired.'
+        : reason
+          ? `MCP tool denied: ${reason}`
+          : 'MCP tool denied by user.',
     }
   }
   return {

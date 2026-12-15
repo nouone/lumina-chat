@@ -254,6 +254,8 @@ const ApprovalBody: FC<{ pauseReason: ApprovalPauseReason; explanation: Explanat
       return <FileMutationBody pauseReason={pauseReason} />
     case 'app_action_approval':
       return <PayloadBlock>{pauseReason.preview}</PayloadBlock>
+    case 'mcp_tool_approval':
+      return <PayloadBlock>{pauseReason.argsPreview}</PayloadBlock>
   }
 }
 
@@ -395,6 +397,9 @@ const PendingHeading: FC<{
           break
         case 'command_escalation_approval':
           subtitle = t('Retry with full access') || ''
+          break
+        case 'mcp_tool_approval':
+          subtitle = `${pauseReason.serverName} / ${pauseReason.toolName}`
           break
         default:
           subtitle = pauseReason.title

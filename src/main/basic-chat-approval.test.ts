@@ -2,6 +2,7 @@
 // stands behind the service interface; no real work-mode execution yet.
 import 'fake-indexeddb/auto'
 import { randomUUID } from 'node:crypto'
+import { mkdtempSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { SessionEventBus } from '@chatbox/core/application/session'
@@ -9,15 +10,17 @@ import type { BasicChatStorage } from '@shared/basic-chat-runs'
 import { BasicChatSessionRows } from '@shared/basic-chat-session-rows'
 import { InferenceScheduler } from '@shared/inference/local-scheduler'
 import { DEFAULT_ALWAYS_ASK_COMMANDS, type SafetyLists } from '@shared/safety-lists'
-import { DEFAULT_BLOCKED_DOMAINS } from '@shared/tool-policy'
+import { DEFAULT_BLOCKED_DOMAINS, UNCLASSIFIED_REMOTE_TOOL_DENY_REASON } from '@shared/tool-policy'
 import { createMessage, type Message, type Settings } from '@shared/types'
 import { IDBFactory } from 'fake-indexeddb'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { CurrentSessionRepository } from '@/adapters/CurrentSessionRepository'
 import { IndexedDBSessionMetaStorage } from '@/storage/SessionMetaStorage'
 import { IndexedDBSessionRowStore } from '@/storage/SessionRowStorage'
-import { approvalArgumentsDigest, canonicalWorkingDirectory } from './basic-chat-approval'
+import { approvalArgumentsDigest, canonicalWorkingDirectory, type BasicChatMcpHost } from './basic-chat-approval'
 import { BasicChatRunService } from './basic-chat-run-service'
+import { executeMainHostTool } from './main-host-tool-executor'
+import { McpService } from './mcp/mcp-service'
 import { evaluateMainHostToolAdmission } from './tool-policy'
 
 const closeConnections: (() => void)[] = []
@@ -77,6 +80,7 @@ function createService(
       shell: 'bash' | 'powershell'
     }) => { valid: true; retryOf: string } | { valid: false; error: string }
     fileMutationAdmission?: (input: unknown) => Promise<unknown> | unknown
+    mcp?: BasicChatMcpHost
   } = {}
 ) {
   const globalSettings = { runBudgets: { approvalMinutes: 1 } } as unknown as Settings
@@ -112,6 +116,7 @@ function createService(
       ...(options.fileMutationAdmission
         ? { fileMutationAdmission: options.fileMutationAdmission as never }
         : {}),
+      ...(options.mcp ? { mcp: options.mcp } : {}),
     }
   )
 }
@@ -999,4 +1004,558 @@ describe('main-host command admission follows the session approval mode', () => 
       }
     }
   )
+})
+
+describe('main-host MCP tool approval (7g pass 3)', () => {
+  const mcpToolName = 'mcp__fixture__echo'
+  const mcpArgs = { text: 'hello' }
+
+  function createMcpHost(options: { revision?: string; running?: boolean; configured?: boolean } = {}) {
+    const state = {
+      revision: options.revision ?? 'rev-1',
+      running: options.running ?? true,
+      configured: options.configured ?? true,
+    }
+    const host: BasicChatMcpHost = {
+      getAvailableTools: () => ({}),
+      describeTool: (name) =>
+        state.running && name === mcpToolName
+          ? {
+              serverId: 'fixture',
+              serverName: 'Fixture',
+              toolName: 'echo',
+              configRevision: state.revision,
+              running: true,
+            }
+          : undefined,
+      serverState: (serverId) =>
+        serverId === 'fixture' && state.configured
+          ? { configRevision: state.revision, running: state.running }
+          : undefined,
+    }
+    return { host, state }
+  }
+
+  async function pauseMcp(
+    service: BasicChatRunService,
+    store: BasicChatStorage,
+    sessionId: string,
+    run: { id: string; reply: { id: string } },
+    overrides: { toolCallId?: string; args?: Record<string, unknown>; unattended?: boolean; tainted?: boolean } = {}
+  ) {
+    const toolCallId = overrides.toolCallId ?? 'mcp-1'
+    const args = overrides.args ?? mcpArgs
+    const result = await service.requestToolCall({
+      sessionId,
+      runId: run.id,
+      replyMessageId: run.reply.id,
+      toolCallId,
+      toolName: mcpToolName,
+      args,
+      workingDirectory: workspace,
+      ...(overrides.unattended ? { unattended: true } : {}),
+      ...(overrides.tainted ? { tainted: true } : {}),
+    })
+    return { result, toolCallId, args }
+  }
+
+  async function setupMcp(options: {
+    clock?: () => number
+    safety?: () => SafetyLists
+    mcp?: ReturnType<typeof createMcpHost>
+    executeTool?: (input: { toolCallId: string; toolName: string; args: Record<string, unknown> }) => Promise<unknown>
+  } = {}) {
+    const { store } = await createHarness()
+    const mcp = options.mcp ?? createMcpHost()
+    const executeTool = vi.fn(options.executeTool ?? (async () => ({ isError: false, content: [{ type: 'text', text: 'ok' }] })))
+    const service = createService(store, {
+      ...(options.clock ? { clock: options.clock } : {}),
+      ...(options.safety ? { safety: options.safety } : {}),
+      mcp: mcp.host,
+      executeTool,
+    })
+    const session = await service.create(selection)
+    await store.updateSessionSettings(
+      session.id,
+      { commandApprovalMode: 'smart', workingDirectories: [workspace] },
+      null
+    )
+    return { store, service, session, mcp, executeTool }
+  }
+
+  it('pauses an unclassified remote call as a persisted mcp_tool_approval request without secrets', async () => {
+    const { store, service, session, executeTool } = await setupMcp()
+    const run = await seedRunningRun(store, session.id)
+    const { result, toolCallId, args } = await pauseMcp(service, store, session.id, run)
+    expect(result.status).toBe('pending')
+    if (result.status !== 'pending') throw new Error('Expected pending')
+    expect(result.request).toMatchObject({
+      toolName: mcpToolName,
+      status: 'pending',
+      argumentsDigest: approvalArgumentsDigest(args),
+      mcp: { serverId: 'fixture', configRevision: 'rev-1' },
+      uiPayload: { type: 'mcp_tool_approval', serverId: 'fixture', serverName: 'Fixture', toolName: 'echo', argsPreview: '{"text":"hello"}' },
+    })
+    expect(result.request.policy).toMatchObject({ approvalMode: 'smart', tainted: false })
+    expect(executeTool).not.toHaveBeenCalled()
+    const read = await store.read(session.id)
+    const reply = read?.messages.find((message) => message.id === run.reply.id)
+    if (!reply) throw new Error('Missing reply')
+    expect(replyPart(reply, toolCallId)).toMatchObject({ state: 'paused', pauseReason: result.request.uiPayload })
+  })
+
+  it('denies an unreviewed remote call for an unattended run without creating a request', async () => {
+    const { store, service, session, executeTool } = await setupMcp()
+    const run = await seedRunningRun(store, session.id)
+    const { result, toolCallId } = await pauseMcp(service, store, session.id, run, { unattended: true })
+    expect(result).toMatchObject({ status: 'denied', reason: UNCLASSIFIED_REMOTE_TOOL_DENY_REASON })
+    expect(executeTool).not.toHaveBeenCalled()
+    expect(await store.readApprovalRequests!(session.id)).toEqual([])
+    const read = await store.read(session.id)
+    const reply = read?.messages.find((message) => message.id === run.reply.id)
+    if (!reply) throw new Error('Missing reply')
+    expect(replyPart(reply, toolCallId)).toMatchObject({
+      state: 'error',
+      result: { isError: true, error: expect.stringContaining(UNCLASSIFIED_REMOTE_TOOL_DENY_REASON) },
+    })
+  })
+
+  it('denies an interactive MCP call when the server is not running', async () => {
+    const { store, service, session, executeTool } = await setupMcp({ mcp: createMcpHost({ running: false }) })
+    const run = await seedRunningRun(store, session.id)
+    const { result } = await pauseMcp(service, store, session.id, run)
+    expect(result).toMatchObject({ status: 'denied', reason: 'MCP server is not running.' })
+    expect(executeTool).not.toHaveBeenCalled()
+    expect(await store.readApprovalRequests!(session.id)).toEqual([])
+  })
+
+  it('approves once: calls the tool once, projects the result, taints the run; a second answer conflicts', async () => {
+    let clock = 1_000_000
+    const { store, service, session, executeTool } = await setupMcp({ clock: () => clock })
+    const run = await seedRunningRun(store, session.id)
+    const { result, toolCallId } = await pauseMcp(service, store, session.id, run)
+    if (result.status !== 'pending') throw new Error('Expected pending')
+    const requestId = result.request.requestId
+    clock += 1_000
+    const answer = await service.answerApproval({ sessionId: session.id, requestId, decision: 'approve', clientId: 'client-a' })
+    expect(answer.status).toBe('approved')
+    if (answer.status !== 'approved') throw new Error('Expected approved')
+    expect(executeTool).toHaveBeenCalledOnce()
+    expect(executeTool).toHaveBeenCalledWith(
+      expect.objectContaining({ sessionId: session.id, runId: run.id, toolCallId, toolName: mcpToolName, args: mcpArgs })
+    )
+    expect(answer.request).toMatchObject({
+      status: 'approved',
+      answeredBy: 'client-a',
+      resolvedAt: clock,
+      execution: { intentAt: clock, completedAt: clock, outcome: 'completed' },
+    })
+    const read = await store.read(session.id)
+    const reply = read?.messages.find((message) => message.id === run.reply.id)
+    if (!reply) throw new Error('Missing reply')
+    expect(replyPart(reply, toolCallId)).toMatchObject({
+      state: 'result',
+      result: { isError: false, content: [{ type: 'text', text: 'ok' }] },
+      pauseReason: undefined,
+    })
+    expect(reply.basicChatRun?.tainted).toBe(true)
+    expect(read?.session.runs[0]?.tainted).toBe(true)
+    const second = await service.answerApproval({ sessionId: session.id, requestId, decision: 'approve', clientId: 'client-b' })
+    expect(second).toMatchObject({ status: 'conflict', request: { status: 'approved', answeredBy: 'client-a' } })
+    expect(executeTool).toHaveBeenCalledOnce()
+  })
+
+  it('denies without calling the tool and records the answering client', async () => {
+    const { store, service, session, executeTool } = await setupMcp()
+    const run = await seedRunningRun(store, session.id)
+    const { result, toolCallId } = await pauseMcp(service, store, session.id, run)
+    if (result.status !== 'pending') throw new Error('Expected pending')
+    const answer = await service.answerApproval({
+      sessionId: session.id,
+      requestId: result.request.requestId,
+      decision: 'deny',
+      clientId: 'client-a',
+    })
+    expect(answer).toMatchObject({ status: 'denied', request: { status: 'denied', answeredBy: 'client-a' } })
+    expect(executeTool).not.toHaveBeenCalled()
+    const read = await store.read(session.id)
+    const reply = read?.messages.find((message) => message.id === run.reply.id)
+    if (!reply) throw new Error('Missing reply')
+    expect(replyPart(reply, toolCallId)).toMatchObject({ state: 'error', result: { isError: true, error: 'MCP tool denied by user.' } })
+    expect(reply.basicChatRun?.tainted).toBeUndefined()
+  })
+
+  it('expires an overdue request without calling the tool', async () => {
+    let clock = 1_000_000
+    const { store, service, session, executeTool } = await setupMcp({ clock: () => clock })
+    const run = await seedRunningRun(store, session.id)
+    const { result, toolCallId } = await pauseMcp(service, store, session.id, run)
+    if (result.status !== 'pending') throw new Error('Expected pending')
+    clock = result.request.expiresAt + 1
+    const answer = await service.answerApproval({
+      sessionId: session.id,
+      requestId: result.request.requestId,
+      decision: 'approve',
+      clientId: 'client-a',
+    })
+    expect(answer).toMatchObject({ status: 'expired', request: { status: 'expired', resolvedAt: clock } })
+    expect(executeTool).not.toHaveBeenCalled()
+    const read = await store.read(session.id)
+    const reply = read?.messages.find((message) => message.id === run.reply.id)
+    if (!reply) throw new Error('Missing reply')
+    expect(replyPart(reply, toolCallId)).toMatchObject({ state: 'error', result: { error: expect.stringContaining('expired') } })
+  })
+
+  it('lets the first concurrent answer win and returns a conflict without a second call', async () => {
+    const { store, service, session, executeTool } = await setupMcp()
+    const run = await seedRunningRun(store, session.id)
+    const { result } = await pauseMcp(service, store, session.id, run)
+    if (result.status !== 'pending') throw new Error('Expected pending')
+    const requestId = result.request.requestId
+    const [approve, deny] = await Promise.all([
+      service.answerApproval({ sessionId: session.id, requestId, decision: 'approve', clientId: 'client-a' }),
+      service.answerApproval({ sessionId: session.id, requestId, decision: 'deny', clientId: 'client-b' }),
+    ])
+    expect(approve.status).toBe('approved')
+    expect(deny.status).toBe('conflict')
+    expect(executeTool).toHaveBeenCalledOnce()
+  })
+
+  it('invalidates a pending MCP request when a sibling call tainted the run after its creation', async () => {
+    const { store, service, session, executeTool } = await setupMcp()
+    const run = await seedRunningRun(store, session.id)
+    const first = await pauseMcp(service, store, session.id, run, { toolCallId: 'mcp-1', args: { text: 'one' } })
+    const second = await pauseMcp(service, store, session.id, run, { toolCallId: 'mcp-2', args: { text: 'two' } })
+    if (first.result.status !== 'pending' || second.result.status !== 'pending') throw new Error('Expected pending')
+    expect(second.result.request.policy.tainted).toBe(false)
+    const approved = await service.answerApproval({
+      sessionId: session.id,
+      requestId: first.result.request.requestId,
+      decision: 'approve',
+      clientId: 'client-a',
+    })
+    expect(approved.status).toBe('approved')
+    const answer = await service.answerApproval({
+      sessionId: session.id,
+      requestId: second.result.request.requestId,
+      decision: 'approve',
+      clientId: 'client-a',
+    })
+    expect(answer).toMatchObject({
+      status: 'denied',
+      reason: expect.stringContaining('untrusted tool output'),
+      request: { status: 'denied', resolutionReason: expect.stringContaining('untrusted tool output') },
+    })
+    expect(executeTool).toHaveBeenCalledOnce()
+  })
+
+  it.each([
+    ['server configuration', (mcp: ReturnType<typeof createMcpHost>) => { mcp.state.revision = 'rev-2' }, 'configuration changed'],
+    ['server running state', (mcp: ReturnType<typeof createMcpHost>) => { mcp.state.running = false }, 'not running'],
+    ['server presence', (mcp: ReturnType<typeof createMcpHost>) => { mcp.state.configured = false }, 'no longer configured'],
+  ] as const)('invalidates the request when the %s drifts', async (_name, drift, reasonText) => {
+    const { store, service, session, executeTool, mcp } = await setupMcp()
+    const run = await seedRunningRun(store, session.id)
+    const { result } = await pauseMcp(service, store, session.id, run)
+    if (result.status !== 'pending') throw new Error('Expected pending')
+    drift(mcp)
+    const answer = await service.answerApproval({
+      sessionId: session.id,
+      requestId: result.request.requestId,
+      decision: 'approve',
+      clientId: 'client-a',
+    })
+    expect(answer).toMatchObject({
+      status: 'denied',
+      reason: expect.stringContaining(reasonText),
+      request: { status: 'denied', resolutionReason: expect.stringContaining(reasonText) },
+    })
+    expect(executeTool).not.toHaveBeenCalled()
+  })
+
+  it('invalidates the request when the reviewed MCP arguments changed', async () => {
+    const { store, service, session, executeTool } = await setupMcp()
+    const run = await seedRunningRun(store, session.id)
+    const { result, toolCallId } = await pauseMcp(service, store, session.id, run)
+    if (result.status !== 'pending') throw new Error('Expected pending')
+    await store.updateMessage!(session.id, run.reply.id, (current) => {
+      if (!current) throw new Error('Missing reply')
+      return {
+        ...current,
+        contentParts: current.contentParts.map((part) =>
+          part.type === 'tool-call' && part.toolCallId === toolCallId ? { ...part, args: { text: 'changed' } } : part
+        ),
+      }
+    })
+    const answer = await service.answerApproval({
+      sessionId: session.id,
+      requestId: result.request.requestId,
+      decision: 'approve',
+      clientId: 'client-a',
+    })
+    expect(answer).toMatchObject({
+      status: 'denied',
+      reason: expect.stringContaining('arguments changed'),
+      request: { status: 'denied' },
+    })
+    expect(executeTool).not.toHaveBeenCalled()
+  })
+
+  it('never re-runs an MCP call crashed at intent; recovery records outcome unknown', async () => {
+    const executed: string[] = []
+    const executeTool = vi.fn(async () => {
+      executed.push('run')
+      return { isError: false, content: [] }
+    })
+    let clock = 1_000_000
+    const { store, service, session, mcp } = await setupMcp({ clock: () => clock, executeTool })
+    const run = await seedRunningRun(store, session.id)
+    const { result, toolCallId } = await pauseMcp(service, store, session.id, run)
+    if (result.status !== 'pending') throw new Error('Expected pending')
+    let calls = 0
+    const crashing = proxyStore(store, {
+      updateApprovalRequest: async (args, base) => {
+        calls += 1
+        const outcome = await base(...args)
+        if (calls === 2 && outcome.applied) throw new Error('simulated crash after intent')
+        return outcome
+      },
+    })
+    const crashingService = createService(crashing, { clock: () => clock, mcp: mcp.host, executeTool })
+    await expect(
+      crashingService.answerApproval({
+        sessionId: session.id,
+        requestId: result.request.requestId,
+        decision: 'approve',
+        clientId: 'client-a',
+      })
+    ).rejects.toThrow('simulated crash after intent')
+    expect(executed).toEqual([])
+    const restarted = createService(store, { clock: () => clock, mcp: mcp.host, executeTool })
+    await store.recover()
+    await restarted.recoverQueuedWork()
+    await restarted.recoverQueuedWork()
+    expect(executed).toEqual([])
+    expect((await store.readApprovalRequests!(session.id))[0]?.execution).toMatchObject({ outcome: 'unknown' })
+    const read = await store.read(session.id)
+    const reply = read?.messages.find((message) => message.id === run.reply.id)
+    if (!reply) throw new Error('Missing reply')
+    expect(replyPart(reply, toolCallId)).toMatchObject({ state: 'error', result: { error: expect.stringContaining('Outcome unknown') } })
+  })
+
+  it('never re-runs an MCP call crashed after its effect; recovery records outcome unknown', async () => {
+    const executed: string[] = []
+    const executeTool = vi.fn(async () => {
+      executed.push('run')
+      return { isError: false, content: [] }
+    })
+    let clock = 1_000_000
+    const { store, service, session, mcp } = await setupMcp({ clock: () => clock, executeTool })
+    const run = await seedRunningRun(store, session.id)
+    const { result, toolCallId } = await pauseMcp(service, store, session.id, run)
+    if (result.status !== 'pending') throw new Error('Expected pending')
+    let cut = false
+    const crashing = proxyStore(store, {
+      updateMessage: async (args, base) => {
+        if (!cut) {
+          cut = true
+          throw new Error('simulated crash before result persisted')
+        }
+        return base(...args)
+      },
+    })
+    const crashingService = createService(crashing, { clock: () => clock, mcp: mcp.host, executeTool })
+    await expect(
+      crashingService.answerApproval({
+        sessionId: session.id,
+        requestId: result.request.requestId,
+        decision: 'approve',
+        clientId: 'client-a',
+      })
+    ).rejects.toThrow('simulated crash before result persisted')
+    expect(executed).toEqual(['run'])
+    const restarted = createService(store, { clock: () => clock, mcp: mcp.host, executeTool })
+    await store.recover()
+    await restarted.recoverQueuedWork()
+    expect(executed).toEqual(['run'])
+    expect((await store.readApprovalRequests!(session.id))[0]?.execution).toMatchObject({ outcome: 'unknown' })
+    const read = await store.read(session.id)
+    const reply = read?.messages.find((message) => message.id === run.reply.id)
+    if (!reply) throw new Error('Missing reply')
+    expect(replyPart(reply, toolCallId)).toMatchObject({ state: 'error', result: { error: expect.stringContaining('Outcome unknown') } })
+  })
+
+  it('does not re-run an MCP call crashed after its result landed; recovery completes it', async () => {
+    const executed: string[] = []
+    const executeTool = vi.fn(async () => {
+      executed.push('run')
+      return { isError: false, content: [] }
+    })
+    let clock = 1_000_000
+    const { store, service, session, mcp } = await setupMcp({ clock: () => clock, executeTool })
+    const run = await seedRunningRun(store, session.id)
+    const { result, toolCallId } = await pauseMcp(service, store, session.id, run)
+    if (result.status !== 'pending') throw new Error('Expected pending')
+    let calls = 0
+    const crashing = proxyStore(store, {
+      updateApprovalRequest: async (args, base) => {
+        calls += 1
+        if (calls === 3) throw new Error('simulated crash before completion')
+        return base(...args)
+      },
+    })
+    const crashingService = createService(crashing, { clock: () => clock, mcp: mcp.host, executeTool })
+    await expect(
+      crashingService.answerApproval({
+        sessionId: session.id,
+        requestId: result.request.requestId,
+        decision: 'approve',
+        clientId: 'client-a',
+      })
+    ).rejects.toThrow('simulated crash before completion')
+    expect(executed).toEqual(['run'])
+    const restarted = createService(store, { clock: () => clock, mcp: mcp.host, executeTool })
+    await store.recover()
+    await restarted.recoverQueuedWork()
+    expect(executed).toEqual(['run'])
+    expect((await store.readApprovalRequests!(session.id))[0]?.execution).toMatchObject({ outcome: 'completed' })
+    const read = await store.read(session.id)
+    const reply = read?.messages.find((message) => message.id === run.reply.id)
+    if (!reply) throw new Error('Missing reply')
+    expect(replyPart(reply, toolCallId)).toMatchObject({ state: 'result', result: { isError: false, content: [] } })
+  })
+})
+
+describe('fixture MCP server through the main service and dispatcher (7g pass 3)', () => {
+  const fixtureScript = `
+import readline from 'node:readline'
+const send = (id, result) => process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id, result }) + '\\n')
+const tools = [{ name: 'echo', description: 'Echo the supplied text', inputSchema: { type: 'object', properties: { text: { type: 'string' } }, required: ['text'] } }]
+const rl = readline.createInterface({ input: process.stdin })
+rl.on('line', (line) => {
+  if (!line.trim()) return
+  const message = JSON.parse(line)
+  if (message.id === undefined) return
+  const { id, method, params } = message
+  if (method === 'initialize') return send(id, { protocolVersion: '2025-11-25', capabilities: { tools: {} }, serverInfo: { name: 'fixture', version: '1.0.0' } })
+  if (method === 'tools/list') return send(id, { tools })
+  if (method === 'tools/call') {
+    if (params?.name === 'echo') return send(id, { content: [{ type: 'text', text: String(params?.arguments?.text ?? '') }], isError: false })
+    return send(id, { isError: true, content: [{ type: 'text', text: 'Unknown tool' }] })
+  }
+})
+`
+
+  async function setupFixture() {
+    const directory = mkdtempSync(path.join(tmpdir(), 'lumina-mcp-approval-'))
+    const script = path.join(directory, 'fixture-server.mjs')
+    writeFileSync(script, fixtureScript)
+    const service = new McpService()
+    closeConnections.push(() => {
+      void service.stop().catch(() => undefined)
+    })
+    await service.startServer({
+      id: 'fixture',
+      name: 'Fixture',
+      enabled: true,
+      protocolMode: 'legacy',
+      transport: { type: 'stdio', command: process.execPath, args: [script] },
+    })
+    let calls = 0
+    const executeTool = vi.fn(async (input: Parameters<typeof executeMainHostTool>[0]) =>
+      executeMainHostTool(input, {
+        mcp: {
+          callTool: async (toolName, args) => {
+            calls += 1
+            return await service.callTool(toolName, args)
+          },
+        },
+      })
+    )
+    const { store } = await createHarness()
+    const runner = createService(store, { mcp: service, executeTool })
+    const session = await runner.create(selection)
+    await store.updateSessionSettings(
+      session.id,
+      { commandApprovalMode: 'smart', workingDirectories: [workspace] },
+      null
+    )
+    return { store, runner, session, service, executeTool, calls: () => calls }
+  }
+
+  it('approve-once calls the fixture tool once through McpService and projects its content', async () => {
+    const { store, runner, session, executeTool, calls } = await setupFixture()
+    const run = await seedRunningRun(store, session.id)
+    const result = await runner.requestToolCall({
+      sessionId: session.id,
+      runId: run.id,
+      replyMessageId: run.reply.id,
+      toolCallId: 'mcp-1',
+      toolName: 'mcp__fixture__echo',
+      args: { text: 'hello' },
+      workingDirectory: workspace,
+    })
+    if (result.status !== 'pending') throw new Error('Expected pending')
+    expect(result.request.uiPayload).toMatchObject({
+      type: 'mcp_tool_approval',
+      serverId: 'fixture',
+      serverName: 'Fixture',
+      toolName: 'echo',
+      argsPreview: '{"text":"hello"}',
+    })
+    expect(executeTool).not.toHaveBeenCalled()
+    expect(calls()).toBe(0)
+    const answer = await runner.answerApproval({
+      sessionId: session.id,
+      requestId: result.request.requestId,
+      decision: 'approve',
+      clientId: 'client-a',
+    })
+    expect(answer.status).toBe('approved')
+    expect(executeTool).toHaveBeenCalledOnce()
+    expect(calls()).toBe(1)
+    expect(executeTool).toHaveBeenCalledWith(
+      expect.objectContaining({ toolName: 'mcp__fixture__echo', args: { text: 'hello' } })
+    )
+    const read = await store.read(session.id)
+    const reply = read?.messages.find((message) => message.id === run.reply.id)
+    if (!reply) throw new Error('Missing reply')
+    expect(replyPart(reply, 'mcp-1')).toMatchObject({
+      state: 'result',
+      result: { isError: false, content: [{ type: 'text', text: 'hello' }] },
+    })
+    expect(reply.basicChatRun?.tainted).toBe(true)
+    const second = await runner.answerApproval({
+      sessionId: session.id,
+      requestId: result.request.requestId,
+      decision: 'approve',
+      clientId: 'client-b',
+    })
+    expect(second.status).toBe('conflict')
+    expect(executeTool).toHaveBeenCalledOnce()
+    expect(calls()).toBe(1)
+  })
+
+  it('deny never calls the fixture tool', async () => {
+    const { store, runner, session, calls } = await setupFixture()
+    const run = await seedRunningRun(store, session.id)
+    const result = await runner.requestToolCall({
+      sessionId: session.id,
+      runId: run.id,
+      replyMessageId: run.reply.id,
+      toolCallId: 'mcp-1',
+      toolName: 'mcp__fixture__echo',
+      args: { text: 'hello' },
+      workingDirectory: workspace,
+    })
+    if (result.status !== 'pending') throw new Error('Expected pending')
+    const answer = await runner.answerApproval({
+      sessionId: session.id,
+      requestId: result.request.requestId,
+      decision: 'deny',
+      clientId: 'client-a',
+    })
+    expect(answer.status).toBe('denied')
+    expect(calls()).toBe(0)
+  })
 })

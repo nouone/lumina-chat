@@ -107,6 +107,11 @@ function buildDeniedApprovalResult(type: ApprovalPauseReason['type'], denyReason
         success: false,
         error: timedOut ? `Lumina Chat action not run. ${APPROVAL_TIMEOUT_DENIAL}` : 'Lumina Chat action denied by user.',
       }
+    case 'mcp_tool_approval':
+      return {
+        success: false,
+        error: timedOut ? `MCP tool not run. ${APPROVAL_TIMEOUT_DENIAL}` : 'MCP tool denied by user.',
+      }
   }
 }
 
@@ -1310,7 +1315,8 @@ export class GenerationService<TContext> {
       pauseReason?.type === 'user_exec_approval' ||
       pauseReason?.type === 'command_escalation_approval' ||
       pauseReason?.type === 'file_mutation_approval' ||
-      pauseReason?.type === 'app_action_approval'
+      pauseReason?.type === 'app_action_approval' ||
+      pauseReason?.type === 'mcp_tool_approval'
     ) {
       const deniedResult = buildDeniedApprovalResult(pauseReason.type, denyReason)
       // Denial is batch-scoped so the model sees one consistent refusal. Approval

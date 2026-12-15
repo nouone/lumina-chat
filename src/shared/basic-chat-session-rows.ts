@@ -15,7 +15,13 @@ import type { Message, SessionSettings } from '@shared/types'
 function replyRow(run: BasicChatRun): Message {
   return {
     ...run.reply,
-    basicChatRun: { id: run.id, commandId: run.commandId, userId: run.user.id, status: run.status },
+    basicChatRun: {
+      id: run.id,
+      commandId: run.commandId,
+      userId: run.user.id,
+      status: run.status,
+      ...(run.tainted ? { tainted: true } : {}),
+    },
   }
 }
 
@@ -95,7 +101,15 @@ export class BasicChatSessionRows implements BasicChatStorage {
       const run = reply.basicChatRun
       if (!run) continue
       const user = stored.get(run.userId)
-      if (user) runs.push({ id: run.id, commandId: run.commandId, status: run.status, user, reply })
+      if (user)
+        runs.push({
+          id: run.id,
+          commandId: run.commandId,
+          status: run.status,
+          user,
+          reply,
+          ...(run.tainted ? { tainted: true } : {}),
+        })
     }
     return {
       session: {
@@ -128,7 +142,7 @@ export class BasicChatSessionRows implements BasicChatStorage {
       }
       return {
         ...current,
-        basicChatRun: { ...current.basicChatRun, status: run.status },
+        basicChatRun: { ...current.basicChatRun, status: run.status, ...(run.tainted ? { tainted: true } : {}) },
         contentParts: run.reply.contentParts,
         usage: run.reply.usage,
         generating: run.reply.generating,

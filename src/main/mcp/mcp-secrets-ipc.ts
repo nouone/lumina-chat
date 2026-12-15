@@ -8,7 +8,11 @@ import type { McpSecretStore } from './mcp-secrets'
 
 const serverIdSchema = z.string().trim().min(1).max(256)
 
-export function registerMcpSecretHandlers(getOwner: () => WebContents | undefined, store: McpSecretStore): void {
+export function registerMcpSecretHandlers(
+  getOwner: () => WebContents | undefined,
+  store: McpSecretStore,
+  onChanged?: () => void
+): void {
   function authorize(event: IpcMainInvokeEvent) {
     const owner = getOwner()
     if (!owner || event.sender !== owner || event.senderFrame !== owner.mainFrame) {
@@ -30,6 +34,7 @@ export function registerMcpSecretHandlers(getOwner: () => WebContents | undefine
     authorize(event)
     const command = McpSecretUpdateSchema.parse(raw)
     const summary = store.update(command)
+    onChanged?.()
     publish({ serverId: command.serverId, summary })
     return summary
   })
@@ -38,6 +43,7 @@ export function registerMcpSecretHandlers(getOwner: () => WebContents | undefine
     authorize(event)
     const serverId = serverIdSchema.parse(raw)
     const summary = store.remove(serverId)
+    onChanged?.()
     publish({ serverId, summary })
     return { serverId, summary }
   })

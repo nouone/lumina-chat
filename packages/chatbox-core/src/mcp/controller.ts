@@ -684,7 +684,7 @@ export function createMCPController(dependencies: MCPPlatformDependencies) {
         const mcpTools = instance.getAvailableTools()
         for (const [toolName, tool] of Object.entries(mcpTools)) {
           const rawExecute = tool.execute?.bind(tool)
-          const name = normalizeToolName(config.name, toolName)
+          const name = normalizeMcpToolName(config.name, toolName)
           if (name in toolSet) throw new Error(`MCP tool name collision: ${name}`)
           toolSet[name] = {
             ...tool,
@@ -716,7 +716,8 @@ export type MCPController = ReturnType<typeof createMCPController>
 
 const SERVER_NAME_REGEX = /^[A-Za-z0-9_-]+$/
 
-function normalizeToolName(serverName: string, toolName: string) {
+/** Normalized model-facing MCP tool name (`mcp__<server>__<tool>`). */
+export function normalizeMcpToolName(serverName: string, toolName: string) {
   serverName = serverName.replace(/\s+/g, '_')
   if (SERVER_NAME_REGEX.test(serverName)) {
     return `mcp__${serverName.toLowerCase()}__${toolName}`
