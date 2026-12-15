@@ -71,9 +71,11 @@ Out of 7f:
 
 **Review gate**: Approve the shared policy module location, the persisted approval request shape and its expiry semantics before implementation. Any main-host tool execution whose policy or approval mode comes from renderer-supplied data, or any approval not bound to a persisted request, arguments and working directory, blocks cutover.
 
-## 7. Open questions for the user
+## 7. Decisions
 
-1. **Authoritative approval deadline.** Today the UI auto-denies after `APPROVAL_RESPONSE_TIMEOUT_MS` (45 seconds) while the RunLedger uses a four-hour approval expiry. Should main-host requests use one service-owned deadline (recommended, derived from settings and shown in the UI), rather than a client countdown that denies when no window is open?
-2. **Tool boundary in 7f.** Confirm that 7f moves only filesystem tools and `run_command` with command, escalation and file-mutation approvals. Should image generation and `chatbox_cli` approvals also move, or stay outside with 7g to 7i?
-3. **Command explanation.** Should `smart` mode for main-host commands use a main-host `commandAssessment` auxiliary model call inside 7f, or should that approval path prompt without an AI explanation until a later pass (smaller 7f, slightly different UX)?
-4. **Working-directory changes while pending.** When a pending command's directory remains valid but the user later edits the session's directory list, should the approval stay valid or be invalidated by any policy-context change? The doc recommends invalidating on any change to the bound policy context; confirm.
+Decided Dec 15: keep it simple; it has to work first, so no additional complexity beyond what 7f needs.
+
+1. **Approval deadline.** One service-owned deadline per request, derived from settings and shown in the UI. No client-side countdown.
+2. **Tool boundary.** 7f moves only the filesystem tools and `run_command` (command, escalation and file-mutation approvals). Image generation and `chatbox_cli` stay out.
+3. **Command explanation.** No AI explanation in 7f; `smart` mode prompts without one until a later pass.
+4. **Working-directory changes while pending.** Any change to the bound policy context invalidates the pending request.
