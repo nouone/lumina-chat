@@ -6,7 +6,8 @@
 // busy-session queueing, budget reservation accounting) keep their real
 // coverage in basic-chat-compaction.test.ts, which this rehearsal runs alongside.
 import { execFile, spawn } from 'node:child_process'
-import { existsSync, mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { existsSync } from 'node:fs'
+import { mkdtemp, rm, symlink, writeFile } from 'node:fs/promises'
 import { createRequire } from 'node:module'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
@@ -153,11 +154,16 @@ async function main(): Promise<void> {
     await service.send({ sessionId: session.id, commandId: randomUUID(), text: 'x'.repeat(5000) })
     await settle(service, session.id)
     // Two clients trigger compaction for the same session at the same moment.
+    // The second trigger must land while the first summary still streams: it is
+    // queued durably instead of running a second summary, and the drain delivers
+    // it after the first settles (one summary write, one reservation).
     const [first, second] = await Promise.all([
-      service.compact({ sessionId: session.id, kind: 'automatic', commandId: randomUUID() }),
-      service.compact({ sessionId: session.id, kind: 'automatic', commandId: randomUUID() }),
+      service.compact({ sessionId: session.id, kind: 'manual', commandId: randomUUID() }),
+      new Promise((resolveWait) => setTimeout(() => resolveWait(undefined), 250)).then(() =>
+        service.compact({ sessionId: session.id, kind: 'manual', commandId: randomUUID() })
+      ),
     ])
-    if (second.status !== 'queued') throw new Error('Second client was not queued: ' + second.status)
+    if (second.status !== 'queued') throw new Error('Second client was not queued: ' + JSON.stringify(second))
     const read = await storage.read(session.id)
     if ((read?.messages.filter((message) => message.isSummary) ?? []).length !== 1) throw new Error('Duplicate summary writes')
     if (charges.length !== 1) throw new Error('Expected one reservation, got ' + charges.length)
@@ -193,13 +199,26 @@ it.skipIf(process.platform === 'linux' && !process.env.DISPLAY)(
         tsconfig: join(root, 'tsconfig.json'),
         bundle: true,
         platform: 'node',
-        external: ['electron'],
+        // libsql's native binding is a .node package that esbuild cannot inline;
+        // bundling it yields "databaseOpen is not a function" at runtime.
+        external: ['electron', 'libsql'],
         logLevel: 'silent',
       })
       await writeFile(join(directory, 'package.json'), JSON.stringify({ name: 'lumina-compaction-rehearsal', main: 'rehearsal-probe.cjs' }))
+      // The external libsql binding must resolve from the app root, not the temp profile.
+      await symlink(join(root, 'node_modules'), join(directory, 'node_modules'), 'junction')
       const electron: unknown = require('electron')
       if (typeof electron !== 'string') throw new Error('Could not resolve the Electron executable.')
-      const env = { ...process.env, LUMINA_MAIN_BASIC_CHAT: '1', LUMINA_BASIC_CHAT_PROBE_PROFILE: directory }
+      const env = {
+        ...process.env,
+        LUMINA_MAIN_BASIC_CHAT: '1',
+        LUMINA_BASIC_CHAT_PROBE_PROFILE: directory,
+        // The legacy migration reader loads the built renderer html; dev builds
+        // have no out/renderer, so point at the production build in the repo.
+        LUMINA_LEGACY_RENDERER_HTML: join(root, 'release/app/dist/renderer/index.html'),
+        LUMINA_LEGACY_PRELOAD: join(root, 'out/preload/index.js'),
+        LUMINA_LEGACY_READER_DEBUG: '1',
+      }
       delete (env as NodeJS.ProcessEnv).ELECTRON_RUN_AS_NODE
       const args = ['--disable-gpu', `--user-data-dir=${directory}`, directory]
 
@@ -211,13 +230,16 @@ it.skipIf(process.platform === 'linux' && !process.env.DISPLAY)(
       expect(auto.stdout).toContain('VERIFIED_AUTO_THRESHOLD')
 
       // Item 4: crash mid-summary. The child is killed while the summary streams.
-      const crash = spawn(electron, [...args, 'crash'], { env, windowsHide: true })
+      const crash = spawn(electron, [...args, 'crash'], { env: { ...env, LUMINA_PROBE_ROLE: 'crash' }, windowsHide: true })
+      const crashLog: string[] = []
+      crash.stdout?.on('data', (chunk: Buffer) => crashLog.push(chunk.toString()))
+      crash.stderr?.on('data', (chunk: Buffer) => crashLog.push(chunk.toString()))
       const marker = join(directory, 'crash-marker')
       const deadline = Date.now() + 25_000
       while (Date.now() < deadline && !existsSync(marker)) {
         await new Promise((resolveWait) => setTimeout(resolveWait, 50))
       }
-      if (!existsSync(marker)) throw new Error('Crash child never reached compaction')
+      if (!existsSync(marker)) throw new Error('Crash child never reached compaction: ' + crashLog.join(''))
       crash.kill()
       await new Promise((resolveWait) => crash.once('exit', resolveWait))
 

@@ -18,14 +18,26 @@ export async function openLegacySessionReader() {
       additionalArguments: [basicChatStorageArgument],
       backgroundThrottling: false,
       preload:
-        app.isPackaged || process.env.CHATBOX_BUILD_TARGET === 'harmony_app'
+        (!app.isPackaged && process.env.LUMINA_LEGACY_PRELOAD) ||
+        (app.isPackaged || process.env.CHATBOX_BUILD_TARGET === 'harmony_app'
           ? join(__dirname, '../preload/index.js')
-          : join(__dirname, '../../out/preload/index.js'),
+          : join(__dirname, '../../out/preload/index.js')),
     },
   })
   const contents = view.webContents
   contents.setWindowOpenHandler(() => ({ action: 'deny' }))
   contents.on('will-navigate', (event) => event.preventDefault())
+  if (!app.isPackaged && process.env.LUMINA_LEGACY_READER_DEBUG) {
+    contents.on('console-message', (_event, level, message, line, sourceId) =>
+      console.error(`[legacy-reader] console(${level}) ${sourceId}:${line} ${message}`)
+    )
+    contents.on('render-process-gone', (_event, details) =>
+      console.error('[legacy-reader] render-process-gone ' + JSON.stringify(details))
+    )
+    contents.on('did-fail-load', (_event, code, description, url) =>
+      console.error(`[legacy-reader] did-fail-load ${code} ${description} ${url}`)
+    )
+  }
 
   let sequence = 0
   let stopped = false
@@ -67,7 +79,19 @@ export async function openLegacySessionReader() {
 
   try {
     const ready = new Promise<void>((resolve, reject) => {
-      const timeout = setTimeout(() => reject(new Error('Legacy session migration reader did not start')), 30_000)
+      const timeout = setTimeout(
+        () =>
+          reject(
+            new Error(
+              'Legacy session migration reader did not start (destroyed=' +
+                contents.isDestroyed() +
+                ', url=' +
+                contents.getURL() +
+                ')'
+            )
+          ),
+        30_000
+      )
       contents.ipc.once(basicChatStorageReady, (event) => {
         clearTimeout(timeout)
         if (event.senderFrame === contents.mainFrame) resolve()
@@ -79,7 +103,9 @@ export async function openLegacySessionReader() {
       })
     })
     const devUrl = !app.isPackaged && process.env.ELECTRON_RENDERER_URL
-    const loaded = devUrl ? contents.loadURL(devUrl) : contents.loadFile(join(__dirname, '../renderer/index.html'))
+    const loaded = devUrl
+      ? contents.loadURL(devUrl)
+      : contents.loadFile((!app.isPackaged && process.env.LUMINA_LEGACY_RENDERER_HTML) || join(__dirname, '../renderer/index.html'))
     await Promise.all([ready, loaded])
     return {
       inventory: () => request<string[]>({ type: 'inventory' }),
