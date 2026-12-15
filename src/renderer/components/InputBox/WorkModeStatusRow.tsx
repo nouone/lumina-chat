@@ -18,6 +18,8 @@ export interface WorkModeStatusRowProps {
   sessionId: string
   providerId?: string
   modelId?: string
+  /** Rendered at the trailing end of the row, e.g. the run-status badge. */
+  trailing?: ReactNode
 }
 
 const APPROVAL_MODE_LABEL_KEYS: Record<CommandApprovalMode, string> = {
@@ -75,7 +77,7 @@ StatusChip.displayName = 'StatusChip'
  * menu mirroring the matching Work Mode panel sub-page — same session settings,
  * two entry points, always in sync.
  */
-const WorkModeStatusRow: FC<WorkModeStatusRowProps> = ({ sessionId, providerId, modelId }) => {
+const WorkModeStatusRow: FC<WorkModeStatusRowProps> = ({ sessionId, providerId, modelId, trailing }) => {
   const { t } = useTranslation()
   const isNewSession = sessionId === 'new'
   // Menu open state lives in the shared composer-menu slot so the chip menus and the
@@ -254,6 +256,7 @@ const WorkModeStatusRow: FC<WorkModeStatusRowProps> = ({ sessionId, providerId, 
           {t('Same as last time')}
         </span>
       )}
+      {trailing && <span className="ml-auto flex min-w-0 shrink-0 items-center">{trailing}</span>}
     </Flex>
   )
 }

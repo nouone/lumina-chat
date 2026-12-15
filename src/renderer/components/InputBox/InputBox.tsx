@@ -1612,7 +1612,6 @@ const InputBox = forwardRef<InputBoxRef, InputBoxProps>(
           {currentSessionId && (
             <CompactionStatus sessionId={currentSessionId} onViewSummary={onViewCompactionSummary} />
           )}
-          {currentSessionId && runHistoryEnabled && <ChatRunHeader sessionId={currentSessionId} />}
           {!isNewSession && headerRead && (
             <WebSearchUnavailableBanner
               sessionId={headerRead.header.id}
@@ -1689,13 +1688,21 @@ const InputBox = forwardRef<InputBoxRef, InputBoxProps>(
               )}
 
             {/* Work Mode status row: approval policy + working directories, always visible
-                above the input with their own in-place menus (mirrors the mode panel). */}
+                above the input with their own in-place menus (mirrors the mode panel). The run
+                status badge rides along on the trailing end of this same row when it's shown;
+                otherwise it renders on its own line below (see standalone ChatRunHeader). */}
             {platform.isDesktopLike && agentModeUIState.isActive && (
               <WorkModeStatusRow
                 sessionId={currentSessionId || 'new'}
                 providerId={model?.provider}
                 modelId={model?.modelId}
+                trailing={
+                  currentSessionId && runHistoryEnabled ? <ChatRunHeader sessionId={currentSessionId} /> : undefined
+                }
               />
+            )}
+            {!(platform.isDesktopLike && agentModeUIState.isActive) && currentSessionId && runHistoryEnabled && (
+              <ChatRunHeader sessionId={currentSessionId} />
             )}
 
             {stopGenerationStatus === 'failed' && (
