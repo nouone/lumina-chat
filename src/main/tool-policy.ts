@@ -2,8 +2,10 @@ import type { SafetyLists } from '@shared/safety-lists'
 import type { ToolActionClass } from '@shared/tool-admission'
 import {
   classifyRunCommandReadOnly,
+  classifyVitestRunCommand,
   evaluateToolCallPolicy,
   isCommandAutoApprovable,
+  requiresCommandApproval,
   type ToolPolicyDecision,
 } from '@shared/tool-policy'
 import type { CommandApprovalMode } from '@shared/types/command-execution'
@@ -54,7 +56,9 @@ export function evaluateMainHostToolPolicy(input: {
 
 /**
  * Main-host admission: the shared policy decision plus the session's approval
- * mode for commands the policy classifies without a read-only outcome. The
+ * mode for commands that are not an admitted read. Like the renderer, only
+ * read-only commands and vitest runs skip the prompt (and never when listed
+ * in alwaysAsk); the local-only tier only exempts the taint rule. The
  * renderer never supplies the mode, the approved flag or safety lists here.
  */
 export function evaluateMainHostToolAdmission(input: {
@@ -69,10 +73,15 @@ export function evaluateMainHostToolAdmission(input: {
 }): ToolPolicyDecision {
   const decision = evaluateMainHostToolPolicy(input)
   if (decision.outcome !== 'allowed' || input.approved === true) return decision
-  if (input.toolName !== 'run_command' || decision.actionClass === 'read' || decision.localOnly) return decision
-  if (input.approvalMode === 'full_access') return decision
+  if (input.toolName !== 'run_command') return decision
   const command = typeof input.args.command === 'string' ? input.args.command : undefined
-  if (input.approvalMode === 'smart' && command !== undefined && isCommandAutoApprovable(command)) return decision
+  if (command === undefined) return decision
+  if (input.approvalMode === 'full_access') return decision
+  const admittedRead =
+    !requiresCommandApproval(command, input.safety.alwaysAskCommands) &&
+    (classifyRunCommandReadOnly(command).allowed || classifyVitestRunCommand(command).allowed)
+  if (admittedRead) return decision
+  if (input.approvalMode === 'smart' && isCommandAutoApprovable(command)) return decision
   return {
     ...decision,
     outcome: 'approval-required',

@@ -18,6 +18,7 @@ import { IndexedDBSessionMetaStorage } from '@/storage/SessionMetaStorage'
 import { IndexedDBSessionRowStore } from '@/storage/SessionRowStorage'
 import { approvalArgumentsDigest, canonicalWorkingDirectory } from './basic-chat-approval'
 import { BasicChatRunService } from './basic-chat-run-service'
+import { evaluateMainHostToolAdmission } from './tool-policy'
 
 const closeConnections: (() => void)[] = []
 const selection = { provider: 'test-provider', modelId: 'test-model' }
@@ -694,4 +695,32 @@ describe('main-host persisted approval requests', () => {
     if (!reply) throw new Error('Missing reply')
     expect(replyPart(reply, toolCallId)).toMatchObject({ state: 'result', result: { ok: true } })
   })
+})
+
+describe('main-host command admission follows the session approval mode', () => {
+  const safety = defaultSafety()
+  const decide = (command: string, approvalMode: 'smart' | 'always_ask' | 'full_access') =>
+    evaluateMainHostToolAdmission({ toolName: 'run_command', args: { command }, safety, approvalMode })
+
+  it.each(['git commit -m x', 'pnpm build', 'pnpm test'])(
+    'prompts for %s in smart and always_ask and allows it in full_access',
+    (command) => {
+      for (const approvalMode of ['smart', 'always_ask'] as const) {
+        expect(decide(command, approvalMode)).toMatchObject({
+          outcome: 'approval-required',
+          reason: 'Explicit approval is required for this command.',
+        })
+      }
+      expect(decide(command, 'full_access').outcome).toBe('allowed')
+    }
+  )
+
+  it.each(['pnpm exec vitest run a.test.ts | Select-Object -Last 40', 'Get-Content file.txt'])(
+    'allows %s in every approval mode',
+    (command) => {
+      for (const approvalMode of ['smart', 'always_ask', 'full_access'] as const) {
+        expect(decide(command, approvalMode).outcome).toBe('allowed')
+      }
+    }
+  )
 })
