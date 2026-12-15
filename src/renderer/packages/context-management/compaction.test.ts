@@ -66,6 +66,7 @@ vi.mock('@/stores/session/message-queue', () => ({
   readConversationAnchorId: readConversationAnchorIdMock,
   enqueueCompactionRequest: enqueueCompactionRequestMock,
   hasQueuedWork: hasQueuedWorkMock,
+  getQueuePausedReason: vi.fn(() => undefined),
 }))
 
 import { recordRequestOverhead, requestManualCompaction, runCompactionWithUIState } from './compaction'
@@ -436,7 +437,9 @@ describe('requestManualCompaction', () => {
 
 describe('main-host compaction triggers', () => {
   function host() {
-    const invoke = vi.fn().mockResolvedValue({ status: 'skipped', reason: 'not_needed' })
+    const invoke = vi.fn(async (channel: string) =>
+      channel === BASIC_CHAT_RUNS.readQueue ? { entries: [] } : { status: 'skipped', reason: 'not_needed' }
+    )
     vi.stubGlobal('window', { electronAPI: { mainInferenceScheduling: true, invoke } })
     return invoke
   }
@@ -456,7 +459,9 @@ describe('main-host compaction triggers', () => {
 
   it('preserves manual options and queues once when main owns the turn', async () => {
     const invoke = host()
-    invoke.mockResolvedValueOnce({ status: 'skipped', reason: 'busy' })
+    invoke.mockImplementation(async (channel: string) =>
+      channel === BASIC_CHAT_RUNS.compact ? { status: 'skipped', reason: 'busy' } : { entries: [] }
+    )
     const options = { force: true, prompt: 'Keep paths' }
     expect(await requestManualCompaction('session-1', options)).toBe('queued')
     expect(invoke).toHaveBeenCalledWith(BASIC_CHAT_RUNS.compact, expect.objectContaining({
@@ -468,6 +473,19 @@ describe('main-host compaction triggers', () => {
       kind: 'manual', prompt: options.prompt, deferIfBusy: true,
     }))
     expect(generateSummaryWithStreamMock).not.toHaveBeenCalled()
+  })
+
+  it('queues behind work projected from the main host instead of the renderer store', async () => {
+    const invoke = host()
+    invoke.mockImplementation(async (channel: string) =>
+      channel === BASIC_CHAT_RUNS.readQueue
+        ? { entries: [{ kind: 'message', id: 'm1', createdAt: 1, text: 'queued', commandId: 'm1' }] }
+        : { status: 'skipped', reason: 'not_needed' }
+    )
+    await expect(requestManualCompaction('session-1', { force: true })).resolves.toBe('queued')
+    expect(invoke).toHaveBeenCalledWith(BASIC_CHAT_RUNS.readQueue, 'session-1')
+    expect(hasQueuedWorkMock).not.toHaveBeenCalled()
+    expect(enqueueCompactionRequestMock).toHaveBeenCalledWith('session-1', { force: true }, 'a1')
   })
 
   it('forwards generation boundaries and cancels the matching host operation', async () => {

@@ -227,3 +227,69 @@ describe('main-host durable send queue', () => {
     expect((read?.messages.filter((message) => message.role === 'assistant') ?? []).length).toBeLessThan(3)
   })
 })
+
+describe('main-host queue projection and UI actions', () => {
+  it('projects the paused reason and clears it when the last entry is removed', async () => {
+    const finish = gate()
+    const { service, session, store } = await setupQueue(async function* () {
+      yield text('first')
+      await finish.promise
+    })
+    const send = service.send(queued(session.id, randomUUID(), 'first'))
+    await vi.waitFor(async () => {
+      expect((await service.read(session.id))?.runs[0].status).toBe('running')
+    })
+    const commandId = randomUUID()
+    await service.send(queued(session.id, commandId, 'second'))
+    // Diverged conversation anchor pauses the queue instead of delivering.
+    await store.removeQueuedRequest(session.id, commandId)
+    await store.queueRequest(session.id, {
+      kind: 'message',
+      id: commandId,
+      createdAt: Date.now(),
+      text: 'second',
+      commandId,
+      conversationAnchorId: randomUUID(),
+    })
+    finish.resolve()
+    await send
+    await vi.waitFor(async () => {
+      expect(await service.readQueue(session.id)).toMatchObject({
+        pausedReason: 'conversation-changed',
+        entries: [{ id: commandId, kind: 'message', text: 'second' }],
+      })
+    }, { timeout: 5000 })
+
+    expect(await service.removeQueued({ sessionId: session.id, entryId: commandId })).toEqual({ entries: [] })
+  })
+
+  it('edits a queued entry in place and clears pending entries without touching in-flight work', async () => {
+    const finish = gate()
+    const { service, session } = await setupQueue(async function* () {
+      yield text('first')
+      await finish.promise
+    })
+    const send = service.send(queued(session.id, randomUUID(), 'first'))
+    await vi.waitFor(async () => {
+      expect((await service.read(session.id))?.runs[0].status).toBe('running')
+    })
+    const firstQueued = randomUUID()
+    const secondQueued = randomUUID()
+    await service.send(queued(session.id, firstQueued, 'second'))
+    await service.send(queued(session.id, secondQueued, 'third'))
+
+    const edited = await service.updateQueued({
+      sessionId: session.id,
+      entryId: firstQueued,
+      text: 'second edited',
+    })
+    expect(edited.entries.map((entry) => (entry.kind === 'message' ? entry.id + ':' + entry.text : entry.id))).toEqual([
+      firstQueued + ':second edited',
+      secondQueued + ':third',
+    ])
+
+    expect(await service.clearQueued(session.id)).toEqual({ entries: [] })
+    finish.resolve()
+    await send
+  })
+})

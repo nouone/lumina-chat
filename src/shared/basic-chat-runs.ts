@@ -18,6 +18,11 @@ export const BASIC_CHAT_RUNS = {
   auxiliary: 'basic-chat:auxiliary',
   imagePaint: 'basic-chat:image-paint',
   compact: 'basic-chat:compact',
+  readQueue: 'basic-chat:read-queue',
+  removeQueued: 'basic-chat:remove-queued',
+  updateQueued: 'basic-chat:update-queued',
+  clearQueued: 'basic-chat:clear-queued',
+  resumeQueue: 'basic-chat:resume-queue',
 } as const
 
 export interface BasicChatSelection {
@@ -144,6 +149,24 @@ export const MAX_QUEUED_BASIC_CHAT_REQUESTS = 20
 
 export type { BasicChatQueueEntry }
 
+/** Why a session's durable queue stopped draining (mirrors the renderer's reasons). */
+export type BasicChatQueuePausedReason = 'stopped' | 'error' | 'agent-mode-suggested' | 'conversation-changed'
+
+/** The projected client-visible queue snapshot for one session. */
+export interface BasicChatQueueState {
+  entries: BasicChatQueueEntry[]
+  pausedReason?: BasicChatQueuePausedReason
+}
+
+export interface BasicChatQueueEntryCommand {
+  sessionId: string
+  entryId: string
+}
+
+export interface BasicChatUpdateQueuedCommand extends BasicChatQueueEntryCommand {
+  text: string
+}
+
 /** Run-ledger-shaped meter categories for one main-host inference charge. */
 export type BasicChatInferenceMeter = 'priced' | 'unmetered' | 'local' | 'subscription' | 'unknown'
 
@@ -237,6 +260,8 @@ export interface BasicChatStorage {
   queueRequest(sessionId: string, entry: BasicChatQueueEntry): Promise<void>
   readQueuedRequests(sessionId: string): Promise<BasicChatQueueEntry[]>
   removeQueuedRequest(sessionId: string, entryId: string): Promise<void>
+  /** Replaces one queued entry in place (edit-in-place keeps its queue position). */
+  replaceQueuedRequest?(sessionId: string, entry: BasicChatQueueEntry): Promise<void>
   /**
    * Sets the crash-safety marker on one queued item. The item stays durable
    * while its delivery is in progress, so a crash before delivery is confirmed

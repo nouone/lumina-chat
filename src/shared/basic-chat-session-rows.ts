@@ -229,6 +229,24 @@ export class BasicChatSessionRows implements BasicChatStorage {
     return [...(settings?.queuedRequests ?? []), ...(settings?.queuedCompactionRequests ?? [])]
   }
 
+  async replaceQueuedRequest(sessionId: string, entry: BasicChatQueueEntry): Promise<void> {
+    await this.service.initialize()
+    await this.service.writes.executeCommand(sessionId, {
+      type: 'header',
+      updater: (header) => {
+        if (!header) throw new Error('Chat session does not exist')
+        const queued = header.settings?.queuedRequests ?? []
+        return {
+          ...header,
+          settings: {
+            ...header.settings,
+            queuedRequests: queued.map((current) => (current.id === entry.id ? entry : current)),
+          },
+        }
+      },
+    })
+  }
+
   async removeQueuedRequest(sessionId: string, entryId: string): Promise<void> {
     await this.service.initialize()
     await this.service.writes.executeCommand(sessionId, {

@@ -5,7 +5,11 @@ import {
   type BasicChatCommand,
   type BasicChatCompactionCommand,
   type BasicChatCompactionResult,
+  type BasicChatQueueEntryCommand,
+  type BasicChatQueueState,
   type BasicChatRun,
+  type BasicChatSendResult,
+  type BasicChatUpdateQueuedCommand,
   type BasicChatSelection,
   type BasicChatSteerCommand,
   type BasicChatSession,
@@ -17,10 +21,10 @@ export function createBasicChatRunClient(invoke: (channel: string, payload: unkn
     create(selection: BasicChatSelection): Promise<BasicChatSession> {
       return invoke(BASIC_CHAT_RUNS.create, selection) as Promise<BasicChatSession>
     },
-    async send(command: BasicChatCommand, onAdmitted?: () => void): Promise<BasicChatRun> {
-      const run = (await invoke(BASIC_CHAT_RUNS.send, command)) as BasicChatRun
-      onAdmitted?.()
-      return run
+    async send(command: BasicChatCommand, onAdmitted?: () => void): Promise<BasicChatSendResult> {
+      const result = (await invoke(BASIC_CHAT_RUNS.send, command)) as BasicChatSendResult
+      if ('user' in result) onAdmitted?.()
+      return result
     },
     /** Flag a queued message to jump the queue into the running generation. */
     requestSteer(command: BasicChatSteerCommand): Promise<boolean> {
@@ -39,6 +43,22 @@ export function createBasicChatRunClient(invoke: (channel: string, payload: unkn
     /** A compaction run (automatic threshold check, manual summary, generation-time). */
     compact(command: BasicChatCompactionCommand): Promise<BasicChatCompactionResult> {
       return invoke(BASIC_CHAT_RUNS.compact, command) as Promise<BasicChatCompactionResult>
+    },
+    /** The session's durable queue snapshot (entries in delivery order and pause reason). */
+    readQueue(sessionId: string): Promise<BasicChatQueueState> {
+      return invoke(BASIC_CHAT_RUNS.readQueue, sessionId) as Promise<BasicChatQueueState>
+    },
+    removeQueued(command: BasicChatQueueEntryCommand): Promise<BasicChatQueueState> {
+      return invoke(BASIC_CHAT_RUNS.removeQueued, command) as Promise<BasicChatQueueState>
+    },
+    updateQueued(command: BasicChatUpdateQueuedCommand): Promise<BasicChatQueueState> {
+      return invoke(BASIC_CHAT_RUNS.updateQueued, command) as Promise<BasicChatQueueState>
+    },
+    clearQueued(sessionId: string): Promise<BasicChatQueueState> {
+      return invoke(BASIC_CHAT_RUNS.clearQueued, sessionId) as Promise<BasicChatQueueState>
+    },
+    resumeQueue(sessionId: string): Promise<BasicChatQueueState> {
+      return invoke(BASIC_CHAT_RUNS.resumeQueue, sessionId) as Promise<BasicChatQueueState>
     },
   }
 }

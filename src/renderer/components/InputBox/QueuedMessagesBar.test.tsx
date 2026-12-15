@@ -3,10 +3,11 @@
  */
 
 import { MantineProvider } from '@mantine/core'
+import { BASIC_CHAT_RUNS, type BasicChatQueueState } from '@shared/basic-chat-runs'
 import { TestId } from '@shared/automation/testids'
 import { createMessage, type Message } from '@shared/types'
-import { beforeAll, beforeEach, describe, expect, test, vi } from 'vitest'
-import { act, fireEvent, render, screen } from '@/test-utils'
+import { afterEach, beforeAll, beforeEach, describe, expect, test, vi } from 'vitest'
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@/test-utils'
 
 Object.defineProperty(window, 'matchMedia', {
   writable: true,
@@ -48,7 +49,7 @@ vi.mock('@/stores/session/message-queue', async () => {
   }
 })
 
-import { messageQueueStore, removeQueuedMessage } from '@/stores/session/message-queue'
+import { messageQueueStore, removeQueuedMessage, requestSteerQueuedMessage } from '@/stores/session/message-queue'
 import { QueuedMessagesBar } from './QueuedMessagesBar'
 
 const SESSION_ID = 'session-1'
@@ -191,5 +192,109 @@ describe('QueuedMessagesBar compression requests', () => {
 
     expect(screen.getByText('Runs when the session is idle')).toBeTruthy()
     expect(screen.queryByText('Will send after the current response finishes')).toBeNull()
+  })
+})
+
+describe('QueuedMessagesBar main-host projection', () => {
+  afterEach(() => {
+    cleanup()
+    vi.unstubAllGlobals()
+  })
+
+  function stubHost(holder: { state: BasicChatQueueState }) {
+    const invoke = vi.fn(async (channel: string, payload: any) => {
+      if (channel === BASIC_CHAT_RUNS.readQueue) return holder.state
+      if (channel === BASIC_CHAT_RUNS.removeQueued) {
+        holder.state = {
+          ...holder.state,
+          entries: holder.state.entries.filter((entry) => entry.id !== payload.entryId),
+        }
+        return holder.state
+      }
+      if (channel === BASIC_CHAT_RUNS.resumeQueue) {
+        holder.state = { entries: holder.state.entries }
+        return holder.state
+      }
+      if (channel === BASIC_CHAT_RUNS.requestSteer) return true
+      throw new Error(`unexpected ${channel}`)
+    })
+    vi.stubGlobal('electronAPI', { mainInferenceScheduling: true, invoke })
+    return invoke
+  }
+
+  test('renders projected entries and the pause banner, and routes actions to the host', async () => {
+    const holder = {
+      state: {
+        entries: [
+          { kind: 'message', id: 'm1', createdAt: 1, text: 'queued on main host', commandId: 'm1' },
+          { kind: 'compaction', id: 'c1', createdAt: 2 },
+        ],
+        pausedReason: 'stopped',
+      } as BasicChatQueueState,
+    }
+    const invoke = stubHost(holder)
+    renderBar()
+
+    await waitFor(() =>
+      expect(screen.getByTestId(TestId.chat.queuedMessageItem).textContent).toContain('queued on main host')
+    )
+    expect(screen.getByTestId(TestId.chat.queuedCompactionItem)).toBeTruthy()
+    expect(screen.getByText('Generation was stopped, queued messages were not sent')).toBeTruthy()
+    expect(invoke).toHaveBeenCalledWith(BASIC_CHAT_RUNS.readQueue, SESSION_ID)
+
+    fireEvent.click(screen.getByTestId(TestId.chat.queuedMessageSendNow))
+    await waitFor(() =>
+      expect(invoke).toHaveBeenCalledWith(BASIC_CHAT_RUNS.resumeQueue, SESSION_ID)
+    )
+    fireEvent.click(screen.getByTestId(TestId.chat.queuedCompactionRemove))
+    await waitFor(() =>
+      expect(invoke).toHaveBeenCalledWith(BASIC_CHAT_RUNS.removeQueued, {
+        sessionId: SESSION_ID,
+        entryId: 'c1',
+      })
+    )
+  })
+
+  test('routes Send now (steer) through the host with the projected entry id', async () => {
+    const holder = {
+      state: {
+        entries: [{ kind: 'message', id: 'm1', createdAt: 1, text: 'steer me', commandId: 'm1' }],
+      } as BasicChatQueueState,
+    }
+    const invoke = stubHost(holder)
+    renderBar()
+
+    await waitFor(() => expect(screen.getByTestId(TestId.chat.queuedMessageItem)).toBeTruthy())
+    fireEvent.click(screen.getByTestId(TestId.chat.queuedMessageSteer))
+    await waitFor(() =>
+      expect(invoke).toHaveBeenCalledWith(BASIC_CHAT_RUNS.requestSteer, {
+        sessionId: SESSION_ID,
+        entryId: 'm1',
+      })
+    )
+    expect(vi.mocked(requestSteerQueuedMessage)).not.toHaveBeenCalled()
+  })
+
+  test('edit-in-place routes updateQueued with the new text', async () => {
+    const holder = {
+      state: {
+        entries: [{ kind: 'message', id: 'm1', createdAt: 1, text: 'before', commandId: 'm1' }],
+      } as BasicChatQueueState,
+    }
+    const invoke = stubHost(holder)
+    renderBar()
+
+    await waitFor(() => expect(screen.getByTestId(TestId.chat.queuedMessageItem)).toBeTruthy())
+    fireEvent.click(screen.getByTestId(TestId.chat.queuedMessageEdit))
+    const textarea = screen.getByRole('textbox')
+    fireEvent.change(textarea, { target: { value: 'after' } })
+    fireEvent.click(screen.getByText('Save'))
+    await waitFor(() =>
+      expect(invoke).toHaveBeenCalledWith(BASIC_CHAT_RUNS.updateQueued, {
+        sessionId: SESSION_ID,
+        entryId: 'm1',
+        text: 'after',
+      })
+    )
   })
 })

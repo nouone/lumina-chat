@@ -160,7 +160,9 @@ describe('main-host basic chat', () => {
     const first = connect(service)
     const send = command(session.id)
     const clearDraft = vi.fn()
-    const admitted = await first.client.send(send, clearDraft)
+    const admittedResult = await first.client.send(send, clearDraft)
+    if (!('user' in admittedResult)) throw new Error('Expected the first send to be admitted')
+    const admitted = admittedResult
     expect(clearDraft).toHaveBeenCalledOnce()
     const readTranscript = () => transcript.readSessionTranscriptWindow({ sessionId: session.id, limit: 20 })
     expect((await readTranscript())?.messages.map((row) => row.messageId)).toEqual([

@@ -11,6 +11,7 @@ import { settingsStore } from '@/stores/settingsStore'
 import { submitNewUserMessage } from '@/stores/session/messages'
 import { isSessionGenerating } from '@/stores/sessionActivityStore'
 import { getAcceptedImageBackgroundTaskResult } from '@shared/image-background-task-result'
+import { mainBasicChatClient } from './basic-chat-run-client'
 
 const pendingChats = new Set<string>()
 const errors = new Map<string, string>()
@@ -93,6 +94,13 @@ function voiceConnectionIssue(error: unknown, url: string, label: string): strin
 // would double the bubble on the page.
 async function webQueueItems(chatId: string): Promise<{ id: string; text: string }[]> {
   try {
+    const client = mainBasicChatClient()
+    if (client) {
+      const { entries } = await client.readQueue(chatId)
+      return entries.flatMap((entry) =>
+        entry.kind === 'message' && !entry.inFlight ? [{ id: entry.id, text: entry.text }] : []
+      )
+    }
     const { messageQueueStore } = await import('@/stores/session/message-queue')
     const items = messageQueueStore.getState().queues[chatId] ?? []
     return items.flatMap((item) =>
@@ -419,8 +427,23 @@ export async function handleLocalChatCall(call: LocalChatCall): Promise<LocalCha
       // into the running generation at its next step boundary. Requires the
       // model to support steering (same isSteerableQueuedMessage check the
       // desktop queue uses); false is reported, not swallowed.
-      const { requestSteerFirstQueuedMessage } = await import('@/stores/session/message-queue')
-      const requested = requestSteerFirstQueuedMessage(call.chatId)
+      const client = mainBasicChatClient()
+      let requested: boolean
+      if (client) {
+        // The main-host queue is the durable source when the host client is
+        // present: pick the same first steerable queued message (text-only,
+        // not in flight, queue not paused) and flag it through the host.
+        const { entries, pausedReason } = await client.readQueue(call.chatId)
+        const candidate = pausedReason
+          ? undefined
+          : entries.find((entry) => entry.kind === 'message' && !entry.inFlight)
+        requested = candidate
+          ? await client.requestSteer({ sessionId: call.chatId, entryId: candidate.id })
+          : false
+      } else {
+        const { requestSteerFirstQueuedMessage } = await import('@/stores/session/message-queue')
+        requested = requestSteerFirstQueuedMessage(call.chatId)
+      }
       return requested
         ? { status: 200, body: { steered: true } }
         : { status: 409, body: { error: 'No queue item can steer right now (model may not support steering).' } }
@@ -514,9 +537,15 @@ export async function handleLocalChatCall(call: LocalChatCall): Promise<LocalCha
     // (pending tool approval) still reject. The drain copies
     // suppressDesktopAutoRead to the assistant reply, so queued web turns
     // stay silent on Desktop like direct ones.
-    const busyNow = pendingChats.has(call.chatId) || isSessionGenerating(call.chatId)
+    const mainClient = mainBasicChatClient()
     const locks = await getSessionLockStateNow(call.chatId)
     if (!locks) return { status: 404, body: { error: 'Conversation not found' } }
+    // A main-host-driven turn is not present in the renderer's generation
+    // runtime, so its durable generating rows are the busy signal instead.
+    const busyNow =
+      pendingChats.has(call.chatId) ||
+      isSessionGenerating(call.chatId) ||
+      Boolean(mainClient && (locks.generatingReplyCount > 0 || locks.anyReplyGenerating))
     if (!busyNow) {
       const gate = getSessionActionGate('submit-message', locks)
       if (!gate.allowed) return { status: 409, body: { error: `Conversation blocked: ${gate.reason}` } }
@@ -576,9 +605,30 @@ export async function handleLocalChatCall(call: LocalChatCall): Promise<LocalCha
       }
     }
     if (busyNow) {
-      // Queue, don't reject: the desktop message-queue controller persists the
-      // item, shows it in Desktop's queue bar, and drains it in order (with
-      // steering available meanwhile).
+      // Queue, don't reject. When the main-host client is present the busy
+      // send enters the main host's durable queue (client-visible and drained
+      // without depending on the renderer's localStorage store). The
+      // main-host command carries text only, so image/voice sends keep the
+      // renderer queue path for now instead of silently losing their payload.
+      if (mainClient && !call.image && !call.voice) {
+        try {
+          const result = await mainClient.send({
+            sessionId: chatId,
+            commandId: message.id,
+            text: call.content,
+            suppressDesktopAutoRead: true,
+          })
+          if ('status' in result && result.status === 'queued') {
+            return { status: 202, body: { status: 'queued', chatId, messageId: result.entryId } }
+          }
+          return { status: 202, body: { status: 'accepted', chatId, messageId: result.user.id } }
+        } catch (error) {
+          if (error instanceof Error && /queue is full/i.test(error.message)) {
+            return { status: 429, body: { error: 'The message queue is full on Desktop.' } }
+          }
+          throw error
+        }
+      }
       const { enqueueUserMessage } = await import('@/stores/session/message-queue')
       const queued = enqueueUserMessage(chatId, message)
       if (queued === 'full') return { status: 429, body: { error: 'The message queue is full on Desktop.' } }

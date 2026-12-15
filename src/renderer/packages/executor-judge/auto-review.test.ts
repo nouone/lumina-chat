@@ -1,3 +1,4 @@
+import { BASIC_CHAT_RUNS } from '@shared/basic-chat-runs'
 import type { Message, SessionHeader } from '@shared/types'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
@@ -12,6 +13,7 @@ vi.mock('@/app/renderer-application', () => ({
 }))
 vi.mock('@/stores/session/message-queue', () => ({
   hasQueuedWork: vi.fn(() => false),
+  getQueuePausedReason: vi.fn(() => undefined),
 }))
 vi.mock('@/stores/session/session-settings', () => ({
   getSessionSettings: vi.fn(),
@@ -233,6 +235,22 @@ describe('maybeAutoReviewAfterGeneration', () => {
     wireSession()
     vi.mocked(hasQueuedWork).mockReturnValue(true)
     expect(await maybeAutoReviewAfterGeneration('s1')).toEqual({ triggered: false, reason: 'queued' })
+  })
+
+  it('reads the queued gate from the main host when its client is present', async () => {
+    wireSession()
+    const invoke = vi.fn(async (channel: string) => {
+      expect(channel).toBe(BASIC_CHAT_RUNS.readQueue)
+      return { entries: [{ kind: 'message', id: 'm1', createdAt: 1, text: 'queued', commandId: 'm1' }] }
+    })
+    vi.stubGlobal('electronAPI', { mainInferenceScheduling: true, invoke })
+    try {
+      expect(await maybeAutoReviewAfterGeneration('s1')).toEqual({ triggered: false, reason: 'queued' })
+      expect(invoke).toHaveBeenCalledWith(BASIC_CHAT_RUNS.readQueue, 's1')
+      expect(hasQueuedWork).not.toHaveBeenCalled()
+    } finally {
+      vi.unstubAllGlobals()
+    }
   })
 
   it('reports onPartUpdate through the shared part upsert', async () => {

@@ -13,23 +13,16 @@ import {
 } from '@tabler/icons-react'
 import { memo, useEffect, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
-import { useStore } from 'zustand'
 import { AppTooltip as Tooltip } from '@/components/ui/tooltip'
+import { useQueueProjection, type QueueProjectionActions } from '@/hooks/useQueueProjection'
 import { cn } from '@/lib/utils'
 import { useSessionAgentMode } from '@/stores/session/agent-mode'
 import {
-  clearPendingQueuedMessages,
   isSteerableQueuedMessage,
   MAX_QUEUED_MESSAGES,
-  messageQueueStore,
   type QueuedCompactionRequest,
   type QueuedUserMessage,
   type QueuePausedReason,
-  removeQueuedMessage,
-  requestSteerQueuedMessage,
-  resumeQueueAndDrain,
-  updateQueuedMessageText,
-  wakeQueuedUserMessages,
 } from '@/stores/session/message-queue'
 import { ScalableIcon } from '../common/ScalableIcon'
 
@@ -65,15 +58,15 @@ function getPausedLabel(reason: QueuePausedReason, t: (key: string) => string): 
 }
 
 interface QueuedItemRowProps {
-  sessionId: string
   item: QueuedUserMessage
   order: number
   paused: boolean
   /** Mode policy: chat mode drains legacy items but offers no queue-jumping. */
   steeringEnabled: boolean
+  actions: QueueProjectionActions
 }
 
-function QueuedItemRow({ sessionId, item, order, paused, steeringEnabled }: QueuedItemRowProps) {
+function QueuedItemRow({ item, order, paused, steeringEnabled, actions }: QueuedItemRowProps) {
   const { t } = useTranslation()
   const [editing, setEditing] = useState(false)
   const [draft, setDraft] = useState('')
@@ -97,9 +90,9 @@ function QueuedItemRow({ sessionId, item, order, paused, steeringEnabled }: Queu
   const saveEdit = () => {
     const text = draft.trim()
     if (text) {
-      updateQueuedMessageText(sessionId, item.id, text)
+      actions.update(item.id, text)
     } else {
-      removeQueuedMessage(sessionId, item.id)
+      actions.remove(item.id)
     }
     setEditing(false)
   }
@@ -198,7 +191,7 @@ function QueuedItemRow({ sessionId, item, order, paused, steeringEnabled }: Queu
               color="chatbox-brand"
               disabled={!steerable}
               leftSection={<IconArrowUp size={12} />}
-              onClick={() => requestSteerQueuedMessage(sessionId, item.id)}
+              onClick={() => actions.steer(item.id)}
             >
               {t('Send now')}
             </Button>
@@ -223,7 +216,7 @@ function QueuedItemRow({ sessionId, item, order, paused, steeringEnabled }: Queu
             variant="subtle"
             color="gray"
             aria-label={t('Remove queued message') || ''}
-            onClick={() => removeQueuedMessage(sessionId, item.id)}
+            onClick={() => actions.remove(item.id)}
           >
             <IconX size={13} />
           </ActionIcon>
@@ -234,13 +227,13 @@ function QueuedItemRow({ sessionId, item, order, paused, steeringEnabled }: Queu
 }
 
 interface QueuedCompactionRowProps {
-  sessionId: string
   item: QueuedCompactionRequest
   order: number
+  actions: QueueProjectionActions
 }
 
 /** A queued compression: context work, so it offers removal but no steering or editing. */
-function QueuedCompactionRow({ sessionId, item, order }: QueuedCompactionRowProps) {
+function QueuedCompactionRow({ item, order, actions }: QueuedCompactionRowProps) {
   const { t } = useTranslation()
 
   return (
@@ -266,7 +259,7 @@ function QueuedCompactionRow({ sessionId, item, order }: QueuedCompactionRowProp
           variant="subtle"
           color="gray"
           aria-label={t('Remove') || ''}
-          onClick={() => removeQueuedMessage(sessionId, item.id)}
+          onClick={() => actions.remove(item.id)}
         >
           <IconX size={13} />
         </ActionIcon>
@@ -281,8 +274,7 @@ interface QueuedMessagesBarProps {
 
 export const QueuedMessagesBar = memo(function QueuedMessagesBar({ sessionId }: QueuedMessagesBarProps) {
   const { t } = useTranslation()
-  const queue = useStore(messageQueueStore, (state) => state.queues[sessionId])
-  const pausedReason = useStore(messageQueueStore, (state) => state.paused[sessionId])
+  const { items: queue, pausedReason, actions } = useQueueProjection(sessionId)
   // Chat mode still drains items queued before the mode split (drain-only),
   // but never offers queue-jumping — steering is a work-mode capability.
   const agentModeEntry = useSessionAgentMode(sessionId)
@@ -294,8 +286,8 @@ export const QueuedMessagesBar = memo(function QueuedMessagesBar({ sessionId }: 
   // rekicks the drain, so nudge it when the bar appears (no-op while paused,
   // and delivery waits on the generation lock while a reply is streaming).
   useEffect(() => {
-    wakeQueuedUserMessages(sessionId)
-  }, [sessionId])
+    actions.wake()
+  }, [sessionId, actions])
 
   // In-flight items are already being delivered (their reply is streaming);
   // showing them as "will send later" would be misleading.
@@ -357,7 +349,7 @@ export const QueuedMessagesBar = memo(function QueuedMessagesBar({ sessionId }: 
               data-testid={TestId.chat.queuedMessageSendNow}
               size="compact-xs"
               variant="light"
-              onClick={() => resumeQueueAndDrain(sessionId)}
+              onClick={() => actions.resume()}
             >
               {t('Send now')}
             </Button>
@@ -367,7 +359,7 @@ export const QueuedMessagesBar = memo(function QueuedMessagesBar({ sessionId }: 
             size="compact-xs"
             variant="subtle"
             color="gray"
-            onClick={() => clearPendingQueuedMessages(sessionId)}
+            onClick={() => actions.clear()}
           >
             {t('Clear queue')}
           </Button>
@@ -384,15 +376,15 @@ export const QueuedMessagesBar = memo(function QueuedMessagesBar({ sessionId }: 
       >
         {visibleQueue.map((item, index) =>
           item.kind === 'compaction' ? (
-            <QueuedCompactionRow key={item.id} sessionId={sessionId} item={item} order={index + 1} />
+            <QueuedCompactionRow key={item.id} item={item} order={index + 1} actions={actions} />
           ) : (
             <QueuedItemRow
               key={item.id}
-              sessionId={sessionId}
               item={item}
               order={index + 1}
               paused={Boolean(pausedReason)}
               steeringEnabled={steeringEnabled}
+              actions={actions}
             />
           )
         )}

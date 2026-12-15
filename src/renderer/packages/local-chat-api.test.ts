@@ -1,4 +1,4 @@
-import { beforeEach, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 const mocks = vi.hoisted(() => ({
   list: vi.fn(),
   folders: vi.fn(async () => [] as { id: string; name: string }[]),
@@ -23,6 +23,7 @@ const mocks = vi.hoisted(() => ({
   queues: vi.fn(),
   stopAll: vi.fn(),
   webBrowsing: vi.fn(),
+  locks: vi.fn(),
 }))
 vi.mock('@/app/renderer-application', () => ({
   rendererApplication: {
@@ -88,13 +89,9 @@ vi.mock('@/stores/settingsStore', () => ({
 }))
 vi.mock('@/stores/sessionActivityStore', () => ({ isSessionGenerating: mocks.busy }))
 vi.mock('@/stores/session/action-guard', () => ({
-  getSessionLockStateNow: async () => ({
-    generatingReplyCount: 0,
-    anyReplyGenerating: false,
-    compactionRunning: false,
-    awaitingPauseDecision: false,
-  }),
+  getSessionLockStateNow: (...args: unknown[]) => mocks.locks(...args),
 }))
+import { BASIC_CHAT_RUNS } from '@shared/basic-chat-runs'
 import { handleLocalChatCall } from './local-chat-api'
 it('turns a refused transcription connection into an actionable service message, not "Access is denied"', async () => {
   // Field report (phone, Nov 17): with the Docker ASR stopped the page read
@@ -215,6 +212,12 @@ beforeEach(() => {
   mocks.steer.mockReturnValue(true)
   mocks.queues.mockReturnValue({})
   mocks.stopAll.mockResolvedValue(undefined)
+  mocks.locks.mockResolvedValue({
+    generatingReplyCount: 0,
+    anyReplyGenerating: false,
+    compactionRunning: false,
+    awaitingPauseDecision: false,
+  })
   mocks.busy.mockReturnValue(false)
   mocks.live.mockReturnValue(undefined)
   mocks.header.mockResolvedValue({ header: { id: 'chat', name: 'Desktop conversation', type: 'chat' }, revision: 5 })
@@ -535,4 +538,158 @@ it('does not retry a cursor read when the revision did not actually move', async
   const result = await handleLocalChatCall({ action: 'read', chatId: 'chat', cursor: JSON.stringify(cursor), limit: 50 })
   expect(result.status).toBe(409)
   expect(mocks.history).toHaveBeenCalledOnce()
+})
+
+describe('main-host queue routing (multi-client cutover)', () => {
+  afterEach(() => {
+    vi.unstubAllGlobals()
+  })
+
+  function mainHost(handler: (channel: string, payload: any) => unknown) {
+    const invoke = vi.fn(async (channel: string, payload: any) => handler(channel, payload))
+    vi.stubGlobal('window', { electronAPI: { mainInferenceScheduling: true, invoke } })
+    return invoke
+  }
+
+  it('queues a busy web send through the main-host client instead of the renderer store', async () => {
+    mocks.busy.mockReturnValue(true)
+    const invoke = mainHost((channel, payload) => {
+      if (channel === BASIC_CHAT_RUNS.send) return { status: 'queued', entryId: payload.commandId }
+      throw new Error(`unexpected ${channel}`)
+    })
+    const result = await handleLocalChatCall({ action: 'send', chatId: 'busy', content: 'inject this' })
+    expect(result.status).toBe(202)
+    expect(result.body).toMatchObject({ status: 'queued', chatId: 'busy' })
+    expect(invoke).toHaveBeenCalledWith(
+      BASIC_CHAT_RUNS.send,
+      expect.objectContaining({
+        sessionId: 'busy',
+        text: 'inject this',
+        suppressDesktopAutoRead: true,
+        commandId: expect.any(String),
+      })
+    )
+    expect(mocks.enqueue).not.toHaveBeenCalled()
+    expect(mocks.send).not.toHaveBeenCalled()
+  })
+
+  it('detects a main-host-driven turn as busy and queues through the main host', async () => {
+    mocks.busy.mockReturnValue(false)
+    mocks.locks.mockResolvedValueOnce({
+      generatingReplyCount: 1,
+      anyReplyGenerating: true,
+      compactionRunning: false,
+      awaitingPauseDecision: false,
+    })
+    const invoke = mainHost((channel, payload) => {
+      if (channel === BASIC_CHAT_RUNS.send) return { status: 'queued', entryId: payload.commandId }
+      throw new Error(`unexpected ${channel}`)
+    })
+    const result = await handleLocalChatCall({ action: 'send', chatId: 'chat', content: 'during main turn' })
+    expect(result.status).toBe(202)
+    expect(result.body).toMatchObject({ status: 'queued', chatId: 'chat' })
+    expect(invoke).toHaveBeenCalledWith(
+      BASIC_CHAT_RUNS.send,
+      expect.objectContaining({ sessionId: 'chat', text: 'during main turn' })
+    )
+    expect(mocks.enqueue).not.toHaveBeenCalled()
+  })
+
+  it('maps a full main-host queue to 429 without falling back to the renderer queue', async () => {
+    mocks.busy.mockReturnValue(true)
+    mainHost((channel) => {
+      if (channel === BASIC_CHAT_RUNS.send) throw new Error('Chat queue is full')
+      throw new Error(`unexpected ${channel}`)
+    })
+    const result = await handleLocalChatCall({ action: 'send', chatId: 'busy', content: 'x' })
+    expect(result.status).toBe(429)
+    expect(mocks.enqueue).not.toHaveBeenCalled()
+  })
+
+  it('keeps image/voice busy sends on the renderer queue, which still carries their payload', async () => {
+    mocks.busy.mockReturnValue(true)
+    const invoke = mainHost((channel) => {
+      throw new Error(`unexpected ${channel}`)
+    })
+    const png = 'iVBORw0KGgoBAgMEBQY='
+    const result = await handleLocalChatCall({
+      action: 'send',
+      chatId: 'busy',
+      content: 'What is this?',
+      image: { data: png, mime: 'image/png' },
+    })
+    expect(result.status).toBe(202)
+    expect(invoke).not.toHaveBeenCalled()
+    expect(mocks.enqueue).toHaveBeenCalledOnce()
+  })
+
+  it('projects pending main-host queue entries into the read payload', async () => {
+    const invoke = mainHost((channel) => {
+      if (channel === BASIC_CHAT_RUNS.readQueue) {
+        return {
+          entries: [
+            { kind: 'message', id: 'q1', createdAt: 1, text: 'waiting on main host', commandId: 'c1' },
+            { kind: 'message', id: 'q2', createdAt: 2, text: 'delivering now', commandId: 'c2', inFlight: true },
+            { kind: 'compaction', id: 'q3', createdAt: 3 },
+          ],
+        }
+      }
+      throw new Error(`unexpected ${channel}`)
+    })
+    mocks.history.mockResolvedValueOnce({ messages: [], older: null })
+    const result = await handleLocalChatCall({ action: 'read', chatId: 'chat', limit: 50 })
+    expect(result.status).toBe(200)
+    expect(result.body).toMatchObject({ queued: [{ id: 'q1', text: 'waiting on main host' }] })
+    expect(invoke).toHaveBeenCalledWith(BASIC_CHAT_RUNS.readQueue, 'chat')
+    expect(mocks.queues).not.toHaveBeenCalled()
+  })
+
+  it('routes a phone steer request to the first steerable main-host queue entry', async () => {
+    const invoke = mainHost((channel, payload) => {
+      if (channel === BASIC_CHAT_RUNS.readQueue) {
+        return {
+          entries: [
+            { kind: 'compaction', id: 'c1', createdAt: 1 },
+            { kind: 'message', id: 'm1', createdAt: 2, text: 'jump in', commandId: 'm1' },
+            { kind: 'message', id: 'm2', createdAt: 3, text: 'later', commandId: 'm2' },
+          ],
+        }
+      }
+      if (channel === BASIC_CHAT_RUNS.requestSteer) {
+        expect(payload).toEqual({ sessionId: 'chat', entryId: 'm1' })
+        return true
+      }
+      throw new Error(`unexpected ${channel}`)
+    })
+    const result = await handleLocalChatCall({ action: 'steer', chatId: 'chat' })
+    expect(result).toEqual({ status: 200, body: { steered: true } })
+    expect(invoke).toHaveBeenCalledWith(BASIC_CHAT_RUNS.requestSteer, { sessionId: 'chat', entryId: 'm1' })
+    expect(mocks.steer).not.toHaveBeenCalled()
+  })
+
+  it('reports 409 when the main host cannot steer (paused queue or no running host generation)', async () => {
+    const invoke = mainHost((channel) => {
+      if (channel === BASIC_CHAT_RUNS.readQueue) {
+        return {
+          entries: [{ kind: 'message', id: 'm1', createdAt: 2, text: 'jump in', commandId: 'm1' }],
+          pausedReason: 'stopped',
+        }
+      }
+      throw new Error(`unexpected ${channel}`)
+    })
+    const paused = await handleLocalChatCall({ action: 'steer', chatId: 'chat' })
+    expect(paused.status).toBe(409)
+    expect(invoke).not.toHaveBeenCalledWith(BASIC_CHAT_RUNS.requestSteer, expect.anything())
+
+    mainHost((channel) => {
+      if (channel === BASIC_CHAT_RUNS.readQueue) {
+        return { entries: [{ kind: 'message', id: 'm1', createdAt: 2, text: 'jump in', commandId: 'm1' }] }
+      }
+      if (channel === BASIC_CHAT_RUNS.requestSteer) return false
+      throw new Error(`unexpected ${channel}`)
+    })
+    const refused = await handleLocalChatCall({ action: 'steer', chatId: 'chat' })
+    expect(refused.status).toBe(409)
+    expect(mocks.steer).not.toHaveBeenCalled()
+  })
 })

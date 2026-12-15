@@ -21,7 +21,7 @@
 import type { Message, SessionHeader, SessionSettings } from '@shared/types'
 import { getMessageText } from '@shared/utils/message'
 import { rendererApplication } from '@/app/renderer-application'
-import { hasQueuedWork } from '@/stores/session/message-queue'
+import { readQueuedWork } from '../queue-projection'
 import { getSessionSettings } from '@/stores/session/session-settings'
 import { isSessionGenerating } from '@/stores/sessionActivityStore'
 import { getJudgeSessionController, type ExecutorJudgeMode } from './judge-session'
@@ -145,6 +145,7 @@ export async function maybeAutoReviewAfterGeneration(sessionId: string): Promise
     const settings = await getSessionSettings(sessionId, header)
     const controller = getJudgeSessionController(sessionId)
     const key = target ? `${sessionId}:${target.reply.id}` : ''
+    const queued = await readQueuedWork(sessionId)
     const decision = decideAutoReview({
       sessionType: header.type,
       reply: target?.reply ?? null,
@@ -152,7 +153,7 @@ export async function maybeAutoReviewAfterGeneration(sessionId: string): Promise
       judge: settings?.executorJudge,
       controllerRunning: controller.isRunning,
       generating: isSessionGenerating(sessionId),
-      queued: hasQueuedWork(sessionId),
+      queued,
       alreadyReviewed: key !== '' && reviewedMessages.has(key),
     })
     if (!decision.triggered || !target) return decision

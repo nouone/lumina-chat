@@ -19,7 +19,8 @@ import { settingsService } from '@/settings-runtime'
 import { setCompactionUIState } from '@/stores/atoms/compactionAtoms'
 import { getSessionLockStateNow } from '@/stores/session/action-guard'
 import { getSessionAgentModeEntry } from '@/stores/session/agent-mode'
-import { readConversationAnchorId, enqueueCompactionRequest, hasQueuedWork } from '@/stores/session/message-queue'
+import { readConversationAnchorId, enqueueCompactionRequest } from '@/stores/session/message-queue'
+import { readQueuedWork } from '../queue-projection'
 import { getSessionSettings } from '@/stores/session/session-settings'
 import { rendererTokenEstimation } from '../token-estimation/row-history-service'
 import { resolveTokenEstimationPolicy } from '../token-estimation/policy'
@@ -256,8 +257,8 @@ export async function runCompactionWithUIState(
  * Conversation-state checks shared by admission and the locked decision.
  * Generation turn ownership is checked separately before acquiring the lock.
  */
-function canCompressNow(sessionId: string, locks: SessionLockState | null): boolean {
-  if (hasQueuedWork(sessionId)) return false
+async function canCompressNow(sessionId: string, locks: SessionLockState | null): Promise<boolean> {
+  if (await readQueuedWork(sessionId)) return false
   if (!locks) return true
   return !locks.anyReplyGenerating && !locks.compactionRunning && !locks.awaitingPauseDecision
 }
@@ -293,7 +294,7 @@ export async function requestManualCompaction(
   // Accepted submissions can own the generation turn before their placeholder
   // appears. Check ownership only before acquiring our own turn.
   const client = mainBasicChatClient()
-  if ((!client && hasPendingSessionGeneration(sessionId)) || !canCompressNow(sessionId, locks)) {
+  if ((!client && hasPendingSessionGeneration(sessionId)) || !(await canCompressNow(sessionId, locks))) {
     return enqueueManualCompaction(sessionId, request, conversationAnchorId)
   }
 
@@ -332,7 +333,7 @@ async function runAcceptedCompaction(
   return new Promise((resolve, reject) => {
     let started = false
     const action = withSessionGenerationLock(sessionId, async () => {
-      if (!canCompressNow(sessionId, await getSessionLockStateNow(sessionId))) {
+      if (!(await canCompressNow(sessionId, await getSessionLockStateNow(sessionId)))) {
         resolve(enqueueManualCompaction(sessionId, request, conversationAnchorId))
         return
       }

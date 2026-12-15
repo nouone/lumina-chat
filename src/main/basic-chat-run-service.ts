@@ -32,6 +32,8 @@ import type {
   BasicChatInferenceMeter,
   BasicChatInferenceReservation,
   BasicChatQueueEntry,
+  BasicChatQueuePausedReason,
+  BasicChatQueueState,
   BasicChatRead,
   BasicChatRun,
   BasicChatRunMirrorEvent,
@@ -84,6 +86,17 @@ const steerCommandSchema = z
   .object({
     sessionId: sessionIdSchema,
     entryId: z.string().min(1).max(256),
+  })
+  .strict()
+const queueEntryCommandSchema = steerCommandSchema
+const updateQueuedCommandSchema = z
+  .object({
+    sessionId: sessionIdSchema,
+    entryId: z.string().min(1).max(256),
+    text: z
+      .string()
+      .max(100_000)
+      .refine((text) => Boolean(text.trim())),
   })
   .strict()
 const compactionCommandSchema = z
@@ -307,6 +320,74 @@ export class BasicChatRunService {
       }
     )
     return await admission
+  }
+
+  /** The projected client-visible queue snapshot: entries in order and pause reason. */
+  async readQueue(raw: unknown): Promise<BasicChatQueueState> {
+    return this.queuedState(sessionIdSchema.parse(raw))
+  }
+
+  /** Removes one queued entry; the final removal clears the queue's pause state. */
+  async removeQueued(raw: unknown): Promise<BasicChatQueueState> {
+    const command = queueEntryCommandSchema.parse(raw)
+    await this.store.removeQueuedRequest(command.sessionId, command.entryId)
+    const remaining = await this.store.readQueuedRequests(command.sessionId)
+    if (remaining.length === 0) this.resetQueueState(command.sessionId)
+    return this.queuedState(command.sessionId)
+  }
+
+  /** Edit-in-place of a not-yet-delivering queued message; keeps its position. */
+  async updateQueued(raw: unknown): Promise<BasicChatQueueState> {
+    const command = updateQueuedCommandSchema.parse(raw)
+    const entries = await this.store.readQueuedRequests(command.sessionId)
+    const entry = entries.find((candidate) => candidate.id === command.entryId)
+    const replace = this.store.replaceQueuedRequest?.bind(this.store)
+    if (!entry || entry.kind !== 'message' || entry.inFlight || !replace) {
+      return this.queuedState(command.sessionId)
+    }
+    if (entry.text !== command.text) {
+      await replace(command.sessionId, { ...entry, text: command.text })
+    }
+    return this.queuedState(command.sessionId)
+  }
+
+  /** Clear pending entries, leaving an in-flight delivery durable until it confirms. */
+  async clearQueued(raw: unknown): Promise<BasicChatQueueState> {
+    const sessionId = sessionIdSchema.parse(raw)
+    const entries = await this.store.readQueuedRequests(sessionId)
+    for (const entry of entries) {
+      if (!entry.inFlight) await this.store.removeQueuedRequest(sessionId, entry.id)
+    }
+    const remaining = await this.store.readQueuedRequests(sessionId)
+    if (remaining.length === 0) this.resetQueueState(sessionId)
+    return this.queuedState(sessionId)
+  }
+
+  /** "Send now" on a paused queue: release the terminal-state gate and drain again. */
+  async resumeQueue(raw: unknown): Promise<BasicChatQueueState> {
+    const sessionId = sessionIdSchema.parse(raw)
+    this.queuedPaused.delete(sessionId)
+    this.queuedDeliveryAttempts.delete(sessionId)
+    this.queuedForceResume.add(sessionId)
+    this.scheduleDrain(sessionId)
+    return this.queuedState(sessionId)
+  }
+
+  private async queuedState(sessionId: string): Promise<BasicChatQueueState> {
+    const entries = await this.store.readQueuedRequests(sessionId)
+    const pausedReason = this.queuedPaused.get(sessionId)
+    return pausedReason ? { entries, pausedReason } : { entries }
+  }
+
+  private resetQueueState(sessionId: string): void {
+    this.queuedPaused.delete(sessionId)
+    this.queuedDeliveryAttempts.delete(sessionId)
+    this.queuedForceResume.delete(sessionId)
+    const timer = this.queuedDrains.get(sessionId)
+    if (timer) {
+      clearTimeout(timer)
+      this.queuedDrains.delete(sessionId)
+    }
   }
 
   /**
@@ -652,7 +733,16 @@ export class BasicChatRunService {
   // clean counter, which is why the item itself, not the counter, is durable.
   private readonly queuedDeliveryAttempts = new Map<string, number>()
   private readonly queuedDrains = new Map<string, ReturnType<typeof setTimeout>>()
-  private readonly queuedPaused = new Map<string, string>()
+  private readonly queuedPaused = new Map<string, BasicChatQueuePausedReason>()
+  // "Send now" on a paused queue must release the stopped/error/agent-mode gate
+  // once, matching the renderer queue's forceResume flag.
+  private readonly queuedForceResume = new Set<string>()
+
+  private consumeQueuedForceResume(sessionId: string): boolean {
+    if (!this.queuedForceResume.has(sessionId)) return false
+    this.queuedForceResume.delete(sessionId)
+    return true
+  }
 
   private scheduleDrain(sessionId: string, delay = 0): void {
     if (this.queuedDrains.has(sessionId)) return
@@ -707,6 +797,7 @@ export class BasicChatRunService {
     if (remaining.length === 0) {
       this.queuedDeliveryAttempts.delete(sessionId)
       this.queuedPaused.delete(sessionId)
+      this.queuedForceResume.delete(sessionId)
       return
     }
     if (delay !== undefined) this.scheduleDrain(sessionId, delay)
@@ -725,7 +816,11 @@ export class BasicChatRunService {
     sessionId: string,
     entry: Extract<BasicChatQueueEntry, { kind: 'message' }>
   ): Promise<
-    { outcome: 'delivered' } | { outcome: 'stale' } | { outcome: 'discard' } | { outcome: 'deferred' } | { outcome: 'paused'; reason: string }
+    | { outcome: 'delivered' }
+    | { outcome: 'stale' }
+    | { outcome: 'discard' }
+    | { outcome: 'deferred' }
+    | { outcome: 'paused'; reason: BasicChatQueuePausedReason }
   > {
     return withSessionGenerationLock(sessionId, async () => {
       const queued = await this.store.readQueuedRequests(sessionId)
@@ -748,7 +843,7 @@ export class BasicChatRunService {
       // The last assistant row decides the three terminal pause reasons; all
       // three are readable from durable storage, none needs renderer state.
       const lastAssistant = [...read.messages].reverse().find((message) => message.role === 'assistant')
-      if (lastAssistant && !this.queuedPaused.has(sessionId)) {
+      if (lastAssistant && !this.consumeQueuedForceResume(sessionId)) {
         if (lastAssistant.finishReason === 'canceled') return { outcome: 'paused', reason: 'stopped' }
         if (lastAssistant.error !== undefined || lastAssistant.errorCode !== undefined)
           return { outcome: 'paused', reason: 'error' }
