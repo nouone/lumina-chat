@@ -78,6 +78,9 @@ import { parseFile } from './file-parser'
 import { isQuitForInstallRequested } from './installer-command'
 import Locale from './locales'
 import * as mcpIpc from './mcp/ipc-stdio-transport'
+import { McpSecretStore } from './mcp/mcp-secrets'
+import { registerMcpSecretHandlers } from './mcp/mcp-secrets-ipc'
+import { desktopCredentialEncryption } from './desktop-credential-encryption'
 import MenuBuilder from './menu'
 import { registerProviderDiscoveryHandler } from './provider-discovery-ipc'
 import { registerProviderConnectionHandler } from './provider-connection-ipc'
@@ -1158,6 +1161,11 @@ ipcMain.handle('analysticTrackingEvent', (event, dataJson) => {
 ipcMain.handle('getConfig', (event) => {
   return getConfig()
 })
+
+registerMcpSecretHandlers(
+  () => mainWindow?.webContents,
+  new McpSecretStore(app.getPath('userData'), desktopCredentialEncryption)
+)
 
 registerDesktopSettingsHandlers(() => mainWindow?.webContents, desktopSettings, () => {
   try {

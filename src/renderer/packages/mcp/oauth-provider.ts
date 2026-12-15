@@ -1,14 +1,14 @@
-import type { MCPOAuthState } from '@chatbox/core/domain/settings'
 import type {
   OAuthClientMetadata,
   OAuthClientProvider,
   StoredOAuthClientInformation,
   StoredOAuthTokens,
 } from '@modelcontextprotocol/client'
+import type { McpOAuthState } from '@shared/mcp-secrets'
 import { type MCPAuthorizationCallback, OAuthIpcChannels } from '@shared/oauth'
 import { t } from 'i18next'
 import platform from '@/platform'
-import { settingsStore } from '@/stores/settingsStore'
+import { cachedMcpOAuthState, type McpOAuthPatch, writeMcpOAuthPatch } from './secrets'
 
 // Fixed loopback port: it is part of the redirect_uri registered with every authorization server,
 // so changing it invalidates existing dynamic client registrations.
@@ -17,8 +17,9 @@ const REDIRECT_URL = `http://127.0.0.1:${MCP_OAUTH_CALLBACK_PORT}/callback`
 
 /**
  * OAuth client for one MCP server. The SDK drives discovery, dynamic client registration,
- * PKCE and token refresh; this class only persists state per server id and bridges the
- * browser round trip (open the authorization URL, receive the code on the loopback port).
+ * PKCE and token refresh. OAuth state is owned by the main-only secret store (writes go
+ * through service commands that never echo values); this client keeps the values it
+ * wrote for the lifetime of the session and bridges the browser round trip.
  */
 
 export class MCPOAuthProvider implements OAuthClientProvider {
@@ -54,15 +55,12 @@ export class MCPOAuthProvider implements OAuthClientProvider {
     }
   }
 
-  private get stored(): MCPOAuthState | undefined {
-    return settingsStore.getState().mcp.oauth?.[this.serverId]
+  private get stored(): McpOAuthState | undefined {
+    return cachedMcpOAuthState(this.serverId)
   }
 
-  private update(patch: Partial<MCPOAuthState>) {
-    settingsStore.getState().setSettings((draft) => {
-      draft.mcp.oauth ??= {}
-      draft.mcp.oauth[this.serverId] = { ...draft.mcp.oauth[this.serverId], ...patch }
-    })
+  private update(patch: McpOAuthPatch) {
+    writeMcpOAuthPatch(this.serverId, patch)
   }
 
   clientInformation() {
@@ -70,7 +68,7 @@ export class MCPOAuthProvider implements OAuthClientProvider {
   }
 
   saveClientInformation(clientInformation: StoredOAuthClientInformation) {
-    this.update({ clientInformation })
+    this.update({ clientInformation: clientInformation as unknown as Record<string, unknown> })
   }
 
   tokens() {
@@ -78,7 +76,7 @@ export class MCPOAuthProvider implements OAuthClientProvider {
   }
 
   saveTokens(tokens: StoredOAuthTokens) {
-    this.update({ tokens })
+    this.update({ tokens: tokens as unknown as Record<string, unknown> })
   }
 
   codeVerifier() {
@@ -97,14 +95,14 @@ export class MCPOAuthProvider implements OAuthClientProvider {
     if (scope === 'discovery') {
       return
     }
-    const cleared: Partial<MCPOAuthState> =
+    const cleared: McpOAuthPatch =
       scope === 'all'
-        ? { clientInformation: undefined, tokens: undefined, codeVerifier: undefined }
+        ? { clientInformation: null, tokens: null, codeVerifier: null }
         : scope === 'client'
-          ? { clientInformation: undefined }
+          ? { clientInformation: null }
           : scope === 'tokens'
-            ? { tokens: undefined }
-            : { codeVerifier: undefined }
+            ? { tokens: null }
+            : { codeVerifier: null }
     this.update(cleared)
   }
 

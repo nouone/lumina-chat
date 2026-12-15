@@ -11,6 +11,7 @@ import MCPStatus from '@/components/mcp/MCPStatus'
 import { SettingRow, SettingsListItem, SettingsSection } from '@/components/settings/SettingsLayout'
 import { useMCPServerStatus, useToggleMCPServer } from '@/hooks/mcp'
 import { mcpController } from '@/packages/mcp/controller'
+import { deleteMcpSecrets, updateMcpSecrets } from '@/packages/mcp/secrets'
 import type { MCPServerConfig } from '@/packages/mcp/types'
 import { toastError } from '@/packages/toast'
 import platform from '@/platform'
@@ -100,6 +101,11 @@ const CustomServersSection: FC<Props> = (props) => {
         draft.mcp.servers.push(config)
       }
     })
+    void updateMcpSecrets({
+      serverId: config.id,
+      env: config.transport.type === 'stdio' ? (config.transport.env ?? null) : null,
+      headers: config.transport.type === 'http' ? (config.transport.headers ?? null) : null,
+    }).catch((error) => console.error('Failed to update MCP secrets', error))
     mcpController.updateServer(config)
     if (modal?.mode === 'add') {
       toast.success(t('MCP server added'))
@@ -113,8 +119,8 @@ const CustomServersSection: FC<Props> = (props) => {
     }
     setSettings((draft) => {
       draft.mcp.servers = draft.mcp.servers.filter((s) => s.id !== id)
-      delete draft.mcp.oauth?.[id]
     })
+    void deleteMcpSecrets(id).catch((error) => console.error('Failed to delete MCP secrets', error))
     mcpController.stopServer(id)
     setModal(null)
   }

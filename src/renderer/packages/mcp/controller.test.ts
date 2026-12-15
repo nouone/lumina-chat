@@ -6,9 +6,9 @@ import {
 } from '@modelcontextprotocol/client'
 import { asSchema, jsonSchema } from 'ai'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { settingsStore } from '@/stores/settingsStore'
 import { MCPServer, mcpController } from './controller'
 import { IPCStdioTransport } from './ipc-stdio-transport'
+import { MCPOAuthProvider } from './oauth-provider'
 
 interface RecordedRequest {
   url: string
@@ -715,14 +715,13 @@ describe('MCPServer HTTP transport', () => {
   it('falls back to the initialize handshake when the probe is rejected with 401 despite a valid token', async () => {
     const origin = 'https://probe-401.example.com'
     const serverId = 'probe-401-http'
-    settingsStore.getState().setSettings((draft) => {
-      draft.mcp.oauth = {
-        [serverId]: {
-          clientInformation: { client_id: 'chatbox-client' },
-          tokens: { access_token: 'stale-token', refresh_token: 'refresh-1', token_type: 'bearer' },
-        },
-      }
-    })
+    const oauthProvider = new MCPOAuthProvider(serverId, false)
+    oauthProvider.saveClientInformation({ client_id: 'chatbox-client' } as never)
+    oauthProvider.saveTokens({
+      access_token: 'stale-token',
+      refresh_token: 'refresh-1',
+      token_type: 'bearer',
+    } as never)
 
     const requests: RecordedRequest[] = []
     vi.stubGlobal(
@@ -802,12 +801,10 @@ describe('MCPServer HTTP transport', () => {
         'tools/list',
       ])
       expect(requests.some((request) => request.url === `${origin}/token`)).toBe(true)
-      expect(settingsStore.getState().mcp.oauth?.[serverId]?.tokens?.access_token).toBe('fresh-token')
+      expect((oauthProvider.tokens() as { access_token?: string } | undefined)?.access_token).toBe('fresh-token')
       await server.stop()
     } finally {
-      settingsStore.getState().setSettings((draft) => {
-        draft.mcp.oauth = undefined
-      })
+      oauthProvider.invalidateCredentials('all')
     }
   })
 
