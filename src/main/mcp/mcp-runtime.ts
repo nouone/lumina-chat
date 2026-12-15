@@ -1,10 +1,11 @@
-// Slice 7g pass 3: main-owned MCP runtime wiring. Builds effective stdio server
-// configs from durable main settings plus the main-only secret store and keeps
-// the McpService synchronized with them.
+// Slice 7g pass 3: main-owned MCP runtime wiring. Builds effective stdio and
+// HTTP server configs from durable main settings plus the main-only secret
+// store and keeps the McpService synchronized with them.
 
 import type { MCPServerConfig } from '@chatbox/core/mcp'
 import type { Settings } from '@shared/types'
 import type { CredentialEncryption } from '../desktop-credential-store'
+import { mainFetch } from '../main-fetch'
 import { McpSecretStore } from './mcp-secrets'
 import { McpService, type McpStatusEvent } from './mcp-service'
 
@@ -13,7 +14,11 @@ interface StoredSecrets {
   headers?: Record<string, string>
 }
 
-/** Effective main-owned stdio MCP configs: metadata from durable settings, env from the secret store. */
+/**
+ * Effective main-owned MCP configs: metadata from durable settings, stdio env
+ * and HTTP headers from the secret store only. Values committed in renderer
+ * settings are never passed to a transport.
+ */
 export function mainMcpServerConfigs(
   settings: Settings,
   readSecrets: (serverId: string) => StoredSecrets | undefined
@@ -21,20 +26,36 @@ export function mainMcpServerConfigs(
   const servers = settings.mcp?.servers ?? []
   const configs: MCPServerConfig[] = []
   for (const server of servers) {
-    if (!server.enabled || server.transport.type !== 'stdio') continue
+    if (!server.enabled) continue
     const stored = readSecrets(server.id)
-    configs.push({
-      id: server.id,
-      name: server.name,
-      enabled: true,
-      ...(server.protocolMode ? { protocolMode: server.protocolMode } : {}),
-      transport: {
-        type: 'stdio',
-        command: server.transport.command,
-        args: server.transport.args,
-        ...(stored?.env && Object.keys(stored.env).length > 0 ? { env: stored.env } : {}),
-      },
-    })
+    if (server.transport.type === 'stdio') {
+      configs.push({
+        id: server.id,
+        name: server.name,
+        enabled: true,
+        ...(server.protocolMode ? { protocolMode: server.protocolMode } : {}),
+        transport: {
+          type: 'stdio',
+          command: server.transport.command,
+          args: server.transport.args,
+          ...(stored?.env && Object.keys(stored.env).length > 0 ? { env: stored.env } : {}),
+        },
+      })
+      continue
+    }
+    if (server.transport.type === 'http') {
+      configs.push({
+        id: server.id,
+        name: server.name,
+        enabled: true,
+        ...(server.protocolMode ? { protocolMode: server.protocolMode } : {}),
+        transport: {
+          type: 'http',
+          url: server.transport.url,
+          ...(stored?.headers && Object.keys(stored.headers).length > 0 ? { headers: stored.headers } : {}),
+        },
+      })
+    }
   }
   return configs
 }
@@ -55,6 +76,8 @@ export function createMainMcpRuntime(options: {
   const secretStore = options.secretStore ?? new McpSecretStore(options.userDataDir, options.encryption)
   const service = new McpService({
     ...(options.onStatus ? { onStatus: options.onStatus } : {}),
+    // HTTP transports use the main-process fetch (origin-restricted per server).
+    fetch: mainFetch,
     secretRevision: (serverId) => secretStore.get(serverId).revision,
   })
   let applied = new Map<string, string>()

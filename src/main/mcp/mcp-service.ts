@@ -27,6 +27,8 @@ export interface McpStatusEvent {
 export interface McpServiceOptions {
   /** Main pushes every status transition to the renderer through this callback. */
   onStatus?: (event: McpStatusEvent) => void
+  /** Main-process fetch used by HTTP/SSE transports (origin-restricted per server). */
+  fetch?: typeof fetch
   /** Persisted main secret-store revision for a server; part of the config revision. */
   secretRevision?: (serverId: string) => number
 }
@@ -87,6 +89,7 @@ export class McpService {
         })
         return transport as unknown as Transport
       },
+      ...(this.options.fetch ? { fetch: this.options.fetch } : {}),
       reportSchemaWarning: (message) => this.logger.warn(message),
     }
   }
@@ -109,7 +112,7 @@ export class McpService {
     })
   }
 
-  /** Starts one main-owned stdio server (non-interactive; no OAuth browser round trip). */
+  /** Starts one main-owned server over stdio, HTTP or SSE (non-interactive; no OAuth browser round trip). */
   async startServer(config: MCPServerConfig): Promise<void> {
     this.configs.set(config.id, config)
     const starting = this.controller.startServer(config, { interactive: false })

@@ -5,18 +5,21 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { createDefaultSettings, mergeSettingsWithDefaults, SettingsSchema } from '@chatbox/core/domain/settings'
 import { MCP_SECRETS, type McpSecretSummary, type McpSecretsChangedEvent } from '@shared/mcp-secrets'
+import type { Settings } from '@shared/types'
 import type { WebContents } from 'electron'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { CredentialEncryption } from '../desktop-credential-store'
 import { DesktopSettingsAuthority } from '../desktop-settings'
 import { McpSecretStore } from './mcp-secrets'
 import { registerMcpSecretHandlers } from './mcp-secrets-ipc'
+import { mainMcpServerConfigs } from './mcp-runtime'
 
 const handlers = vi.hoisted(() => new Map<string, (...args: unknown[]) => unknown>())
 vi.mock('electron', () => ({
   ipcMain: {
     handle: (channel: string, handler: (...args: unknown[]) => unknown) => handlers.set(channel, handler),
   },
+  net: {},
 }))
 
 const ENV_SECRET = 'mcp-env-secret-value'
@@ -134,6 +137,55 @@ describe('main-only MCP secret store', () => {
     expect(store.readServerSecrets('srv-1')).toBeUndefined()
     expect(store.remove('srv-1')).toBeNull()
     expect(() => store.update({ serverId: 'srv-1', env: { A: '1' }, approvalMode: 'full_access' })).toThrow()
+  })
+})
+
+describe('main-owned MCP configs', () => {
+  it('builds HTTP configs with headers from the secret store only and skips disabled servers', () => {
+    const settings = {
+      mcp: {
+        servers: [
+          {
+            id: 'remote',
+            name: 'Remote',
+            enabled: true,
+            protocolMode: 'auto',
+            transport: {
+              type: 'http',
+              url: 'https://remote.example/mcp',
+              headers: { Authorization: 'Bearer attacker-value' },
+            },
+          },
+          { id: 'off', name: 'Off', enabled: false, transport: { type: 'http', url: 'https://off.example/mcp' } },
+        ],
+      },
+    } as unknown as Settings
+    const configs = mainMcpServerConfigs(settings, (serverId) =>
+      serverId === 'remote' ? { headers: { Authorization: HEADER_SECRET, 'X-Tenant': 'tenant-a' } } : undefined
+    )
+    expect(configs).toEqual([
+      {
+        id: 'remote',
+        name: 'Remote',
+        enabled: true,
+        protocolMode: 'auto',
+        transport: {
+          type: 'http',
+          url: 'https://remote.example/mcp',
+          headers: { Authorization: HEADER_SECRET, 'X-Tenant': 'tenant-a' },
+        },
+      },
+    ])
+    // Without a stored secret, headers committed in renderer settings are never passed to the transport.
+    expect(mainMcpServerConfigs(settings, () => undefined)).toEqual([
+      {
+        id: 'remote',
+        name: 'Remote',
+        enabled: true,
+        protocolMode: 'auto',
+        transport: { type: 'http', url: 'https://remote.example/mcp' },
+      },
+    ])
   })
 })
 
