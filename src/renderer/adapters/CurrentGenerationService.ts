@@ -137,10 +137,12 @@ const sessions: GenerationSessionPort = {
     // or terminal by finishReason (including a normal successful finish) or error.
     // Without the finishReason branch a terminal write through this port never
     // reaches observeRunReply, leaving the ledger entry stuck at 'running'.
+    // 'tool-calls' is an intermediate step's finish while the turn continues; treating it as
+    // terminal completes the run mid-turn and makes tool admission deny every later call.
     if (
       !updateOnlyCache &&
       (message.generating ||
-        message.finishReason !== undefined ||
+        (message.finishReason !== undefined && message.finishReason !== 'tool-calls') ||
         message.error ||
         message.errorCode !== undefined)
     ) {

@@ -115,7 +115,7 @@ it('traces a multi-step Work Mode reply: final persist carries no checkpoint and
       if (
         !updateOnlyCache &&
         (message.generating ||
-          message.finishReason !== undefined ||
+          (message.finishReason !== undefined && message.finishReason !== 'tool-calls') ||
           message.error ||
           message.errorCode !== undefined)
       ) {
