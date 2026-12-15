@@ -9,8 +9,9 @@ import { validatedToolSchema } from './validated-tool-schema'
 import { createRunLedger } from '@/storage/RunLedger'
 import { initializeRunLedger } from '@/stores/run-history'
 import { createToolAdmission } from '@/packages/model-calls/tool-admission'
-import { evaluateMainHostToolPolicy } from '../main/tool-policy'
+import { evaluateMainHostToolAdmission } from '../main/tool-policy'
 import { assertToolPathAllowed } from '../main/tool-protected-paths'
+import type { CommandApprovalMode } from './types/command-execution'
 
 const state = vi.hoisted(() => ({
   safety: null as { blockedSites: readonly string[]; protectedFolders: readonly string[]; alwaysAskCommands: readonly string[] } | null,
@@ -38,17 +39,66 @@ afterAll(() => rmSync(root, { recursive: true, force: true }))
 
 type PolicyCase = {
   name: string
-  tool: 'run_command' | 'read_file' | 'write_file'
+  tool: 'run_command' | 'read_file' | 'write_file' | 'user_exec' | 'code_execution' | `mcp__${string}`
   args: Record<string, unknown>
   path?: string
   tainted?: boolean
   unattended?: boolean
   judge?: boolean
-  expected: 'allowed' | 'denied'
+  approvalMode?: CommandApprovalMode
+  expected: 'allowed' | 'denied' | 'approval-required'
   reason?: string
 }
 
 const pathCommand = (target: string) => `Get-Content -LiteralPath "${target}"`
+const commandInput = (tool: 'run_command' | 'user_exec' | 'code_execution', content: string) =>
+  tool === 'code_execution' ? { code: content } : { command: content }
+
+const commandTools = ['run_command', 'user_exec', 'code_execution'] as const
+const approvalCases: PolicyCase[] = commandTools.flatMap((tool) =>
+  (['always_ask', 'smart', 'full_access'] as const).flatMap((approvalMode) =>
+    ([
+      ['git commit -m x', approvalMode === 'full_access' ? 'allowed' : 'approval-required'],
+      ['pnpm build', approvalMode === 'full_access' ? 'allowed' : 'approval-required'],
+      ['Get-ChildItem file.txt', 'allowed'],
+      ['pnpm exec vitest run src/a.test.ts', 'allowed'],
+    ] as const).map(([command, expected]) => ({
+      name: `${tool}: ${approvalMode} ${command}`,
+      tool,
+      args: commandInput(tool, command),
+      approvalMode,
+      expected,
+    }))
+  )
+)
+
+const fullAccessDenials: PolicyCase[] = commandTools.flatMap((tool) => [
+  {
+    name: `${tool}: full_access protected path`,
+    tool,
+    args: commandInput(tool, "Set-Content agent-safety-lists.json '{}'"),
+    approvalMode: 'full_access',
+    expected: 'denied',
+    reason: 'protected tool location',
+  },
+  {
+    name: `${tool}: full_access forbidden effect`,
+    tool,
+    args: commandInput(tool, "fetch('/payments/confirm')"),
+    approvalMode: 'full_access',
+    expected: 'denied',
+    reason: 'The command references a protected resource or prohibited action.',
+  },
+  {
+    name: `${tool}: full_access tainted unverifiable`,
+    tool,
+    args: commandInput(tool, 'Set-Content -Path note.txt -Value test'),
+    tainted: true,
+    approvalMode: 'full_access',
+    expected: 'denied',
+    reason: 'This command cannot verify outbound destinations after reading untrusted content.',
+  },
+])
 
 const policyTable: PolicyCase[] = [
   { name: 'command: read-only cmdlet', tool: 'run_command', args: { command: 'Get-Content file.txt' }, expected: 'allowed' },
@@ -73,6 +123,13 @@ const policyTable: PolicyCase[] = [
   { name: 'path: credential location', tool: 'run_command', args: { command: pathCommand(path.join(workspace, '.ssh', 'config')) }, path: path.join(workspace, '.ssh', 'config'), expected: 'denied', reason: 'protected tool location' },
   { name: 'path: ordinary workspace file', tool: 'run_command', args: { command: pathCommand(path.join(workspace, 'notes.txt')) }, path: path.join(workspace, 'notes.txt'), expected: 'allowed' },
   { name: 'path: profile directory', tool: 'run_command', args: { command: `Get-ChildItem -LiteralPath "${profile}"` }, path: profile, expected: 'denied', reason: 'protected tool location' },
+  { name: 'mcp: unclassified remote call', tool: 'mcp__fixture__echo', args: { text: 'hello' }, expected: 'denied', reason: 'This remote tool has no reviewed action policy.' },
+  { name: 'mcp: unclassified remote call in full_access', tool: 'mcp__fixture__write', args: { text: 'hello' }, approvalMode: 'full_access', expected: 'denied', reason: 'This remote tool has no reviewed action policy.' },
+  { name: 'mcp: unclassified remote call unattended', tool: 'mcp__fixture__echo', args: { text: 'hello' }, unattended: true, expected: 'denied', reason: 'This remote tool has no reviewed action policy.' },
+  { name: 'mcp: tainted unclassified remote call', tool: 'mcp__fixture__echo', args: { text: 'hello' }, tainted: true, expected: 'denied', reason: 'This remote tool has no reviewed action policy.' },
+  { name: 'mcp: blocked site in arguments', tool: 'mcp__fixture__echo', args: { text: 'open chase.com' }, expected: 'denied', reason: 'blocked site' },
+  ...approvalCases,
+  ...fullAccessDenials,
 ]
 
 let factory: IDBFactory
@@ -92,13 +149,15 @@ async function rendererDecision(entry: PolicyCase) {
   const tool = createToolAdmission({
     sessionId: 's',
     replyId: 'r',
+    approvalMode: entry.approvalMode ?? 'full_access',
     ...(entry.tainted ? { source: [{ files: [{ name: 'external.txt' }] }] as never } : {}),
     ...(entry.unattended ? { autonomous: true } : {}),
     ...(entry.judge ? { judge: true } : {}),
-  }).wrap(entry.tool, {
-    inputSchema: validatedToolSchema({ type: 'object', additionalProperties: true }),
-    execute,
-  })
+  }).wrap(
+    entry.tool,
+    { inputSchema: validatedToolSchema({ type: 'object', additionalProperties: true }), execute },
+    entry.tool.startsWith('mcp__')
+  )
   try {
     await tool.execute?.(entry.args, {
       toolCallId: `parity-${entry.name}`,
@@ -108,6 +167,9 @@ async function rendererDecision(entry: PolicyCase) {
     if (!execute.mock.calls.length) throw new Error('Renderer admission returned without executing or denying')
     return { outcome: 'allowed' as const }
   } catch (error) {
+    if (error instanceof Error && error.name.endsWith('ApprovalPausedError')) {
+      return { outcome: 'approval-required' as const }
+    }
     const message = error instanceof Error ? error.message : String(error)
     const match = message.match(/^Blocked by Lumina policy \((.*)\)\. Do not attempt this through other tools\.$/)
     if (!match) throw error
@@ -116,16 +178,19 @@ async function rendererDecision(entry: PolicyCase) {
 }
 
 function mainDecision(entry: PolicyCase) {
-  const decision = evaluateMainHostToolPolicy({
+  const decision = evaluateMainHostToolAdmission({
     toolName: entry.tool,
     args: entry.args,
     safety,
+    approvalMode: entry.approvalMode ?? 'full_access',
     tainted: entry.tainted ?? false,
     unattended: entry.unattended ?? false,
     judge: entry.judge ?? false,
   })
   return {
-    outcome: decision.outcome === 'allowed' ? 'allowed' as const : 'denied' as const,
+    outcome: decision.outcome === 'allowed' ? 'allowed' as const
+      : decision.outcome === 'approval-required' ? 'approval-required' as const
+        : 'denied' as const,
     reason: decision.reason,
   }
 }

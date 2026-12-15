@@ -147,6 +147,85 @@ it('lets local test and git commands run after reading untrusted content, but no
   expect(execute).toHaveBeenCalledTimes(2)
 })
 
+const commandInput = (toolName: 'run_command' | 'user_exec' | 'code_execution', content: string) =>
+  toolName === 'code_execution' ? { code: content } : { command: content }
+
+async function attemptAdmission(
+  toolName: string,
+  input: Record<string, unknown>,
+  options: { approvalMode: 'always_ask' | 'smart' | 'full_access'; tainted?: boolean }
+) {
+  const execute = vi.fn().mockResolvedValue({ ok: true })
+  const tool = createToolAdmission({
+    ...context,
+    approvalMode: options.approvalMode,
+    ...(options.tainted ? { source: [{ files: [{ name: 'external.txt' }] }] as never } : {}),
+  }).wrap(toolName, {
+    inputSchema: validatedToolSchema({ type: 'object', additionalProperties: true }),
+    execute,
+  })
+  try {
+    await tool.execute?.(input, call)
+    return execute.mock.calls.length ? 'allowed' : 'not-executed'
+  } catch (error) {
+    if (error instanceof Error && error.name.endsWith('ApprovalPausedError')) return 'approval-required'
+    const message = error instanceof Error ? error.message : String(error)
+    const match = message.match(/^Blocked by Lumina policy \((.*)\)\. Do not attempt this through other tools\.$/)
+    if (match) return `denied: ${match[1]}`
+    throw error
+  }
+}
+
+const approvalMatrix = (['run_command', 'user_exec', 'code_execution'] as const).flatMap((toolName) =>
+  (['always_ask', 'smart', 'full_access'] as const).flatMap((approvalMode) =>
+    ([
+      ['git commit -m x', approvalMode === 'full_access' ? 'allowed' : 'approval-required'],
+      ['pnpm build', approvalMode === 'full_access' ? 'allowed' : 'approval-required'],
+      ['Get-ChildItem file.txt', 'allowed'],
+      ['pnpm exec vitest run src/a.test.ts', 'allowed'],
+    ] as const).map(([command, expected]) => ({
+      toolName,
+      approvalMode,
+      input: commandInput(toolName, command),
+      expected,
+    }))
+  )
+)
+
+it.each(approvalMatrix)('$toolName in $approvalMode handles $input', async ({ toolName, approvalMode, input, expected }) => {
+  await expect(attemptAdmission(toolName, input, { approvalMode })).resolves.toBe(expected)
+})
+
+const fullAccessDenials = (['run_command', 'user_exec', 'code_execution'] as const).flatMap((toolName) => [
+  {
+    toolName,
+    name: 'protected path',
+    input: commandInput(toolName, "Set-Content agent-safety-lists.json '{}'"),
+    tainted: false,
+    reason: 'protected tool location',
+  },
+  {
+    toolName,
+    name: 'forbidden-effect command',
+    input: commandInput(toolName, "fetch('/payments/confirm')"),
+    tainted: false,
+    reason: 'The command references a protected resource or prohibited action',
+  },
+  {
+    toolName,
+    name: 'tainted unverifiable call',
+    input: commandInput(toolName, 'Set-Content -Path note.txt -Value test'),
+    tainted: true,
+    reason: 'This command cannot verify outbound destinations after reading untrusted content'
+  },
+])
+
+it.each(fullAccessDenials)('full_access still denies a $name for $toolName', async ({ toolName, input, tainted, reason }) => {
+  await expect(attemptAdmission(toolName, input, { approvalMode: 'full_access', tainted })).resolves.toBe(
+    `denied: ${reason}`
+  )
+})
+
 it.each([
   ['not-serializable', 10n, undefined],
   ['result-too-large', 'x'.repeat(2_000_001), undefined],

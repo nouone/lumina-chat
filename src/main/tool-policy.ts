@@ -1,12 +1,10 @@
+import { isMcpToolName } from '@shared/main-host-tools'
 import type { SafetyLists } from '@shared/safety-lists'
 import type { ToolActionClass } from '@shared/tool-admission'
 import {
   classifyRunCommandReadOnly,
-  classifyVitestRunCommand,
   evaluateToolCallPolicy,
-  isCommandAutoApprovable,
   mentionsProtectedToolResource,
-  requiresCommandApproval,
   type ToolPolicyDecision,
 } from '@shared/tool-policy'
 import type { CommandApprovalMode } from '@shared/types/command-execution'
@@ -28,6 +26,7 @@ export function classifyMainHostToolAction(toolName: string, args: Record<string
   if (toolName === 'run_command') {
     return typeof args.command === 'string' && classifyRunCommandReadOnly(args.command).allowed ? 'read' : 'unverifiable'
   }
+  if (toolName === 'user_exec' || toolName === 'code_execution') return 'unverifiable'
   if (MAIN_HOST_WRITE_TOOLS.has(toolName)) return 'reversible-write'
   if (MAIN_HOST_READ_TOOLS.has(toolName)) return 'read'
   return undefined
@@ -41,6 +40,7 @@ export function evaluateMainHostToolPolicy(input: {
   unattended?: boolean
   judge?: boolean
   approved?: boolean
+  approvalMode?: CommandApprovalMode
 }): ToolPolicyDecision {
   const actionClass = classifyMainHostToolAction(input.toolName, input.args)
   // File tools address their target through a path argument, which the shared
@@ -60,20 +60,21 @@ export function evaluateMainHostToolPolicy(input: {
     toolName: input.toolName,
     args: input.args,
     ...(actionClass === undefined ? {} : { actionClass }),
+    // MCP tools get no reviewed action class: the shared remote-tool deny rule applies.
+    ...(isMcpToolName(input.toolName) ? { unclassified: true } : {}),
     safety: input.safety,
     tainted: input.tainted ?? false,
     unattended: input.unattended ?? false,
     judge: input.judge ?? false,
     approved: input.approved ?? false,
+    ...(input.approvalMode === undefined ? {} : { approvalMode: input.approvalMode }),
   })
 }
 
 /**
- * Main-host admission: the shared policy decision plus the session's approval
- * mode for commands that are not an admitted read. Like the renderer, only
- * read-only commands and vitest runs skip the prompt (and never when listed
- * in alwaysAsk); the local-only tier only exempts the taint rule. The
- * renderer never supplies the mode, the approved flag or safety lists here.
+ * Main-host admission: the shared policy decision, including the session's
+ * approval mode. The protected-resource, forbidden-effect, blocked-site and
+ * taint checks apply in every mode.
  */
 export function evaluateMainHostToolAdmission(input: {
   toolName: string
@@ -85,20 +86,5 @@ export function evaluateMainHostToolAdmission(input: {
   judge?: boolean
   approved?: boolean
 }): ToolPolicyDecision {
-  const decision = evaluateMainHostToolPolicy(input)
-  if (decision.outcome !== 'allowed' || input.approved === true) return decision
-  if (input.toolName !== 'run_command') return decision
-  const command = typeof input.args.command === 'string' ? input.args.command : undefined
-  if (command === undefined) return decision
-  if (input.approvalMode === 'full_access') return decision
-  const admittedRead =
-    !requiresCommandApproval(command, input.safety.alwaysAskCommands) &&
-    (classifyRunCommandReadOnly(command).allowed || classifyVitestRunCommand(command).allowed)
-  if (admittedRead) return decision
-  if (input.approvalMode === 'smart' && isCommandAutoApprovable(command)) return decision
-  return {
-    ...decision,
-    outcome: 'approval-required',
-    reason: 'Explicit approval is required for this command.',
-  }
+  return evaluateMainHostToolPolicy(input)
 }

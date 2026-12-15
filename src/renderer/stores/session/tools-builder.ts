@@ -346,11 +346,11 @@ export async function buildToolsForSession(
   options: BuildToolsOptions
 ): Promise<BuildToolsResult> {
   const { webBrowsing, knowledgeBase, messages, agentMode, codeExecution, commandExecution } = options
-  const admission = createToolAdmission({ sessionId: options.sessionId, replyId: options.runReplyId,
+  const commandApprovalMode = resolveCommandApprovalMode(options.sessionSettings ?? {})
+  const admission = createToolAdmission({ sessionId: options.sessionId, replyId: options.runReplyId, approvalMode: commandApprovalMode,
     source: options.runSourceMessages, autonomous: options.sessionSettings?.executorJudge?.mode === 'autonomous' })
   const agentToolContractVersion = options.agentToolContractVersion ?? 1
   const legacyCommandTools = agentToolContractVersion === 1
-  const commandApprovalMode = resolveCommandApprovalMode(options.sessionSettings ?? {})
 
   // Agent mode tools require model to support the 'agent' scope.
   // Models with weak function calling (e.g. DeepSeek V3/R1) return false here,

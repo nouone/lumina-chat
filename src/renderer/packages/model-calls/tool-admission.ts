@@ -7,6 +7,7 @@ import { initializeRunLedger, runHistoryEnabled } from '@/stores/run-history'
 import { UserExecApprovalPausedError } from '@/packages/user-exec-approval'
 import { ToolPolicyError, type ToolActionClass, type ToolAdmissionDecision } from '@shared/tool-admission'
 import type { Message } from '@shared/types'
+import type { CommandApprovalMode } from '@shared/types/command-execution'
 import {
   classifyRunCommandReadOnly,
   evaluateToolCallPolicy,
@@ -33,6 +34,7 @@ type AdmissionContext = {
   source?: readonly Message[]
   autonomous?: boolean
   judge?: boolean
+  approvalMode?: CommandApprovalMode
 }
 
 function classify(name: string, args: Record<string, unknown>): ToolActionClass | undefined {
@@ -138,6 +140,7 @@ export function createToolAdmission(context: AdmissionContext) {
           unattended: Boolean(context.autonomous || run.origin === 'autonomous' || run.origin === 'scheduled'),
           judge: context.judge === true,
           approved,
+          ...(context.approvalMode === undefined ? {} : { approvalMode: context.approvalMode }),
         })
         actionClass = policy.actionClass
         if (policy.outcome === 'denied') return deny(policy.reason ?? '')

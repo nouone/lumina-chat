@@ -14,6 +14,7 @@
 
 import { SAFETY_SETTINGS_FILE, type SafetyLists } from './safety-lists'
 import type { ToolActionClass } from './tool-admission'
+import type { CommandApprovalMode } from './types/command-execution'
 
 // ── Command classifier ──────────────────────────────────────────────
 
@@ -1085,6 +1086,8 @@ export function isTaintDenied(input: {
   return input.tainted && input.actionClass === 'unverifiable' && input.toolName !== 'browser' && !input.localOnly
 }
 
+export const UNCLASSIFIED_REMOTE_TOOL_DENY_REASON = 'This remote tool has no reviewed action policy.'
+
 export type ToolPolicyOutcome = 'allowed' | 'denied' | 'approval-required'
 
 export interface ToolPolicyDecision {
@@ -1104,6 +1107,7 @@ export interface ToolPolicyEvaluationInput {
   unattended: boolean
   judge: boolean
   approved: boolean
+  approvalMode?: CommandApprovalMode
 }
 
 /**
@@ -1126,7 +1130,7 @@ export function evaluateToolCallPolicy(input: ToolPolicyEvaluationInput): ToolPo
   if (safety && mentionsBlockedSite(typeof source === 'string' ? source + '\n' + JSON.stringify(args) : JSON.stringify(args), safety.blockedSites)) {
     return decision('denied', 'blocked site')
   }
-  if (input.unclassified) return decision('denied', 'This remote tool has no reviewed action policy.')
+  if (input.unclassified) return decision('denied', UNCLASSIFIED_REMOTE_TOOL_DENY_REASON)
   if (!input.actionClass) return decision('denied', 'This tool has no reviewed action policy.')
   actionClass = toolName === 'run_command' && typeof command === 'string' && safety &&
     requiresCommandApproval(command, safety.alwaysAskCommands) ? 'unverifiable' : input.actionClass
@@ -1154,8 +1158,20 @@ export function evaluateToolCallPolicy(input: ToolPolicyEvaluationInput): ToolPo
   if (actionClass === 'irreversible-external' && !((toolName === 'chatbox_cli' && !input.tainted) || (toolName === 'browser' && args.command === 'upload'))) {
     return decision('denied', 'This action has no deterministically verified destination and approval contract.', localOnly)
   }
-  if (actionClass === 'unverifiable' && ['code_execution', 'user_exec'].includes(toolName) && !input.approved) {
-    return decision('approval-required', 'Explicit approval is required for this command.', localOnly)
+  if (!input.approved && (toolName === 'run_command' || toolName === 'user_exec' || toolName === 'code_execution')) {
+    if (input.approvalMode === undefined) {
+      // Legacy callers without a mode keep the previous per-tool behavior.
+      if (toolName !== 'run_command') {
+        return decision('approval-required', 'Explicit approval is required for this command.', localOnly)
+      }
+    } else if (input.approvalMode !== 'full_access') {
+      const admittedRead = typeof source === 'string' && safety !== undefined &&
+        !requiresCommandApproval(source, safety.alwaysAskCommands) &&
+        (classifyRunCommandReadOnly(source).allowed || classifyVitestRunCommand(source).allowed)
+      if (!admittedRead && !(input.approvalMode === 'smart' && typeof source === 'string' && isCommandAutoApprovable(source))) {
+        return decision('approval-required', 'Explicit approval is required for this command.', localOnly)
+      }
+    }
   }
   return decision('allowed', undefined, localOnly)
 }
