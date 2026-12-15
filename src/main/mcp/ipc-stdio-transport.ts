@@ -2,24 +2,10 @@
 
 import { StdioClientTransport, type StdioServerParameters } from '@modelcontextprotocol/sdk/client/stdio.js'
 import type { JSONRPCMessage } from '@modelcontextprotocol/sdk/types.js'
-import chardet from 'chardet'
 import { ipcMain } from 'electron'
-import iconv from 'iconv-lite'
-import { isEmpty } from 'lodash'
 import { v4 as uuidv4 } from 'uuid'
 import { getLogger } from '../util'
-import { shellEnv } from './shell-env'
-
-async function enhanceEnv(configEnv?: Record<string, string>) {
-  let env = await shellEnv().catch((err) => {
-    logger.error('shell-env', err)
-    return {}
-  })
-  if (configEnv) {
-    env = { ...env, ...configEnv }
-  }
-  return isEmpty(env) ? undefined : env
-}
+import { attachStderrCapture, enhanceStdioEnv } from './stdio-transport'
 
 const logger = getLogger('mcp:stdio-transport')
 
@@ -44,7 +30,7 @@ ipcMain.handle('mcp:stdio-transport:create', async (event, serverParams: StdioSe
     }
   }
 
-  const env = await enhanceEnv(serverParams.env)
+  const env = await enhanceStdioEnv(serverParams.env)
   const transport = new StdioClientTransport({
     command: serverParams.command,
     args: serverParams.args,
@@ -52,19 +38,13 @@ ipcMain.handle('mcp:stdio-transport:create', async (event, serverParams: StdioSe
     stderr: 'pipe',
   })
 
-  let stderrMessage = ''
-  transport.stderr?.addListener('data', (data: Buffer) => {
-    const encoding = chardet.detect(new Uint8Array(data))
-    const text = iconv.decode(data, encoding || 'utf-8')
-    logger.debug('mcp stderr', text)
-    stderrMessage += text
-  })
+  const stderrText = attachStderrCapture(transport)
 
   const transportId = uuidv4()
   transport.onclose = () => {
     logger.info('onclose', transportId)
     transport.stderr?.removeAllListeners()
-    postMessage(`mcp:stdio-transport:${transportId}:onclose`, stderrMessage)
+    postMessage(`mcp:stdio-transport:${transportId}:onclose`, stderrText())
     transportMap.delete(transportId)
   }
   transport.onerror = (error) => {
