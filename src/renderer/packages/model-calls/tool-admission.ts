@@ -57,6 +57,15 @@ function classify(name: string, args: Record<string, unknown>): ToolActionClass 
   if (READ_TOOLS.has(name)) return 'read'
 }
 
+/**
+ * An interactive run with no limits that is marked completed while its own reply is still calling tools.
+ * Its tool calls stay journaled and checked; only calls on interrupted, failed, canceled, expired or
+ * budget-stopped runs are refused.
+ */
+function isFinishedInteractive(run: { status: string; origin?: string; limits?: object }) {
+  return run.status === 'completed' && (run.origin ?? 'interactive') === 'interactive' && Object.keys(run.limits ?? {}).length === 0
+}
+
 function toolRecord(value: unknown): Record<string, unknown> {
   return value && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : {}
 }
@@ -84,7 +93,7 @@ export function createToolAdmission(context: AdmissionContext) {
         identifiedRun ??= runs.find((candidate) =>
           candidate.sessionId === context.sessionId && candidate.replyId !== undefined &&
           (context.replyId === undefined ? context.judge : candidate.replyId === context.replyId) &&
-          (context.judge || isRunActive(candidate.status))
+          (context.judge || isRunActive(candidate.status) || isFinishedInteractive(candidate))
         )?.id
         const run = runs.find((candidate) => candidate.id === identifiedRun)
         tainted ||= run?.events.some((event) => event.admission?.taints) ?? false
@@ -99,7 +108,7 @@ export function createToolAdmission(context: AdmissionContext) {
           await record('denied', reason)
           throw new ToolPolicyError(reason)
         }
-        if (!run || (!context.judge && !isRunActive(run.status))) return deny('This tool requires a tracked active run.')
+        if (!run || (!context.judge && !isRunActive(run.status) && !isFinishedInteractive(run))) return deny('This tool requires a tracked active run.')
         const validation = await validateToolValue(tool.inputSchema, input).catch(() => undefined)
         if (!validation?.success) return deny('Invalid tool arguments. The tool was not executed.')
 
@@ -152,7 +161,7 @@ export function createToolAdmission(context: AdmissionContext) {
         // cannot accidentally clear provenance.
         const reservation = await ledger.reserveTool(run.id, {
           tool: name.slice(0, 128), toolCallId: options.toolCallId, actionClass, outcome: 'allowed', taints: readsUntrusted,
-        }, { allowFinishedInteractive: context.judge, resumeApproved: approved })
+        }, { allowFinishedInteractive: context.judge || isFinishedInteractive(run), resumeApproved: approved })
         if (!reservation.allowed) {
           const error = new RunBudgetError(reservation.reason)
           await record('denied', error.message)

@@ -92,6 +92,24 @@ it.each([
   expect(run.events.some(({ admission }) => admission?.tool === name && admission.outcome === 'denied')).toBe(true)
 })
 
+it('keeps an interactive reply\'s tool calls working when its unlimited run is marked completed mid-turn', async () => {
+  const [run] = await ledger.list()
+  await ledger.setStatus(run.id, 'completed')
+  const execute = vi.fn().mockResolvedValue({ ok: true })
+  const tool = createToolAdmission(context).wrap('read_file', { inputSchema, execute })
+  await expect(tool.execute?.({ path: 'note' }, { ...call, toolCallId: 'tool-9' })).resolves.toEqual({ ok: true })
+  expect(execute).toHaveBeenCalledTimes(1)
+})
+
+it('still refuses tool calls on an interrupted run', async () => {
+  const [run] = await ledger.list()
+  await ledger.interruptIfRunning(run.id)
+  const execute = vi.fn().mockResolvedValue({ ok: true })
+  const tool = createToolAdmission(context).wrap('read_file', { inputSchema, execute })
+  await expect(tool.execute?.({ path: 'note' }, call)).rejects.toThrow('tracked active run')
+  expect(execute).not.toHaveBeenCalled()
+})
+
 it('journals Judge reads against an ended run and refuses Judge writes', async () => {
   const [run] = await ledger.list()
   await ledger.setStatus(run.id, 'completed')
