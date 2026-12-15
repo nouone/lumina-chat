@@ -149,6 +149,10 @@ it('shares one provider permit between the renderer adapter and main-host basic 
     )
     next.markTerminated()
     await vi.waitFor(() => expect(enqueue.mock.results[2].value.status().state).toBe('done'))
+    // Cancel the main-host run so its controller is no longer in flight; the
+    // service then reports no active runs even before the generation unwinds.
+    const lingering = (await invoke(BASIC_CHAT_RUNS.read, session.id)) as { runs: { id: string }[] }
+    for (const run of lingering.runs) await invoke(BASIC_CHAT_RUNS.cancel, run.id)
   } finally {
     authority.current = undefined
     rmSync(profile, { recursive: true, force: true })
