@@ -126,7 +126,7 @@ describe('main-host mid-stream steering', () => {
     const send = service.send(queued(session.id, randomUUID(), 'first'))
     await vi.waitFor(async () => {
       const read = await store.read(session.id)
-      expect(read?.messages.some((message) => getMessageText(message).includes('partial '))).toBe(true)
+      expect([...(read?.messages ?? []), ...(read?.session.runs.map((run) => run.reply) ?? [])].some((message) => getMessageText(message).includes('partial '))).toBe(true)
     })
     const steerId = randomUUID()
     await expect(service.send(queued(session.id, steerId, 'please steer'))).resolves.toEqual({
@@ -187,7 +187,7 @@ describe('main-host mid-stream steering', () => {
     const send = service.send(queued(session.id, randomUUID(), 'first'))
     await vi.waitFor(async () => {
       const read = await store.read(session.id)
-      expect(read?.messages.some((message) => getMessageText(message).includes('seg1 '))).toBe(true)
+      expect([...(read?.messages ?? []), ...(read?.session.runs.map((run) => run.reply) ?? [])].some((message) => getMessageText(message).includes('seg1 '))).toBe(true)
     })
     const steerOne = randomUUID()
     const steerTwo = randomUUID()
@@ -198,7 +198,7 @@ describe('main-host mid-stream steering', () => {
     firstGate.resolve()
     await vi.waitFor(async () => {
       const read = await store.read(session.id)
-      expect(read?.messages.some((message) => message.generating === true && getMessageText(message).includes('seg2 '))).toBe(true)
+      expect([...(read?.messages ?? []), ...(read?.session.runs.map((run) => run.reply) ?? [])].some((message) => message.generating === true && getMessageText(message).includes('seg2 '))).toBe(true)
     }, { timeout: 5000 })
     await expect(service.requestSteer({ sessionId: session.id, entryId: steerTwo })).resolves.toBe(true)
 
@@ -256,7 +256,7 @@ describe('main-host mid-stream steering', () => {
     const send = service.send(queued(session.id, randomUUID(), 'first'))
     await vi.waitFor(async () => {
       const read = await store.read(session.id)
-      expect(read?.messages.some((message) => getMessageText(message).includes('a '))).toBe(true)
+      expect([...(read?.messages ?? []), ...(read?.session.runs.map((run) => run.reply) ?? [])].some((message) => getMessageText(message).includes('a '))).toBe(true)
     })
     const steerOne = randomUUID()
     const steerTwo = randomUUID()
@@ -306,7 +306,7 @@ describe('main-host mid-stream steering', () => {
     const send = service.send(queued(session.id, randomUUID(), 'first'))
     await vi.waitFor(async () => {
       const read = await store.read(session.id)
-      expect(read?.messages.some((message) => getMessageText(message).includes('partial '))).toBe(true)
+      expect([...(read?.messages ?? []), ...(read?.session.runs.map((run) => run.reply) ?? [])].some((message) => getMessageText(message).includes('partial '))).toBe(true)
     })
     const steerId = randomUUID()
     await service.send(queued(session.id, steerId, 'wrong fork'))
@@ -361,7 +361,7 @@ describe('main-host mid-stream steering', () => {
     const send = service.send(queued(session.id, randomUUID(), 'first'))
     await vi.waitFor(async () => {
       const read = await store.read(session.id)
-      expect(read?.messages.some((message) => getMessageText(message).includes('first '))).toBe(true)
+      expect([...(read?.messages ?? []), ...(read?.session.runs.map((run) => run.reply) ?? [])].some((message) => getMessageText(message).includes('first '))).toBe(true)
     })
     await service.send(queued(session.id, randomUUID(), 'second'))
     resume.resolve()
