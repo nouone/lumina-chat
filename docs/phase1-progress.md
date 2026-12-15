@@ -240,6 +240,7 @@ Six commits landed outside slice 7 (five bugs plus one pure layout follow-on), v
 - Not verified / not done: the renderer approval UI (`PendingActionBar`) was not driven in this rehearsal (only IPC + storage + service + real tool execution); no scenario for a queued message arriving behind a pending approval in Electron (covered by pass 3 service tests only); no dev-serve/flag-off run; 7g-7j remain.
 
 7g scoping: `docs/Slice-7g-scoping.md` (planning only; verified against `94f3f9b0`).
+7h scoping: `docs/Slice-7h-scoping.md` (planning only; verified against `74559cfa`).
 
 ## Slice 7g pass 1 handoff: Main-owned MCP service (stdio)
 
