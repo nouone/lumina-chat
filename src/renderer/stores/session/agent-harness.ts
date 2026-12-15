@@ -341,7 +341,10 @@ export async function prepareAgentGenerationHarness(
     prepareStepMessages,
   } = await buildToolsForSession(model, {
     sessionId: session.id,
-    runReplyId: messages[targetMsgIx]?.id,
+    // On a resumed continuation (appendToMessage) the target sits at targetMsgIx - 1
+    // because the prompt includes the reply being continued; targetMsgIx itself is
+    // past the end. Tool admission needs the reply id to find the run ledger row.
+    runReplyId: resumedMessage?.id ?? messages[targetMsgIx]?.id,
     runSourceMessages: allMessages,
     webBrowsing,
     knowledgeBase,

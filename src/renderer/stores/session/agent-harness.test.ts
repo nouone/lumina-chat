@@ -310,6 +310,38 @@ describe('prepareAgentGenerationHarness', () => {
     }
   })
 
+  test('attributes tools to the reply being resumed when the prompt index is past the end', async () => {
+    const buildTools = vi.spyOn(toolsBuilder, 'buildToolsForSession')
+    const messages: Message[] = [
+      { id: 'user-1', role: MessageRoleEnum.User, contentParts: [{ type: 'text', text: 'run it' }] },
+      { id: 'reply-1', role: MessageRoleEnum.Assistant, generating: true, contentParts: [{ type: 'text', text: 'paused' }] },
+    ]
+    try {
+      await prepareAgentGenerationHarness({
+        session: { id: 'session-1', name: 'Session', type: 'chat' },
+        settings: { provider: ModelProviderEnum.ChatboxAI, modelId: 'test-model' } as SessionSettings,
+        globalSettings: {} as Settings,
+        configs: { uuid: 'config-1' } as Config,
+        messages,
+        // appendToMessage passes targetMessageIndex + 1, one past the end of messages.
+        targetMsgIx: messages.length,
+        preserveLastPromptMessageToolCalls: true,
+        model: createMockModel(),
+        dependencies: createModelDependencies(),
+        webBrowsing: false,
+        agentModeValue: 'on',
+        agentModeLocked: true,
+        agentModeSupported: true,
+        signal: new AbortController().signal,
+        sandboxProviderFactory: () => sandboxProviderMock as unknown as SandboxProvider,
+        isPro: () => true,
+      })
+      expect(buildTools.mock.calls.at(-1)?.[1].runReplyId).toBe('reply-1')
+    } finally {
+      buildTools.mockRestore()
+    }
+  })
+
   test('prepares the real context, system prompt, tools, and sandbox gating for an uploaded file', async () => {
     const userMessage: Message = {
       id: 'msg-1',
