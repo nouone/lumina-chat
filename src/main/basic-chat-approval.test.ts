@@ -532,6 +532,40 @@ describe('main-host persisted approval requests', () => {
     expect(executeTool).not.toHaveBeenCalled()
   })
 
+  it('invalidates a request created while tainted when the re-check denies it', async () => {
+    const executeTool = vi.fn(async () => ({ ok: true }))
+    const { store } = await createHarness()
+    const service = createService(store, { executeTool })
+    const session = await service.create(selection)
+    await store.updateSessionSettings(
+      session.id,
+      { commandApprovalMode: 'smart', workingDirectories: [workspace] },
+      null
+    )
+    const run = await seedRunningRun(store, session.id)
+    const { result } = await pauseRequest(service, store, session.id, run)
+    if (result.status !== 'pending') throw new Error('Expected pending')
+    expect(result.request.policy.tainted).toBe(false)
+    // The request's bound policy context records the taint state it was created
+    // with; answering re-checks policy with that saved value, not a clean run.
+    await store.updateApprovalRequest!(session.id, result.request.requestId, (current) => ({
+      ...current,
+      policy: { ...current.policy, tainted: true },
+    }))
+    const answer = await service.answerApproval({
+      sessionId: session.id,
+      requestId: result.request.requestId,
+      decision: 'approve',
+      clientId: 'client-a',
+    })
+    expect(answer).toMatchObject({
+      status: 'denied',
+      reason: expect.stringContaining('untrusted content'),
+      request: { status: 'denied', resolutionReason: expect.stringContaining('untrusted content') },
+    })
+    expect(executeTool).not.toHaveBeenCalled()
+  })
+
   it('denies unverifiable tools for unattended runs without creating a request', async () => {
     const executeTool = vi.fn(async () => ({ ok: true }))
     const { store } = await createHarness()

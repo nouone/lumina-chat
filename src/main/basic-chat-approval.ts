@@ -105,7 +105,11 @@ function stableStringify(value: unknown): string {
     .join(',')}}`
 }
 
-export function approvalPolicyContext(settings: SessionSettings, safety: SafetyLists): BasicChatApprovalPolicyContext {
+export function approvalPolicyContext(
+  settings: SessionSettings,
+  safety: SafetyLists,
+  tainted = false
+): BasicChatApprovalPolicyContext {
   return {
     approvalMode: resolveCommandApprovalMode(settings),
     workingDirectories: canonicalWorkingDirectories(settings.workingDirectories),
@@ -114,6 +118,7 @@ export function approvalPolicyContext(settings: SessionSettings, safety: SafetyL
       protectedFolders: [...safety.protectedFolders].sort(),
       alwaysAskCommands: [...safety.alwaysAskCommands].sort(),
     },
+    tainted,
   }
 }
 

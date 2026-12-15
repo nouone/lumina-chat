@@ -521,7 +521,7 @@ export class BasicChatRunService {
     if (run.status !== 'running' && run.status !== 'waiting') throw new Error('Chat run is not active')
     const settings = read.settings ?? {}
     const workingDirectory = resolveApprovalWorkingDirectory(command, settings)
-    const policy = approvalPolicyContext(settings, safety)
+    const policy = approvalPolicyContext(settings, safety, command.tainted ?? false)
     let payload: BasicChatApprovalUiPayload | undefined
     const uiPayload = (): BasicChatApprovalUiPayload => {
       if (payload) return payload
@@ -760,7 +760,7 @@ export class BasicChatRunService {
         args: partArgs,
         safety,
         approvalMode: currentPolicy.approvalMode,
-        tainted: false,
+        tainted: request.policy.tainted ?? false,
         unattended: false,
         approved: false,
       })

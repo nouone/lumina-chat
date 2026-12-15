@@ -51,6 +51,8 @@ export const BasicChatApprovalPolicyContextSchema = z.object({
   approvalMode: z.enum(COMMAND_APPROVAL_MODES),
   workingDirectories: z.array(z.string()),
   safety: SafetyListsSchema,
+  /** Run taint at request time; re-checks use this saved value. Optional for older records. */
+  tainted: z.boolean().optional(),
 })
 
 export type BasicChatApprovalPolicyContext = z.infer<typeof BasicChatApprovalPolicyContextSchema>
