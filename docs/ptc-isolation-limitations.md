@@ -57,6 +57,9 @@ does not guarantee, so reviewers and future maintainers do not over-trust it.
    approval boundary holds its worker process (and its memory) for up to the
    approval-wait window (10 min) before the watchdog kills it. This is
    intentional (resume without replay) but means paused executions are not free.
+   Bridge calls are serialized per execution on the main-host path: one call is
+   dispatched at a time, the rest queue in arrival order, and at most one
+   approval request parks per execution.
 7. **No CPU accounting.** There is no CPU-time limit; a program can saturate
    one core until the deadline. Multiple concurrent executions each get their
    own process, so N executions can use N cores.

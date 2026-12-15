@@ -39,6 +39,10 @@ export interface ElectronIPC {
   onBasicChatApprovalMirror?: (
     callback: (event: import('./basic-chat-runs').BasicChatApprovalMirrorEvent) => void
   ) => () => void
+  /** Main-host run_program bridged-operation progress. */
+  onBasicChatToolProgress?: (
+    callback: (event: import('./basic-chat-runs').BasicChatToolProgressEvent) => void
+  ) => () => void
   onLocalChatApiRequest: (handler: (call: LocalChatCall) => Promise<LocalChatResult>) => () => void
   invoke: (channel: string, ...args: any[]) => Promise<any>
   getPathForFile: (file: File) => string

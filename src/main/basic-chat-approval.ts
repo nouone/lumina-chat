@@ -36,6 +36,12 @@ export interface BasicChatToolExecutionInput {
   approvalMode?: CommandApprovalMode
   /** The reviewed UI payload of an approved call (carries the bound file version / retry reference). */
   uiPayload?: BasicChatApprovalUiPayload
+  /** Run taint at execution time (PTC inner dispatch admission). */
+  tainted?: boolean
+  /** Unattended run (PTC inner dispatch admission). */
+  unattended?: boolean
+  /** The step the outer tool part belongs to (PTC nested projection). */
+  stepIndex?: number
 }
 
 export type BasicChatToolExecutor = (input: BasicChatToolExecutionInput) => Promise<unknown>
@@ -100,6 +106,10 @@ export interface BasicChatApprovalOptions {
     workingDirectory: string
     version: string
   }) => Promise<boolean> | boolean
+  /** Main-host PTC bridge host (in-process PtcSupervisor wrapper); absent leaves run_program unoffered. */
+  ptc?: import('./ptc/main-ptc-host').MainPtcHost
+  /** Pushes run_program progress events (basic-chat:tool-progress). */
+  onToolProgress?: (event: import('@shared/basic-chat-runs').BasicChatToolProgressEvent) => void
 }
 
 export function canonicalWorkingDirectory(directory: string): string {

@@ -83,6 +83,20 @@ export const BasicChatApprovalMcpBindingSchema = z.object({
 
 export type BasicChatApprovalMcpBinding = z.infer<typeof BasicChatApprovalMcpBindingSchema>
 
+/**
+ * PTC nested binding: a persisted request for an inner `run_program` call,
+ * bound to the paused outer tool part (`toolCallId`) and the parked bridge
+ * call. `args` is the reviewed inner input (arguments digest is over it).
+ */
+export const BasicChatApprovalNestedBindingSchema = z.object({
+  executionId: z.string(),
+  callId: z.string(),
+  callIndex: z.number().int(),
+  args: z.record(z.string(), z.unknown()),
+})
+
+export type BasicChatApprovalNestedBinding = z.infer<typeof BasicChatApprovalNestedBindingSchema>
+
 export const BasicChatApprovalRequestSchema = z.object({
   requestId: z.string(),
   sessionId: z.string(),
@@ -104,6 +118,8 @@ export const BasicChatApprovalRequestSchema = z.object({
   execution: BasicChatApprovalExecutionSchema.optional(),
   /** Present for `mcp_tool_approval` requests: bound server config revision. */
   mcp: BasicChatApprovalMcpBindingSchema.optional(),
+  /** Present for a nested PTC inner call: the parked bridge call it answers. */
+  nested: BasicChatApprovalNestedBindingSchema.optional(),
 })
 
 export type BasicChatApprovalRequest = z.infer<typeof BasicChatApprovalRequestSchema>

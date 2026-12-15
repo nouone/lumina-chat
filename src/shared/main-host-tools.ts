@@ -5,6 +5,7 @@
  */
 import type { JSONSchema7 } from '@ai-sdk/provider'
 import { commandOutputFilterSchema } from './command-output-filter'
+import { RUN_PROGRAM_INPUT_SCHEMA, RUN_PROGRAM_TOOL_DESCRIPTION } from './ptc/contract'
 import type { RunCommandShell } from './types/command-execution'
 import { readFileSchema } from './uploaded-file-tools'
 
@@ -20,6 +21,7 @@ export const MAIN_HOST_TOOL_NAMES = [
   'write_file',
   'edit_file',
   'run_command',
+  'run_program',
 ] as const
 
 export type MainHostToolName = (typeof MAIN_HOST_TOOL_NAMES)[number]
@@ -252,6 +254,11 @@ export function mainHostToolDefinitions(options: {
         maxTimeoutMs: RUN_COMMAND_MAX_TIMEOUT_MS,
         hostRetryAvailable,
       }),
+    },
+    {
+      name: 'run_program',
+      description: RUN_PROGRAM_TOOL_DESCRIPTION,
+      inputSchema: RUN_PROGRAM_INPUT_SCHEMA,
     },
   ]
 }

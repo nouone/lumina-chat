@@ -305,6 +305,11 @@ export const MessageToolCallPartSchema = z.object({
    * fall back to the raw-result replay.
    */
   modelOutputText: z.string().optional().catch(undefined),
+  /** Live bridged-operation progress of a main-host `run_program` call; cleared on a terminal outcome. */
+  progress: z
+    .object({ operations: z.number(), lastTool: z.string(), startedAt: z.number() })
+    .optional()
+    .catch(undefined),
   /** Image produced by this tool result, promoted out of private result JSON for generic consumers. */
   resultImageStorageKey: z.string().optional(),
   resultImageMediaType: z.string().optional(),

@@ -436,6 +436,12 @@ async function executeFileTool(input: BasicChatToolExecutionInput): Promise<unkn
 export interface MainHostToolExecutorOptions {
   /** Main-owned MCP service; MCP calls execute in-process through it. */
   mcp?: { callTool(toolName: string, args: Record<string, unknown>): Promise<unknown> }
+  /** Main-host PTC bridge: the service runs the worker in-process with its admission dispatch. */
+  ptc?: {
+    run: (
+      input: BasicChatToolExecutionInput
+    ) => Promise<import('./ptc/main-ptc-host').MainPtcRunResult | import('@shared/ptc/protocol').PtcExecOutcome>
+  }
 }
 
 /** Real main-host executors behind the pass 2 `executeTool` seam; no preload IPC. */
@@ -448,6 +454,12 @@ export async function executeMainHostTool(
     return await options.mcp.callTool(input.toolName, input.args)
   }
   if (input.toolName === 'run_command') return await executeRunCommand(input)
+  if (input.toolName === 'run_program') {
+    if (!options.ptc) throw new Error('Programmatic tool calling is unavailable.')
+    const code = typeof input.args.code === 'string' ? input.args.code : ''
+    if (!code.trim()) throw new Error('code must be a non-empty string')
+    return await options.ptc.run(input)
+  }
   return await executeFileTool(input)
 }
 

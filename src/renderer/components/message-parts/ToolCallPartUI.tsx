@@ -322,8 +322,9 @@ function useRunProgramProgress(part: MessageToolCallPart): PtcProgress | undefin
     [isRunProgram, part.toolCallId]
   )
   const getSnapshot = useCallback(
-    () => (isRunProgram ? getPtcProgress(part.toolCallId) : undefined),
-    [isRunProgram, part.toolCallId]
+    // Main-host runs project progress on the persisted part; renderer runs use the live map.
+    () => (isRunProgram ? (getPtcProgress(part.toolCallId) ?? part.progress) : undefined),
+    [isRunProgram, part.toolCallId, part.progress]
   )
   return useSyncExternalStore(subscribe, getSnapshot, getSnapshot)
 }

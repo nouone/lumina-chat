@@ -769,6 +769,7 @@ async function setupWorkMode(options: {
   executeTool?: (input: BasicChatToolExecutionInput) => Promise<unknown>
   beforeService?: (store: BasicChatSessionRows) => import('@shared/basic-chat-runs').BasicChatStorage
   mcp?: BasicChatMcpHost
+  ptc?: import('./ptc/main-ptc-host').MainPtcHost
 }) {
   vi.stubGlobal('indexedDB', new IDBFactory())
   const rows = new IndexedDBSessionRowStore()
@@ -807,6 +808,7 @@ async function setupWorkMode(options: {
       executeTool,
       ...(options.clock ? { now: options.clock } : {}),
       ...(options.mcp ? { mcp: options.mcp } : {}),
+      ...(options.ptc ? { ptc: options.ptc } : {}),
     }
   )
   const session = await service.create(selection)
@@ -1360,6 +1362,21 @@ function createLoopMcpHost(options: { running?: boolean; revision?: string } = {
   }
   return { host, state }
 }
+
+describe('main-host work-mode PTC tool offering (7g pass 4)', () => {
+  it('offers run_program only when the main-host PTC bridge is wired', async () => {
+    const withoutPtc = await setupWorkMode({ script: [[text('Done.')]] })
+    await withoutPtc.service.send(command(withoutPtc.session.id))
+    await vi.waitFor(async () => expect((await withoutPtc.service.read(withoutPtc.session.id))?.runs[0].status).toBe('completed'))
+    expect(Object.keys(withoutPtc.optionsSeen[0].tools ?? {})).not.toContain('run_program')
+
+    const ptc = { parkedCount: 0 } as unknown as import('./ptc/main-ptc-host').MainPtcHost
+    const withPtc = await setupWorkMode({ script: [[text('Done.')]], ptc })
+    await withPtc.service.send(command(withPtc.session.id))
+    await vi.waitFor(async () => expect((await withPtc.service.read(withPtc.session.id))?.runs[0].status).toBe('completed'))
+    expect(Object.keys(withPtc.optionsSeen[0].tools ?? {})).toContain('run_program')
+  })
+})
 
 describe('main-host work-mode MCP tool loop (7g pass 3)', () => {
   it('offers MCP tool schemas and pauses an interactive call as a persisted request that resumes after approval', async () => {

@@ -267,6 +267,15 @@ export interface BasicChatImagePaintResult {
 
 export const basicChatImagePaintProgress = 'basic-chat:image-paint-progress'
 
+/** Push channel: main-host tool progress (run_program bridged operations). */
+export const basicChatToolProgress = 'basic-chat:tool-progress'
+
+export interface BasicChatToolProgressEvent {
+  sessionId: string
+  toolCallId: string
+  progress: { operations: number; lastTool: string; startedAt: number }
+}
+
 /** Push channel: main-host run state mirrored into the renderer's RunLedger. */
 export const basicChatRunMirror = 'basic-chat:run-mirror'
 

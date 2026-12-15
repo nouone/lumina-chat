@@ -12,6 +12,7 @@ import {
   BasicChatApprovalDecisionSchema,
   BasicChatApprovalUiPayloadSchema,
   type BasicChatApprovalMcpBinding,
+  type BasicChatApprovalPolicyContext,
   type BasicChatApprovalRequest,
   type BasicChatApprovalUiPayload,
 } from '@shared/basic-chat-approvals'
@@ -82,9 +83,14 @@ import {
   mcpToolApprovalPayload,
   resolveApprovalWorkingDirectory,
   type BasicChatApprovalOptions,
+  type BasicChatToolExecutionInput,
 } from './basic-chat-approval'
 import type { BasicChatPromptPreparation, BasicChatPromptPreparationInput } from './basic-chat-prompt-preparation'
 import { UNCLASSIFIED_REMOTE_TOOL_DENY_REASON } from '@shared/tool-policy'
+import { ptcOutcomeModelResult } from '@shared/ptc/contract'
+import { PTC_MAX_TIMEOUT_MS, PTC_TOOLS, type PtcBridgeRequest, type PtcExecOutcome } from '@shared/ptc/protocol'
+import { executeMainHostTool } from './main-host-tool-executor'
+import { ptcPausedInfoFor, type PtcInnerDispatchResult, type MainPtcRunResult } from './ptc/main-ptc-host'
 import { evaluateMainHostToolAdmission } from './tool-policy'
 import { registerBasicChatSteeringConsumer } from './basic-chat-steering'
 
@@ -338,6 +344,20 @@ export type BasicChatApprovalAnswerResult =
   | { status: 'expired'; request: BasicChatApprovalRequest }
   | { status: 'conflict'; request: BasicChatApprovalRequest }
 
+/** Context frozen for the lifetime of one main-host run_program execution. */
+interface PtcCallContext {
+  sessionId: string
+  runId: string
+  replyMessageId: string
+  /** The outer run_program tool part the nested requests project onto. */
+  toolCallId: string
+  stepIndex?: number
+  replyArgs: Record<string, unknown>
+  settings: SessionSettings
+  tainted: boolean
+  unattended: boolean
+}
+
 export class BasicChatRunService {
   private readonly active = new Map<string, AbortController>()
 
@@ -386,6 +406,8 @@ export class BasicChatRunService {
 
   private compaction?: CompactionService
   private readonly restoredBaselines = new Set<string>()
+  /** Live bridged-operation progress of in-flight main-host run_program calls. */
+  private readonly ptcProgress = new Map<string, { operations: number; lastTool: string; startedAt: number }>()
   // In-process wakeups for a durable steer request. The durable flag on the
   // queue entry remains the source of truth; this only tells the running
   // generation to check at its next safe chunk boundary. A restart has no
@@ -744,6 +766,7 @@ export class BasicChatRunService {
             request: (await this.findApprovalRequest(command.sessionId, request.requestId)) ?? request,
           }
         }
+        this.cancelNestedExecution(expired)
         await this.projectResolvedApproval(command.sessionId, expired, { expired: true })
         await this.resumeAfterApproval(command.sessionId, expired.replyMessageId)
         return { status: 'expired', request: expired }
@@ -760,6 +783,7 @@ export class BasicChatRunService {
             request: (await this.findApprovalRequest(command.sessionId, request.requestId)) ?? request,
           }
         }
+        this.cancelNestedExecution(denied)
         await this.projectResolvedApproval(command.sessionId, denied, { answeredBy: command.clientId })
         await this.resumeAfterApproval(command.sessionId, denied.replyMessageId)
         return { status: 'denied', request: denied }
@@ -774,6 +798,9 @@ export class BasicChatRunService {
           command.clientId,
           `Approval is no longer valid because ${drift}.`
         )
+      }
+      if (request.nested) {
+        return await this.answerNestedApproval(command, read, request, currentPolicy, now)
       }
       const message = read.messages.find((candidate) => candidate.id === request.replyMessageId)
       const part = message && findPausedToolPart(message, request.toolCallId)
@@ -952,6 +979,147 @@ export class BasicChatRunService {
     })
   }
 
+  /**
+   * Answers a nested PTC request: executes the reviewed inner call once, hands
+   * the result to the parked worker, and settles the outer part with the
+   * program's outcome (or a second nested pause). A worker lost to a restart
+   * returns an error outcome; the program itself is never replayed.
+   */
+  private async answerNestedApproval(
+    command: z.infer<typeof approvalAnswerSchema>,
+    read: BasicChatRead,
+    request: BasicChatApprovalRequest,
+    currentPolicy: BasicChatApprovalPolicyContext,
+    now: number
+  ): Promise<BasicChatApprovalAnswerResult> {
+    const nested = request.nested
+    if (!nested) throw new Error('Nested binding is missing')
+    const approvals = this.approvals
+    const message = read.messages.find((candidate) => candidate.id === request.replyMessageId)
+    const part = message && findPausedToolPart(message, request.toolCallId)
+    if (!part || part.toolName !== 'run_program' || part.state !== 'paused') {
+      return await this.invalidateApproval(
+        command.sessionId,
+        request,
+        command.clientId,
+        'Approval is no longer valid because the reviewed tool call is no longer available.'
+      )
+    }
+    if (approvalArgumentsDigest(nested.args) !== request.argumentsDigest) {
+      return await this.invalidateApproval(
+        command.sessionId,
+        request,
+        command.clientId,
+        'Approval is no longer valid because the reviewed tool arguments changed.'
+      )
+    }
+    const safety = approvals!.readSafetyLists()
+    const policyCheck = evaluateMainHostToolAdmission({
+      toolName: request.toolName,
+      args: nested.args,
+      safety,
+      approvalMode: currentPolicy.approvalMode,
+      tainted: request.policy.tainted ?? false,
+      unattended: false,
+      approved: false,
+    })
+    if (policyCheck.outcome === 'denied') {
+      return await this.invalidateApproval(
+        command.sessionId,
+        request,
+        command.clientId,
+        policyCheck.reason ?? 'The policy no longer allows this call.'
+      )
+    }
+    const approved = await this.transitionApproval(command.sessionId, request.requestId, (current) =>
+      current.status === 'pending'
+        ? { ...current, status: 'approved', answeredBy: command.clientId, resolvedAt: now }
+        : undefined
+    )
+    if (!approved) {
+      return {
+        status: 'conflict',
+        request: (await this.findApprovalRequest(command.sessionId, request.requestId)) ?? request,
+      }
+    }
+    if (!this.store.updateApprovalRequest) throw new Error('Approval request storage is unavailable')
+    const intent = await this.store.updateApprovalRequest(command.sessionId, request.requestId, (current) =>
+      current.status === 'approved' && !current.execution
+        ? { ...current, execution: { intentAt: now } }
+        : undefined
+    )
+    if (!intent.applied || !intent.request) {
+      return {
+        status: 'conflict',
+        request: (await this.findApprovalRequest(command.sessionId, request.requestId)) ?? approved,
+      }
+    }
+    const intentRequest = intent.request
+    let innerResult: unknown
+    let failed = false
+    let response: import('@shared/ptc/protocol').PtcBridgeResponse
+    try {
+      if (!approvals?.executeTool) throw new Error('Tool execution is unavailable.')
+      innerResult = await approvals.executeTool({
+        sessionId: command.sessionId,
+        runId: request.runId,
+        replyMessageId: request.replyMessageId,
+        toolCallId: nested.callId,
+        toolName: request.toolName,
+        args: nested.args,
+        workingDirectory: request.workingDirectory,
+        workingDirectories: (read.settings.workingDirectories ?? []).filter((directory) =>
+          directory.trim().length > 0
+        ),
+        approvalMode: currentPolicy.approvalMode,
+        uiPayload: request.uiPayload,
+      })
+      response = { callId: nested.callId, ok: true, result: innerResult ?? null }
+    } catch (error) {
+      failed = true
+      response = {
+        callId: nested.callId,
+        ok: false,
+        error: error instanceof Error ? error.message : String(error),
+      }
+    }
+    const completed = await this.completeExecution(
+      command.sessionId,
+      request.requestId,
+      failed ? 'failed' : 'completed'
+    )
+    const host = approvals?.ptc
+    if (!host) {
+      this.ptcProgress.delete(request.toolCallId)
+      await this.projectResolvedToolCall(command.sessionId, request.replyMessageId, {
+        toolCallId: request.toolCallId,
+        toolName: 'run_program',
+        result: { error: 'Programmatic tool calling is unavailable.' },
+      })
+      await this.resumeAfterApproval(command.sessionId, request.replyMessageId)
+      return { status: 'approved', request: completed ?? intentRequest, result: innerResult }
+    }
+    const resumed = await host.resume(nested.executionId, nested.callId, response)
+    if (resumed.status === 'paused') {
+      await this.resumeAfterApproval(command.sessionId, request.replyMessageId)
+      return { status: 'approved', request: completed ?? intentRequest, result: innerResult }
+    }
+    const outcome = resumed.outcome
+    if (outcome.status === 'paused') {
+      await this.resumeAfterApproval(command.sessionId, request.replyMessageId)
+      return { status: 'approved', request: completed ?? intentRequest, result: innerResult }
+    }
+    this.ptcProgress.delete(request.toolCallId)
+    await this.projectResolvedToolCall(command.sessionId, request.replyMessageId, {
+      toolCallId: request.toolCallId,
+      toolName: 'run_program',
+      result: ptcOutcomeModelResult(outcome),
+      state: outcome.status === 'error' ? 'error' : 'result',
+    })
+    await this.resumeAfterApproval(command.sessionId, request.replyMessageId)
+    return { status: 'approved', request: completed ?? intentRequest, result: innerResult }
+  }
+
   /** Reads a session's approval requests, evaluating expiry first. */
   async readApprovals(raw: unknown): Promise<BasicChatApprovalRequest[]> {
     const command = approvalReadSchema.parse(raw)
@@ -966,6 +1134,7 @@ export class BasicChatRunService {
           : undefined
       )
       if (expired) {
+        this.cancelNestedExecution(expired)
         await this.projectResolvedApproval(command.sessionId, expired, { expired: true })
         this.scheduleDrain(command.sessionId)
       }
@@ -994,7 +1163,10 @@ export class BasicChatRunService {
               ? { ...current, status: 'expired', resolvedAt: now, resolutionReason: 'expired' }
               : undefined
           )
-          if (expired) await this.projectResolvedApproval(sessionId, expired, { expired: true })
+          if (expired) {
+            this.cancelNestedExecution(expired)
+            await this.projectResolvedApproval(sessionId, expired, { expired: true })
+          }
           continue
         }
         const message = read.messages.find((candidate) => candidate.id === request.replyMessageId)
@@ -1009,6 +1181,16 @@ export class BasicChatRunService {
             request.toolName,
             typeof part.stepIndex === 'number' ? part.stepIndex : undefined
           )
+        }
+        continue
+      }
+      if (request.nested && request.status === 'approved' && request.execution?.outcome) {
+        // The inner call finished but the parked program never settled: the
+        // program outcome is unknown and is never re-run.
+        const message = read.messages.find((candidate) => candidate.id === request.replyMessageId)
+        const part = message && findPausedToolPart(message, request.toolCallId)
+        if (part?.state === 'paused') {
+          await this.projectUnknownOutcome(sessionId, request)
         }
         continue
       }
@@ -1151,6 +1333,7 @@ export class BasicChatRunService {
         request: (await this.findApprovalRequest(sessionId, request.requestId)) ?? request,
       }
     }
+    this.cancelNestedExecution(denied)
     await this.projectResolvedApproval(sessionId, denied, { reason, answeredBy: clientId })
     await this.resumeAfterApproval(sessionId, denied.replyMessageId)
     return { status: 'denied', request: denied, reason }
@@ -1406,6 +1589,7 @@ export class BasicChatRunService {
       toolName: existing?.toolName ?? patch.toolName,
       ...(patch.args !== undefined ? { args: patch.args } : existing?.args !== undefined ? { args: existing.args } : {}),
       state: patch.state,
+      progress: patch.state === 'paused' ? existing?.progress : undefined,
       ...(patch.pauseReason !== undefined ? { pauseReason: patch.pauseReason } : { pauseReason: undefined }),
       ...(patch.result !== undefined ? { result: patch.result } : { result: undefined }),
       ...(patch.startTime !== undefined ? { startTime: patch.startTime } : { startTime: undefined }),
@@ -1450,6 +1634,8 @@ export class BasicChatRunService {
     const sandboxAvailable = process.platform !== 'win32'
     const tools: ToolSet = {}
     for (const definition of mainHostToolDefinitions({ platform: process.platform, fullAccess, sandboxAvailable })) {
+      // run_program is offered only when the main-host PTC bridge is wired.
+      if (definition.name === 'run_program' && !this.approvals?.ptc) continue
       tools[definition.name] = {
         description: definition.description,
         inputSchema: validatedToolSchema(
@@ -1468,6 +1654,200 @@ export class BasicChatRunService {
       } as ToolSet[string]
     }
     return tools
+  }
+
+  /**
+   * Runs `run_program` through the main-host PTC bridge: the worker lives in a
+   * child process driven in-process, and every bridge request is admitted and
+   * executed by main. Returns paused once a nested approval request has been
+   * persisted and projected on the outer tool part.
+   */
+  private async executeRunProgramCall(
+    call: BasicChatToolExecutionInput,
+    settings: SessionSettings,
+    tainted: boolean,
+    unattended: boolean
+  ): Promise<{ status: 'paused' } | { status: 'outcome'; outcome: Exclude<PtcExecOutcome, { status: 'paused' }> }> {
+    const host = this.approvals?.ptc
+    if (!host) throw new Error('Programmatic tool calling is unavailable.')
+    const context: PtcCallContext = {
+      sessionId: call.sessionId,
+      runId: call.runId,
+      replyMessageId: call.replyMessageId,
+      toolCallId: call.toolCallId,
+      ...(call.stepIndex !== undefined ? { stepIndex: call.stepIndex } : {}),
+      replyArgs: call.args,
+      settings,
+      tainted,
+      unattended,
+    }
+    const dispatch = (request: PtcBridgeRequest): Promise<PtcInnerDispatchResult> =>
+      this.dispatchPtcBridgeCall(request, context)
+    const run = async (input: BasicChatToolExecutionInput): Promise<MainPtcRunResult> => {
+      const code = typeof input.args.code === 'string' ? input.args.code : ''
+      const timeout =
+        typeof input.args.timeout === 'number' && input.args.timeout > 0 ? input.args.timeout : undefined
+      return await host.start(
+        {
+          executionId: `main-ptc-${input.toolCallId}-${Date.now().toString(36)}`,
+          sessionId: input.sessionId,
+          toolCallId: input.toolCallId,
+          code,
+          ...(timeout !== undefined ? { timeoutMs: Math.min(Math.floor(timeout), PTC_MAX_TIMEOUT_MS) } : {}),
+        },
+        dispatch
+      )
+    }
+    const result = await executeMainHostTool({ ...call, toolName: 'run_program' }, { ptc: { run } })
+    if (!result || typeof result !== 'object' || !('status' in result)) {
+      throw new Error('Programmatic tool calling returned an invalid result.')
+    }
+    const runResult = result as MainPtcRunResult | PtcExecOutcome
+    if (runResult.status === 'paused') return { status: 'paused' }
+    const outcome = runResult.status === 'outcome' ? runResult.outcome : runResult
+    if (outcome.status === 'paused') return { status: 'paused' }
+    return { status: 'outcome', outcome }
+  }
+
+  /**
+   * One bridged inner call: main admission decides, allowed calls run through
+   * the main executor seam, and a call that needs approval becomes a persisted
+   * nested request bound to the paused outer tool part.
+   */
+  private async dispatchPtcBridgeCall(
+    request: PtcBridgeRequest,
+    context: PtcCallContext
+  ): Promise<PtcInnerDispatchResult> {
+    if (!(PTC_TOOLS as readonly string[]).includes(request.tool)) {
+      return { status: 'denied', error: `${String(request.tool)} is not available inside run_program.` }
+    }
+    const args =
+      request.input && typeof request.input === 'object' && !Array.isArray(request.input)
+        ? (request.input as Record<string, unknown>)
+        : {}
+    await this.recordPtcProgress(context, request.tool)
+    const safety = this.approvals!.readSafetyLists()
+    const approvalMode = resolveCommandApprovalMode(context.settings)
+    const workingDirectories = (context.settings.workingDirectories ?? []).filter((d) => d.trim().length > 0)
+    const decision = evaluateMainHostToolAdmission({
+      toolName: request.tool,
+      args,
+      safety,
+      approvalMode,
+      tainted: context.tainted,
+      unattended: context.unattended,
+      approved: false,
+    })
+    if (decision.outcome === 'denied') {
+      return { status: 'denied', error: decision.reason ?? 'The call was denied by policy.' }
+    }
+    if (decision.outcome === 'allowed') {
+      if (!this.approvals?.executeTool) return { status: 'denied', error: 'Tool execution is unavailable.' }
+      const workingDirectory = resolveApprovalWorkingDirectory({ args }, context.settings)
+      const result = await this.approvals.executeTool({
+        sessionId: context.sessionId,
+        runId: context.runId,
+        replyMessageId: context.replyMessageId,
+        toolCallId: request.callId,
+        toolName: request.tool,
+        args,
+        workingDirectory,
+        workingDirectories,
+        approvalMode,
+        tainted: context.tainted,
+        unattended: context.unattended,
+      })
+      return { status: 'allowed', result: result ?? null }
+    }
+    const workingDirectory = resolveApprovalWorkingDirectory({ args }, context.settings)
+    let payload: BasicChatApprovalUiPayload
+    try {
+      payload = approvalUiPayload(request.tool, args, workingDirectory, {
+        sessionId: context.sessionId,
+        shell: runCommandShellForPlatform(),
+        ...(this.approvals?.resolveCommandRetry ? { resolveCommandRetry: this.approvals.resolveCommandRetry } : {}),
+      })
+    } catch {
+      payload = {
+        type: 'user_exec_approval',
+        command: typeof args.command === 'string' ? args.command : '',
+        workdir: workingDirectory,
+      }
+    }
+    const now = this.approvalNow()
+    const nestedRequest: BasicChatApprovalRequest = {
+      requestId: randomUUID(),
+      sessionId: context.sessionId,
+      runId: context.runId,
+      replyMessageId: context.replyMessageId,
+      toolCallId: context.toolCallId,
+      toolName: request.tool,
+      workingDirectory,
+      argumentsDigest: approvalArgumentsDigest(args),
+      uiPayload: payload,
+      policy: approvalPolicyContext(context.settings, safety, context.tainted),
+      status: 'pending',
+      createdAt: now,
+      expiresAt: now + approvalTimeoutMs(this.readGlobalSettings?.()),
+      nested: {
+        executionId: request.executionId,
+        callId: request.callId,
+        callIndex: request.callIndex,
+        args,
+      },
+    }
+    if (!this.store.createApprovalRequest) throw new Error('Approval request storage is unavailable')
+    await this.store.createApprovalRequest(context.sessionId, nestedRequest)
+    await this.projectPausedToolCall(
+      context.sessionId,
+      context.replyMessageId,
+      nestedRequest,
+      context.replyArgs,
+      'run_program',
+      context.stepIndex
+    )
+    return {
+      status: 'paused',
+      payload,
+      pause: ptcPausedInfoFor({
+        payload,
+        callId: request.callId,
+        callIndex: request.callIndex,
+        tool: request.tool,
+        args,
+      }),
+    }
+  }
+
+  /** Records one bridged operation on the outer part and pushes the progress event. */
+  private async recordPtcProgress(context: PtcCallContext, tool: string): Promise<void> {
+    const existing = this.ptcProgress.get(context.toolCallId)
+    const progress = existing
+      ? { ...existing, operations: existing.operations + 1, lastTool: tool }
+      : { operations: 1, lastTool: tool, startedAt: this.approvalNow() }
+    this.ptcProgress.set(context.toolCallId, progress)
+    try {
+      await this.updateReplyMessage(context.sessionId, context.replyMessageId, (current) => ({
+        ...current,
+        contentParts: current.contentParts.map((part) =>
+          part.type === 'tool-call' && part.toolCallId === context.toolCallId ? { ...part, progress } : part
+        ),
+      }))
+    } catch {
+      // Observation only: a missing projection must not fail the program.
+    }
+    this.approvals?.onToolProgress?.({
+      sessionId: context.sessionId,
+      toolCallId: context.toolCallId,
+      progress,
+    })
+  }
+
+  /** Deny/expiry/invalidation cancels the parked worker instead of waiting for its watchdog. */
+  private cancelNestedExecution(request: BasicChatApprovalRequest): void {
+    if (!request.nested) return
+    this.approvals?.ptc?.cancel(request.nested.executionId)
+    this.ptcProgress.delete(request.toolCallId)
   }
 
   private async validateMainHostToolArguments(
@@ -2961,6 +3341,66 @@ export class BasicChatRunService {
               patchPart({ state: 'call', args, startTime, result: undefined, pauseReason: undefined, duration: undefined })
               await this.recordToolCallIntent(session.id, run.reply.id, { toolCallId, toolName, args, startTime })
               const bindDirectory = resolveApprovalWorkingDirectory({ args }, settings ?? {})
+              if (toolName === 'run_program') {
+                try {
+                  const program = await this.executeRunProgramCall(
+                    {
+                      sessionId: session.id,
+                      runId: run.id,
+                      replyMessageId: run.reply.id,
+                      toolCallId,
+                      toolName,
+                      args,
+                      workingDirectory: bindDirectory,
+                      workingDirectories,
+                      approvalMode,
+                      ...(typeof call.stepIndex === 'number' ? { stepIndex: call.stepIndex } : {}),
+                      ...(tainted ? { tainted: true } : {}),
+                      ...(unattended ? { unattended: true } : {}),
+                    },
+                    settings ?? {},
+                    tainted,
+                    unattended
+                  )
+                  if (program.status === 'paused') {
+                    // Nested approval request persisted and projected by the bridge dispatch.
+                    pausedByTool = true
+                    continue
+                  }
+                  const programResult = ptcOutcomeModelResult(program.outcome)
+                  const failedProgram = program.outcome.status === 'error'
+                  const duration = this.approvalNow() - startTime
+                  await this.recordToolCallOutcome(session.id, run.reply.id, {
+                    toolCallId,
+                    toolName,
+                    args,
+                    result: programResult,
+                    state: failedProgram ? 'error' : 'result',
+                    startTime,
+                    duration,
+                  })
+                  patchPart({
+                    state: failedProgram ? 'error' : 'result',
+                    result: programResult,
+                    duration,
+                    pauseReason: undefined,
+                  })
+                } catch (error) {
+                  const errorResult = { error: error instanceof Error ? error.message : String(error) }
+                  const duration = this.approvalNow() - startTime
+                  await this.recordToolCallOutcome(session.id, run.reply.id, {
+                    toolCallId,
+                    toolName,
+                    args,
+                    result: errorResult,
+                    state: 'error',
+                    startTime,
+                    duration,
+                  })
+                  patchPart({ state: 'error', result: errorResult, duration, pauseReason: undefined })
+                }
+                continue
+              }
               let result: unknown
               let succeeded = true
               try {

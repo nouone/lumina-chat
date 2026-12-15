@@ -4,6 +4,7 @@ import {
   basicChatCompactionMirror,
   basicChatImagePaintProgress,
   basicChatRunMirror,
+  basicChatToolProgress,
 } from '@shared/basic-chat-runs'
 import { BasicChatApprovalDecisionSchema } from '@shared/basic-chat-approvals'
 import { z } from 'zod'
@@ -23,6 +24,9 @@ import {
   mainHostResolveCommandRetry,
 } from './main-host-tool-executor'
 import type { MainMcpRuntime } from './mcp/mcp-runtime'
+import { MainPtcHost } from './ptc/main-ptc-host'
+import { createPtcSupervisor } from './sandbox/ptc-ipc'
+import type { PtcSupervisor } from './sandbox/ptc-supervisor'
 import { effectiveSafetyLists } from './safety-list-settings'
 import { desktopSettings, store } from './store-node'
 import { getLogger } from './util'
@@ -58,8 +62,29 @@ function basicChatMemoryStorage(): Pick<KeyValueStoragePort, 'get' | 'set'> {
 export function registerBasicChatRunHandlers(
   getOwner: () => WebContents | undefined,
   openStorage = openBasicChatStorage,
-  mcp?: MainMcpRuntime
+  mcp?: MainMcpRuntime,
+  ptcSupervisor?: PtcSupervisor
 ) {
+  const resolvePtcSupervisor = (): PtcSupervisor | undefined => {
+    if (ptcSupervisor) return ptcSupervisor
+    try {
+      const supervisor = createPtcSupervisor(
+        () => app.getAppPath(),
+        app.isPackaged,
+        () => process.resourcesPath
+      )
+      app.on('before-quit', () => supervisor.killAll())
+      return supervisor
+    } catch {
+      return undefined
+    }
+  }
+  let supervisor: PtcSupervisor | undefined
+  const ptcHost = (): MainPtcHost | undefined => {
+    if (supervisor) return new MainPtcHost(supervisor)
+    supervisor = resolvePtcSupervisor()
+    return supervisor ? new MainPtcHost(supervisor) : undefined
+  }
   const log = getLogger('basic-chat-runs')
   let service: BasicChatRunService | undefined
   let opening: Promise<BasicChatRunService> | undefined
@@ -74,6 +99,7 @@ export function registerBasicChatRunHandlers(
           if (mcp) {
             await mcp.sync().catch((error: unknown) => log.warn('MCP server sync failed', error))
           }
+          const host = ptcHost()
           service = new BasicChatRunService(
             storage,
             inferenceScheduler,
@@ -139,6 +165,11 @@ export function registerBasicChatRunHandlers(
               fileMutationAdmission: mainHostFileMutationAdmission,
               checkFileVersion: mainHostCheckFileVersion,
               ...(mcp ? { mcp: mcp.service } : {}),
+              ...(host ? { ptc: host } : {}),
+              onToolProgress: (event) => {
+                const owner = getOwner()
+                if (owner && !owner.isDestroyed()) owner.send(basicChatToolProgress, event)
+              },
             },
             // Approval request push: created and resolved requests reach the renderer.
             (event) => {
