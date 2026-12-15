@@ -23,7 +23,7 @@ export function useCompactionProjection(sessionId: string) {
   const [snapshot, setSnapshot] = useState<{ sessionId: string; run?: BasicChatCompactionRun }>()
   const [dismissed, setDismissed] = useState<string>()
   useEffect(() => {
-    if (!host) return
+    if (!host || !sessionId) return
     let active = true
     let mirrored = false
     const unsubscribe = host.onBasicChatCompactionMirror?.((event) => {

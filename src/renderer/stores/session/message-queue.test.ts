@@ -143,6 +143,7 @@ describe('message queue', () => {
   })
 
   afterEach(() => {
+    vi.unstubAllGlobals()
     resetMessageQueueForTests()
     resetSessionGenerationLocksForTests()
     generationRuntimeStore.clear('session-1')
@@ -822,6 +823,18 @@ describe('message queue', () => {
 
       expect(order).toEqual(['message', 'compaction'])
       expect(runCompactionMock).toHaveBeenCalledWith('session-1', { kind: 'manual' }, { prompt: 'Keep exact paths.' })
+      expect(getQueueIds()).toEqual([])
+    })
+
+    it('keeps the original entry when host admission is busy', async () => {
+      vi.stubGlobal('window', { electronAPI: { mainInferenceScheduling: true } })
+      runCompactionMock.mockResolvedValueOnce({ status: 'skipped', reason: 'busy' })
+      enqueueCompactionRequest('session-1', { force: true, prompt: 'Keep paths' })
+      const ids = getQueueIds()
+      await flushMessageQueueForTests()
+      expect(getQueueIds()).toEqual(ids)
+      await flushMessageQueueForTests()
+      expect(runCompactionMock).toHaveBeenCalledTimes(2)
       expect(getQueueIds()).toEqual([])
     })
 

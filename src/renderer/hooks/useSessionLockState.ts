@@ -1,25 +1,16 @@
 import { type SessionLockState } from '@chatbox/core/session/action-gates'
 import type { SessionHeader } from '@shared/types'
 import { useSessionGenerationControl } from '@chatbox/react/query'
-import { useAtomValue } from 'jotai'
-import { selectAtom } from 'jotai/utils'
 import { useMemo } from 'react'
 import { rendererApplication } from '@/app/renderer-application'
-import { compactionUIStateMapAtom } from '@/stores/atoms/compactionAtoms'
+import { useCompactionProjection } from './useCompactionProjection'
 
 const useGenerationRuntimeVersion = () => rendererApplication.generationHooks.useVersion()
 
 /** Joins exact row generation controls with the host's compaction runtime. */
 export function useSessionControls(session: SessionHeader | null | undefined, presentationSessionId?: string) {
   const sessionId = session?.id ?? presentationSessionId
-  const compactionRunningAtom = useMemo(
-    () =>
-      selectAtom(compactionUIStateMapAtom, (stateMap) =>
-        sessionId ? stateMap[sessionId]?.status === 'running' : false
-      ),
-    [sessionId]
-  )
-  const compactionRunning = useAtomValue(compactionRunningAtom)
+  const compactionRunning = useCompactionProjection(sessionId ?? '').state.status === 'running'
   const generationRuntimeVersion = useGenerationRuntimeVersion()
   // biome-ignore lint/correctness/useExhaustiveDependencies: The version invalidates this external-store snapshot.
   const activeGenerationMessageIds = useMemo(

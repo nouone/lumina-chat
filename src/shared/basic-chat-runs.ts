@@ -87,6 +87,8 @@ export interface BasicChatCompactionCommand {
   /** Stable per-request identity; reused as the queued entry id when the session is busy. */
   commandId?: string
   kind: 'automatic' | 'manual' | 'generation'
+  /** The caller retains ownership of busy requests in its existing queue. */
+  deferIfBusy?: boolean
   /** Summary prompt; absent means the configured default. */
   prompt?: string
   /** Force the summary even below the threshold (automatic only). */

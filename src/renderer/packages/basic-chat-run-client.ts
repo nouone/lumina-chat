@@ -37,3 +37,10 @@ export function createBasicChatRunClient(invoke: (channel: string, payload: unkn
     },
   }
 }
+
+export function mainBasicChatClient() {
+  const host = typeof window === 'undefined' ? undefined : window.electronAPI
+  return host?.mainInferenceScheduling
+    ? createBasicChatRunClient((channel, payload) => host.invoke(channel, payload))
+    : undefined
+}

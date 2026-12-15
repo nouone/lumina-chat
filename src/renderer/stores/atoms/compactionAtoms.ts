@@ -1,3 +1,4 @@
+import { mainBasicChatClient } from '@/packages/basic-chat-run-client'
 import { atom, getDefaultStore } from 'jotai'
 
 export type CompactionStatus = 'idle' | 'running' | 'completed' | 'failed'
@@ -37,4 +38,11 @@ export function setCompactionUIState(sessionId: string, state: Partial<Compactio
       ...state,
     },
   })
+}
+
+export async function readCompactionRunning(sessionId: string): Promise<boolean> {
+  const client = mainBasicChatClient()
+  return client
+    ? (await client.read(sessionId))?.compaction?.status === 'running'
+    : getCompactionUIState(sessionId).status === 'running'
 }

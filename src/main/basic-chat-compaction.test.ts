@@ -1,3 +1,4 @@
+import { hasPendingSessionGeneration, withSessionGenerationLock } from '@chatbox/core/generation'
 import 'fake-indexeddb/auto'
 import { randomUUID } from 'node:crypto'
 import { SessionEventBus, SessionService, SessionWriteCoordinator } from '@chatbox/core/application/session'
@@ -374,4 +375,60 @@ describe('main-host compaction', () => {
     expect(afterRestart?.messages.some((message) => message.isSummary)).toBe(true)
     expect(afterRestart?.messages.some((message) => message.generating)).toBe(false)
   })
+})
+it('defers renderer-owned work before a pending generation has a placeholder', async () => {
+  const { service, session } = await setupCompaction(async function* () { yield text('unused') })
+  await withSessionGenerationLock(session.id, async () => {
+    expect(await service.compact({ sessionId: session.id, kind: 'manual', deferIfBusy: true }))
+      .toEqual({ status: 'skipped', reason: 'busy' })
+  })
+})
+
+it('accepts a renderer manual trigger on its running mirror before the summary finishes', async () => {
+  const finish = gate()
+  const { service, session, mirrorCompaction } = await setupCompaction(async function* (prompt) {
+    if (isSummaryPrompt(prompt)) await finish.promise
+    yield text('ok')
+  })
+  await service.send(command(session.id, 'x'.repeat(5000)))
+  await settled(service, session.id)
+  await vi.waitFor(() => expect(hasPendingSessionGeneration(session.id)).toBe(false))
+  vi.doMock('@/app/renderer-application', () => ({ rendererApplication: {} }))
+  vi.doMock('@/lib/utils', () => ({ getLogger: () => ({}) }))
+  vi.doMock('@/settings-runtime', () => ({ settingsService: {} }))
+  vi.doMock('@/stores/session/action-guard', () => ({ getSessionLockStateNow: async () => null }))
+  vi.doMock('@/stores/session/message-queue', () => ({
+    readConversationAnchorId: async () => undefined, hasQueuedWork: () => false,
+  }))
+  vi.doMock('@/stores/session/agent-mode', () => ({}))
+  vi.doMock('@/stores/session/session-settings', () => ({}))
+  vi.doMock('@/packages/token-estimation/row-history-service', () => ({}))
+  vi.doMock('@/packages/token-estimation/policy', () => ({}))
+  vi.doMock('@/packages/context-management/summary-generator', () => ({}))
+  const { requestManualCompaction, runCompactionWithUIState } = await import('@/packages/context-management/compaction')
+  let pending: ReturnType<typeof service.compact> | undefined
+  vi.stubGlobal('window', { electronAPI: {
+    mainInferenceScheduling: true,
+    onBasicChatCompactionMirror: (listener: () => void) => {
+      mirrorCompaction.mockImplementation(listener)
+      return () => mirrorCompaction.mockReset()
+    },
+    invoke: (channel: string, payload: unknown) => {
+      expect(channel).toBe(BASIC_CHAT_RUNS.compact)
+      pending = service.compact(payload)
+      return pending
+    },
+  } })
+  try {
+    expect(await requestManualCompaction(session.id, { force: true, prompt: 'Keep paths' })).toBe('started')
+    expect((await service.read(session.id))?.compaction?.status).toBe('running')
+  } finally {
+    finish.resolve()
+    await pending
+  }
+  expect((await service.read(session.id))?.compaction?.status).toBe('completed')
+  await expect(runCompactionWithUIState(session.id, {
+    kind: 'automatic',
+    pendingMessage: { id: randomUUID(), role: 'user', contentParts: [{ type: 'text', text: 'draft' }] },
+  })).resolves.toMatchObject({ status: 'skipped', reason: 'not_needed' })
 })

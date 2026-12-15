@@ -64,7 +64,7 @@ import { useIsSmallScreen } from '@/hooks/useScreenChange'
 import { useSessionControls } from '@/hooks/useSessionLockState'
 import { useSessionPresentation } from '@/hooks/useSessionPresentation'
 import { cn } from '@/lib/utils'
-import { isAutoCompactionEnabled, isCompactionInProgress, useContextTokens } from '@/packages/context-management'
+import { isAutoCompactionEnabled, useContextTokens } from '@/packages/context-management'
 import { useEngineCalibratedContextTokens } from '@/packages/context-management/engine-context-anchor'
 import { trackingEvent } from '@/packages/event'
 import {
@@ -762,7 +762,7 @@ const InputBox = forwardRef<InputBoxRef, InputBoxProps>(
     const isContextCalculating = contextPending || tokensContextCalculating
 
     const globalAutoCompaction = useSettingsStore((state) => state.autoCompaction)
-    const [isCompacting, setIsCompacting] = useState(false)
+    const isCompacting = sessionLocks.compactionRunning
 
     // The session-level share of the submit gate comes from the shared
     // availability model; the remaining flags are renderer-local draft state.
@@ -856,19 +856,6 @@ const InputBox = forwardRef<InputBoxRef, InputBoxProps>(
       if (contextPending || !effectiveContextWindow || effectiveContextWindow <= 0) return null
       return Math.round((engineCalibratedTokens.totalTokens / effectiveContextWindow) * 100)
     }, [engineCalibratedTokens.totalTokens, effectiveContextWindow, contextPending])
-
-    useEffect(() => {
-      if (!currentSessionId || isNewSession) {
-        setIsCompacting(false)
-        return
-      }
-      const checkCompacting = () => {
-        setIsCompacting(isCompactionInProgress(currentSessionId))
-      }
-      checkCompacting()
-      const interval = setInterval(checkCompacting, 1000)
-      return () => clearInterval(interval)
-    }, [currentSessionId, isNewSession])
 
     const handleAutoCompactionChange = useCallback(
       async (enabled: boolean) => {

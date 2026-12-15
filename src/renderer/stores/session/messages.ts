@@ -3,7 +3,7 @@ import { finishAbortedGeneration } from '@chatbox/core/generation'
 import { SessionActionBlockedError } from '@chatbox/core/session/action-gates'
 import { t } from 'i18next'
 import { notifySessionLockBlocked } from '@/utils/session-lock-copy'
-import { getCompactionUIState } from '../atoms/compactionAtoms'
+import { readCompactionRunning } from '../atoms/compactionAtoms'
 import { compactionFailureError, SessionNotFoundError } from '@chatbox/core'
 import {
   createGenerationSegmentSplitWriter,
@@ -280,7 +280,7 @@ export async function removeMessage(sessionId: string, messageId: string, messag
         replacementPivotId: createMessage('system', '').id,
         guard: {
           action: 'delete-summary',
-          compactionRunning: getCompactionUIState(sessionId).status === 'running',
+          compactionRunning: await readCompactionRunning(sessionId),
           activeGenerationMessageIds: rendererApplication.generationRuntime.getActiveMessageIds(sessionId),
         },
       },

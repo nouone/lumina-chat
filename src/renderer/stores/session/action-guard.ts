@@ -10,7 +10,7 @@ import { supportsSessionGeneration } from '@shared/session/capabilities'
 import { t } from 'i18next'
 import { rendererApplication } from '@/app/renderer-application'
 import { notifySessionLockBlocked } from '@/utils/session-lock-copy'
-import { getCompactionUIState } from '../atoms/compactionAtoms'
+import { readCompactionRunning } from '../atoms/compactionAtoms'
 import { getSessionAgentModeEntry } from './agent-mode'
 
 /**
@@ -29,7 +29,7 @@ export async function getSessionLockStateNow(sessionId: string): Promise<Session
         generatingReplyCount: control.generatingReplyCount,
         anyReplyGenerating: control.anyReplyGenerating,
         awaitingPauseDecision: control.awaitingPauseDecision,
-        compactionRunning: getCompactionUIState(sessionId).status === 'running',
+        compactionRunning: await readCompactionRunning(sessionId),
       }
     : null
 }

@@ -10,6 +10,8 @@ import {
 import { hasPendingSessionGeneration, withSessionGenerationLock } from '@chatbox/core/generation'
 import type { SessionLockState } from '@chatbox/core/session/action-gates'
 import type { Message } from '@shared/types'
+import { getMessageText } from '@shared/utils/message'
+import { mainBasicChatClient } from '../basic-chat-run-client'
 import { v4 as uuidv4 } from 'uuid'
 import { rendererApplication } from '@/app/renderer-application'
 import { getLogger } from '@/lib/utils'
@@ -225,7 +227,29 @@ export async function runCompactionWithUIState(
   request: CompactionRequest,
   options: CompactionRunOptions = {}
 ): Promise<CompactionServiceResult> {
-  return compactWithUIState(sessionId, request, options)
+  const client = mainBasicChatClient()
+  if (!client) return compactWithUIState(sessionId, request, options)
+  const signal = options.abortSignal
+  if (signal?.aborted) return { status: 'cancelled' }
+  const commandId = uuidv4()
+  const cancel = () => {
+    void client.cancel(commandId).catch((error) => log.warn('Compaction cancellation failed', { error }))
+  }
+  if (request.kind === 'generation') signal?.addEventListener('abort', cancel, { once: true })
+  try {
+    const result = await client.compact({
+      sessionId,
+      commandId,
+      deferIfBusy: true,
+      prompt: options.prompt,
+      ...(request.kind === 'automatic'
+        ? { kind: request.kind, pendingText: request.pendingMessage && getMessageText(request.pendingMessage) }
+        : request),
+    })
+    return result.status === 'queued' ? { status: 'skipped', reason: 'busy' } : result
+  } finally {
+    signal?.removeEventListener('abort', cancel)
+  }
 }
 
 /**
@@ -268,10 +292,32 @@ export async function requestManualCompaction(
   const conversationAnchorId = await readConversationAnchorId(sessionId)
   // Accepted submissions can own the generation turn before their placeholder
   // appears. Check ownership only before acquiring our own turn.
-  if (hasPendingSessionGeneration(sessionId) || !canCompressNow(sessionId, locks)) {
+  const client = mainBasicChatClient()
+  if ((!client && hasPendingSessionGeneration(sessionId)) || !canCompressNow(sessionId, locks)) {
     return enqueueManualCompaction(sessionId, request, conversationAnchorId)
   }
 
+  if (client) {
+    // Resolve on our own running projection, without waiting for the summary.
+    const commandId = uuidv4()
+    return new Promise<ManualCompactionOutcome>((resolve, reject) => {
+      const unsubscribe = window.electronAPI?.onBasicChatCompactionMirror?.((event) => {
+        if (event.sessionId === sessionId && event.compaction.id === commandId && event.compaction.status === 'running') {
+          resolve('started')
+        }
+      })
+      void client.compact({
+        sessionId, commandId, conversationAnchorId, deferIfBusy: true,
+        kind: request.force ? 'manual' : 'automatic', ...request,
+      }).then((result) => {
+        if (result.status === 'skipped' && result.reason === 'busy') {
+          resolve(enqueueManualCompaction(sessionId, request, conversationAnchorId))
+        } else {
+          resolve(result.status === 'queued' ? 'queued' : 'started')
+        }
+      }).catch(reject).finally(() => unsubscribe?.())
+    })
+  }
   return runAcceptedCompaction(sessionId, options, request, conversationAnchorId)
 }
 

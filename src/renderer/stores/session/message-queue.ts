@@ -4,6 +4,7 @@ import { v4 as uuidv4 } from 'uuid'
 import { createStore } from 'zustand'
 import { rendererApplication } from '@/app/renderer-application'
 import { getLogger } from '@/lib/utils'
+import { mainBasicChatClient } from '@/packages/basic-chat-run-client'
 
 const log = getLogger('message-queue')
 
@@ -363,14 +364,23 @@ function deliverQueuedCompaction(sessionId: string, item: QueuedCompactionReques
 
     // Lazy import to avoid a circular dependency (the compaction module imports this store).
     const { isCompactionInProgress, runCompactionWithUIState } = await import('@/packages/context-management')
-    if (isCompactionInProgress(sessionId)) return 'deferred'
+    const main = mainBasicChatClient()
+    if (!main && isCompactionInProgress(sessionId)) return 'deferred'
 
     setItemInFlight(sessionId, item.id, true)
     try {
       // The run reports its own failures in the compaction status UI, so the
       // item leaves the queue either way: a failed compression must not block
       // the messages queued behind it.
-      await runCompactionWithUIState(sessionId, { kind: item.force ? 'manual' : 'automatic' }, { prompt: item.prompt })
+      const result = await runCompactionWithUIState(
+        sessionId,
+        { kind: item.force ? 'manual' : 'automatic' },
+        { prompt: item.prompt }
+      )
+      if (main && result.status === 'skipped' && result.reason === 'busy') {
+        setItemInFlight(sessionId, item.id, false)
+        return 'deferred'
+      }
     } catch (error) {
       setItemInFlight(sessionId, item.id, false)
       throw error

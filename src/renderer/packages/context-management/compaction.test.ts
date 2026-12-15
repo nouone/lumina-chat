@@ -1,3 +1,4 @@
+import { BASIC_CHAT_RUNS } from '@shared/basic-chat-runs'
 vi.mock('../token-estimation/policy', () => ({
   resolveTokenEstimationPolicy: (...args: unknown[]) => resolveTokenEstimationPolicyMock(...args),
 }))
@@ -117,6 +118,7 @@ beforeEach(async () => {
 })
 
 afterEach(async () => {
+  vi.unstubAllGlobals()
   await vi.waitFor(() => expect(hasPendingSessionGeneration('session-1')).toBe(false))
   sessions.dispose()
 })
@@ -429,5 +431,53 @@ describe('requestManualCompaction', () => {
     await expect(requestManualCompaction('session-1', { force: true })).resolves.toBe(outcome)
 
     expect(generateSummaryWithStreamMock).not.toHaveBeenCalled()
+  })
+})
+
+describe('main-host compaction triggers', () => {
+  function host() {
+    const invoke = vi.fn().mockResolvedValue({ status: 'skipped', reason: 'not_needed' })
+    vi.stubGlobal('window', { electronAPI: { mainInferenceScheduling: true, invoke } })
+    return invoke
+  }
+
+  it('blocks on the host check with the pending draft and forwards failures', async () => {
+    const invoke = host()
+    const failure = { status: 'failed', failure: { code: 'summary_failed', message: 'boom' } }
+    invoke.mockResolvedValueOnce(failure)
+    expect(await runCompactionWithUIState('session-1', {
+      kind: 'automatic', pendingMessage: message('draft', { contentParts: [{ type: 'text', text: 'hello' }] }),
+    })).toEqual(failure)
+    expect(invoke).toHaveBeenCalledWith(BASIC_CHAT_RUNS.compact, expect.objectContaining({
+      sessionId: 'session-1', kind: 'automatic', pendingText: 'hello',
+    }))
+    expect(estimateMock).not.toHaveBeenCalled()
+  })
+
+  it('preserves manual options and queues once when main owns the turn', async () => {
+    const invoke = host()
+    invoke.mockResolvedValueOnce({ status: 'skipped', reason: 'busy' })
+    const options = { force: true, prompt: 'Keep paths' }
+    expect(await requestManualCompaction('session-1', options)).toBe('queued')
+    expect(invoke).toHaveBeenCalledWith(BASIC_CHAT_RUNS.compact, expect.objectContaining({
+      kind: 'manual', ...options, conversationAnchorId: 'a1', deferIfBusy: true,
+    }))
+    expect(enqueueCompactionRequestMock).toHaveBeenCalledWith('session-1', options, 'a1')
+    expect(await runCompactionWithUIState('session-1', { kind: 'manual' }, options)).toMatchObject({ status: 'skipped' })
+    expect(invoke).toHaveBeenLastCalledWith(BASIC_CHAT_RUNS.compact, expect.objectContaining({
+      kind: 'manual', prompt: options.prompt, deferIfBusy: true,
+    }))
+    expect(generateSummaryWithStreamMock).not.toHaveBeenCalled()
+  })
+
+  it('forwards generation boundaries and cancels the matching host operation', async () => {
+    const invoke = host()
+    const controller = new AbortController()
+    const request = { kind: 'generation', targetMessageId: 'reply', retainedToolCallId: 'tool' } as const
+    const pending = runCompactionWithUIState('session-1', request, { abortSignal: controller.signal })
+    controller.abort()
+    await pending
+    expect(invoke).toHaveBeenCalledWith(BASIC_CHAT_RUNS.compact, expect.objectContaining(request))
+    expect(invoke).toHaveBeenCalledWith(BASIC_CHAT_RUNS.cancel, invoke.mock.calls[0][1].commandId)
   })
 })

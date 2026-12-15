@@ -13,7 +13,7 @@ import {
   getCompactionBudget,
   OUTPUT_RESERVE_TOKENS,
 } from '@chatbox/core/application/token-estimation/math'
-import { createInitialState, processStreamChunk, withSessionGenerationLock } from '@chatbox/core/generation'
+import { createInitialState, processStreamChunk, hasPendingSessionGeneration, withSessionGenerationLock } from '@chatbox/core/generation'
 import { validatedToolSchema } from '@chatbox/core/mcp/schema'
 import type {
   BasicChatAuxiliaryCommand,
@@ -77,6 +77,7 @@ const compactionCommandSchema = z
     kind: z.enum(['automatic', 'manual', 'generation']),
     prompt: z.string().max(10_000).optional(),
     force: z.boolean().optional(),
+    deferIfBusy: z.boolean().optional(),
     pendingText: z.string().max(100_000).optional(),
     targetMessageId: readId.optional(),
     retainedToolCallId: z.string().trim().min(1).max(256).optional(),
@@ -445,15 +446,25 @@ export class BasicChatRunService {
       if (!command.targetMessageId || !command.retainedToolCallId) {
         throw new Error('Generation compaction requires a target message and retained tool call')
       }
-      return this.runCompaction(
-        command.sessionId,
-        {
-          kind: 'generation',
-          targetMessageId: command.targetMessageId,
-          retainedToolCallId: command.retainedToolCallId,
-        },
-        command.prompt
-      )
+      const id = command.commandId ?? randomUUID()
+      if (this.active.has(id)) throw new Error('Duplicate compaction command')
+      const controller = new AbortController()
+      this.active.set(id, controller)
+      try {
+        return await this.runCompaction(
+          command.sessionId,
+          {
+            kind: 'generation',
+            targetMessageId: command.targetMessageId,
+            retainedToolCallId: command.retainedToolCallId,
+          },
+          command.prompt,
+          id,
+          controller.signal
+        )
+      } finally {
+        this.active.delete(id)
+      }
     }
     // Admission peek without the generation lock, mirroring the renderer: a
     // busy session queues instead of waiting for the in-flight turn to finish.
@@ -462,8 +473,20 @@ export class BasicChatRunService {
     const header = await this.store.readSessionHeader(command.sessionId)
     if (!header) throw new Error('Chat session does not exist')
     const service = this.getCompactionService()
-    if (header.control.generatingAssistantCount > 0 || service.isInProgress(command.sessionId)) {
-      return { status: 'queued', entryId: await this.queueCompaction(command) }
+    const busy = async (): Promise<BasicChatCompactionResult> =>
+      command.deferIfBusy
+        ? { status: 'skipped', reason: 'busy' }
+        : { status: 'queued', entryId: await this.queueCompaction(command) }
+    // A pre-send draft must wait for the preceding turn. Queue deliveries
+    // instead retain their place and retry when the host is free.
+    const preSend = command.kind === 'automatic' && command.pendingText !== undefined
+    if (
+      !preSend &&
+      ((command.deferIfBusy && hasPendingSessionGeneration(command.sessionId)) ||
+        header.control.generatingAssistantCount > 0 ||
+        service.isInProgress(command.sessionId))
+    ) {
+      return busy()
     }
     return withSessionGenerationLock(command.sessionId, async () => {
       // Re-check under the lock: the conversation may have changed since the peek.
@@ -473,7 +496,7 @@ export class BasicChatRunService {
         currentHeader.control.generatingAssistantCount > 0 ||
         service.isInProgress(command.sessionId)
       ) {
-        return { status: 'queued', entryId: await this.queueCompaction(command) }
+        return busy()
       }
       const request: CompactionRequest =
         command.kind === 'manual' || command.force
@@ -482,7 +505,7 @@ export class BasicChatRunService {
               kind: 'automatic',
               ...(command.pendingText ? { pendingMessage: createMessage('user', command.pendingText) } : {}),
             }
-      const result = await this.runCompaction(command.sessionId, request, command.prompt)
+      const result = await this.runCompaction(command.sessionId, request, command.prompt, command.commandId)
       // A completed compression must not leave accepted requests undelivered.
       await this.drainQueuedCompactions(command.sessionId)
       return result
@@ -540,7 +563,9 @@ export class BasicChatRunService {
   private async runCompaction(
     sessionId: string,
     request: CompactionRequest,
-    prompt?: string
+    prompt?: string,
+    id: string = randomUUID(),
+    abortSignal?: AbortSignal
   ): Promise<BasicChatCompactionResult> {
     const service = this.getCompactionService()
     // Restore the persisted baseline once per session per process, so a restart
@@ -552,7 +577,6 @@ export class BasicChatRunService {
         service.restoreCompactedSize(sessionId, read.settings.compactionBaseline)
       }
     }
-    const id = randomUUID()
     let started = false
     let lastWrite = -Infinity
     let pending: ReturnType<typeof setTimeout> | undefined
@@ -569,6 +593,7 @@ export class BasicChatRunService {
       void running(visible.trimEnd().slice(-4096))
     }
     const result = await service.run(sessionId, request, {
+      abortSignal,
       prompt,
       onStart: () => {
         started = true
