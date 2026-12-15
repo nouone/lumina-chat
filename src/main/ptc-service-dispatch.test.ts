@@ -344,6 +344,98 @@ describe('main-host PTC bridge (7g pass 4)', () => {
   }, 30_000)
 })
 
+describe('main-host PTC inner read taint (7g follow-up)', () => {
+  it('taints the run on a successful inner read and denies a later unverifiable inner command', async () => {
+    const { service, store, sessionId, executeTool } = await setupPtc({
+      script: runProgramCode(
+        `const a = await read_file({ file_path: 'note.txt' });\n` +
+          `let msg = '';\n` +
+          `try { await run_command({ command: ${JSON.stringify(deniedCommand)} }) } catch (e) { msg = e.message }\n` +
+          `return a.content + '|' + msg;`
+      ),
+    })
+    const sent = await sendTurn(service, sessionId)
+    await vi.waitFor(async () => expect((await service.read(sessionId))?.runs[0].status).toBe('completed'))
+    expect(await store.readApprovalRequests!(sessionId)).toEqual([])
+    expect(executeTool).toHaveBeenCalledOnce()
+    expect(executeTool).toHaveBeenCalledWith(expect.objectContaining({ toolName: 'read_file' }))
+    const part = await partOf(store, sessionId, sent.reply.id, 'call-1')
+    expect(part).toMatchObject({
+      state: 'result',
+      result: {
+        status: 'completed',
+        result: expect.stringContaining('cannot verify outbound destinations after reading untrusted content'),
+      },
+    })
+    expect((await store.read(sessionId))?.session.runs[0].tainted).toBe(true)
+  }, 30_000)
+
+  it('persists inner-read taint in run state and later request policy context across restart', async () => {
+    const initial = await setupPtc({
+      script: runProgramCode(
+        `const a = await read_file({ file_path: 'note.txt' });\n` +
+          `const r = await run_command({ command: 'pnpm exec tsc --noEmit' });\n` +
+          `return a.content + '|' + r.stdout;`
+      ),
+    })
+    const first = await sendTurn(initial.service, initial.sessionId)
+    await vi.waitFor(async () => expect(await initial.store.readApprovalRequests!(initial.sessionId)).toHaveLength(1))
+    const request = (await initial.store.readApprovalRequests!(initial.sessionId))[0]
+    // The read tainted the run before this nested request was created.
+    expect(request).toMatchObject({ toolName: 'run_command', status: 'pending', policy: { tainted: true } })
+    expect((await initial.store.read(initial.sessionId))?.session.runs[0].tainted).toBe(true)
+    initial.supervisor.killAll()
+    const restarted = await setupPtc({
+      store: initial.store,
+      sessionId: initial.sessionId,
+      script: [[text('Done.')]],
+    })
+    await restarted.service.recoverApprovals()
+    expect((await initial.store.read(initial.sessionId))?.session.runs[0].tainted).toBe(true)
+    const answer = await restarted.service.answerApproval({
+      sessionId: initial.sessionId,
+      requestId: request.requestId,
+      decision: 'approve',
+      clientId: 'client-a',
+    })
+    expect(answer.status).toBe('approved')
+    expect(restarted.executeTool).toHaveBeenCalledOnce()
+    expect(restarted.executeTool).toHaveBeenCalledWith(
+      expect.objectContaining({ toolName: 'run_command', args: { command: 'pnpm exec tsc --noEmit' } })
+    )
+    await vi.waitFor(async () => expect((await restarted.service.read(initial.sessionId))?.runs[0].status).toBe('completed'))
+    expect(await partOf(initial.store, initial.sessionId, first.reply.id, 'call-1')).toMatchObject({ state: 'error' })
+  }, 30_000)
+
+  it('invalidates a nested request created untainted when the run becomes tainted before the answer', async () => {
+    const { service, store, sessionId, executeTool, supervisor } = await setupPtc({
+      script: runProgramCode(`const r = await run_command({ command: ${JSON.stringify(deniedCommand)} }); return r.stdout;`),
+    })
+    const sent = await sendTurn(service, sessionId)
+    await vi.waitFor(async () => expect(await store.readApprovalRequests!(sessionId)).toHaveLength(1))
+    const request = (await store.readApprovalRequests!(sessionId))[0]
+    expect(request.policy.tainted).toBe(false)
+    // The run becomes tainted while the request is pending (untrusted output recorded).
+    await store.updateMessage!(sessionId, sent.reply.id, (current) => {
+      if (!current?.basicChatRun) throw new Error('Missing reply run')
+      return { ...current, basicChatRun: { ...current.basicChatRun, tainted: true } }
+    })
+    const answer = await service.answerApproval({
+      sessionId,
+      requestId: request.requestId,
+      decision: 'approve',
+      clientId: 'client-a',
+    })
+    expect(answer).toMatchObject({
+      status: 'denied',
+      reason: expect.stringContaining('untrusted tool output'),
+      request: { status: 'denied', resolutionReason: expect.stringContaining('untrusted tool output') },
+    })
+    expect(executeTool).not.toHaveBeenCalled()
+    await vi.waitFor(async () => expect(supervisor.activeCount).toBe(0))
+  }, 30_000)
+})
+
 describe('main-host PTC bridge concurrency (7g pass 4 gate)', () => {
   it('serializes concurrent Promise.all calls without loss or duplication', async () => {
     const first = path.join(tmpdir(), `lumina-ptc-a-${randomUUID()}.txt`)

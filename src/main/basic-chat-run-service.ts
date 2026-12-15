@@ -355,6 +355,8 @@ interface PtcCallContext {
   settings: SessionSettings
   tainted: boolean
   unattended: boolean
+  /** Mirrors the direct read taint path: marks the in-memory run tainted. */
+  onTaint: () => void
 }
 
 export class BasicChatRunService {
@@ -799,6 +801,15 @@ export class BasicChatRunService {
         )
       }
       if (request.nested) {
+        const boundRun = read.session.runs.find((candidate) => candidate.id === request.runId)
+        if ((boundRun?.tainted === true) !== (request.policy.tainted ?? false)) {
+          return await this.invalidateApproval(
+            command.sessionId,
+            request,
+            command.clientId,
+            'Approval is no longer valid because the run changed after untrusted tool output.'
+          )
+        }
         return await this.answerNestedApproval(command, read, request, currentPolicy, now)
       }
       const message = read.messages.find((candidate) => candidate.id === request.replyMessageId)
@@ -1665,7 +1676,8 @@ export class BasicChatRunService {
     call: BasicChatToolExecutionInput,
     settings: SessionSettings,
     tainted: boolean,
-    unattended: boolean
+    unattended: boolean,
+    onTaint: () => void
   ): Promise<{ status: 'paused' } | { status: 'outcome'; outcome: Exclude<PtcExecOutcome, { status: 'paused' }> }> {
     const host = this.approvals?.ptc
     if (!host) throw new Error('Programmatic tool calling is unavailable.')
@@ -1679,6 +1691,7 @@ export class BasicChatRunService {
       settings,
       tainted,
       unattended,
+      onTaint,
     }
     const dispatch = (request: PtcBridgeRequest): Promise<PtcInnerDispatchResult> =>
       this.dispatchPtcBridgeCall(request, context)
@@ -1757,6 +1770,12 @@ export class BasicChatRunService {
         tainted: context.tainted,
         unattended: context.unattended,
       })
+      if ((MAIN_HOST_FILE_READ_TOOLS as readonly string[]).includes(request.tool)) {
+        // Same taint rule as direct main-host reads: a successful read taints the run.
+        context.tainted = true
+        context.onTaint()
+        await this.markRunTainted(context.sessionId, context.replyMessageId)
+      }
       return { status: 'allowed', result: result ?? null }
     }
     const workingDirectory = resolveApprovalWorkingDirectory({ args }, context.settings)
@@ -3360,7 +3379,11 @@ export class BasicChatRunService {
                     },
                     settings ?? {},
                     tainted,
-                    unattended
+                    unattended,
+                    () => {
+                      tainted = true
+                      run.tainted = true
+                    }
                   )
                   if (program.status === 'paused') {
                     // Nested approval request persisted and projected by the bridge dispatch.
