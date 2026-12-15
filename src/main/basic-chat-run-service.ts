@@ -611,7 +611,20 @@ export class BasicChatRunService {
       if (preparation?.instructions) {
         prompt.unshift({ role: 'system', content: preparation.instructions })
       }
-      await this.store.admit(session.id, run, revision)
+      let admitRevision = revision
+      for (let attempt = 0; ; attempt++) {
+        try {
+          await this.store.admit(session.id, run, admitRevision)
+          break
+        } catch (error) {
+          if (attempt >= 3 || !(error instanceof Error && error.name === 'SessionWriteConflictError')) throw error
+          // Another header write (for example a send queued behind this one) moved the revision.
+          // Retry only while the conversation itself is unchanged.
+          const fresh = await this.readSession(session.id)
+          if (!fresh || fresh.revision === null || fresh.messages.length !== messages.length) throw error
+          admitRevision = fresh.revision
+        }
+      }
       if (pendingSnapshot && this.store.updateSessionSettings) {
         // Late-write fencing: the snapshot lands only if the session still
         // matches the state right after admission; a conflict skips the write.

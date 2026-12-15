@@ -174,7 +174,7 @@ export class BasicChatSessionRows implements BasicChatStorage {
 
   async checkpointCompaction(sessionId: string, run: BasicChatCompactionRun): Promise<void> {
     await this.service.initialize()
-    await this.service.writes.executeCommand(sessionId, {
+    await this.executeWithConflictRetry(sessionId, {
       type: 'header',
       updater: (header) => {
         if (!header) throw new Error('Chat session does not exist')
@@ -205,9 +205,27 @@ export class BasicChatSessionRows implements BasicChatStorage {
     await this.removeQueuedRequest(sessionId, entryId)
   }
 
+  /**
+   * Header writes here are pure functions of the current header, so a write that
+   * lost a race with a streaming turn's own saves is simply recomputed and retried.
+   */
+  private async executeWithConflictRetry(
+    sessionId: string,
+    command: Parameters<SessionService['writes']['executeCommand']>[1]
+  ): Promise<void> {
+    for (let attempt = 0; ; attempt++) {
+      try {
+        await this.service.writes.executeCommand(sessionId, command)
+        return
+      } catch (error) {
+        if (attempt >= 5 || !(error instanceof SessionWriteConflictError)) throw error
+      }
+    }
+  }
+
   async queueRequest(sessionId: string, entry: BasicChatQueueEntry): Promise<void> {
     await this.service.initialize()
-    await this.service.writes.executeCommand(sessionId, {
+    await this.executeWithConflictRetry(sessionId, {
       type: 'header',
       updater: (header) => {
         if (!header) throw new Error('Chat session does not exist')
@@ -225,7 +243,7 @@ export class BasicChatSessionRows implements BasicChatStorage {
   async queueRequests(sessionId: string, entries: BasicChatQueueEntry[]): Promise<void> {
     if (entries.length === 0) return
     await this.service.initialize()
-    await this.service.writes.executeCommand(sessionId, {
+    await this.executeWithConflictRetry(sessionId, {
       type: 'header',
       updater: (header) => {
         if (!header) throw new Error('Chat session does not exist')
@@ -252,7 +270,7 @@ export class BasicChatSessionRows implements BasicChatStorage {
 
   async replaceQueuedRequest(sessionId: string, entry: BasicChatQueueEntry): Promise<void> {
     await this.service.initialize()
-    await this.service.writes.executeCommand(sessionId, {
+    await this.executeWithConflictRetry(sessionId, {
       type: 'header',
       updater: (header) => {
         if (!header) throw new Error('Chat session does not exist')
@@ -270,7 +288,7 @@ export class BasicChatSessionRows implements BasicChatStorage {
 
   async removeQueuedRequest(sessionId: string, entryId: string): Promise<void> {
     await this.service.initialize()
-    await this.service.writes.executeCommand(sessionId, {
+    await this.executeWithConflictRetry(sessionId, {
       type: 'header',
       updater: (header) => {
         if (!header) throw new Error('Chat session does not exist')
@@ -290,7 +308,7 @@ export class BasicChatSessionRows implements BasicChatStorage {
 
   async markQueuedRequestInFlight(sessionId: string, entryId: string, inFlight: boolean): Promise<void> {
     await this.service.initialize()
-    await this.service.writes.executeCommand(sessionId, {
+    await this.executeWithConflictRetry(sessionId, {
       type: 'header',
       updater: (header) => {
         if (!header) throw new Error('Chat session does not exist')
@@ -310,7 +328,7 @@ export class BasicChatSessionRows implements BasicChatStorage {
 
   async setQueuedRequestSteerRequested(sessionId: string, entryId: string, requested: boolean): Promise<void> {
     await this.service.initialize()
-    await this.service.writes.executeCommand(sessionId, {
+    await this.executeWithConflictRetry(sessionId, {
       type: 'header',
       updater: (header) => {
         if (!header) throw new Error('Chat session does not exist')
@@ -332,7 +350,7 @@ export class BasicChatSessionRows implements BasicChatStorage {
 
   async clearQueuedSteerRequests(sessionId: string): Promise<void> {
     await this.service.initialize()
-    await this.service.writes.executeCommand(sessionId, {
+    await this.executeWithConflictRetry(sessionId, {
       type: 'header',
       updater: (header) => {
         if (!header) throw new Error('Chat session does not exist')
