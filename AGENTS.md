@@ -29,12 +29,24 @@
 - Run builds and tests synchronously with appropriate, bounded timeouts.
 - Keep long-running commands attached to a persistent command session until completion.
 - Use actual process exit codes and expected output artifacts to determine success.
-- Capture command output to logs rather than repeatedly querying build progress.
+- Capture command output rather than repeatedly querying build progress: pipe to `| Select-Object -Last 40`. Do not redirect to files (see Lumina Command Policy).
 - Inspect logs when diagnosing failures or when meaningful progress information is required.
 - For already-detached processes, wait on the tracked process or monitor an explicit completion marker with a bounded timeout.
 - Do not restart a running process merely to obtain its output.
 - Do not rerun successful build or test stages unnecessarily.
 - Reuse current and complete build artifacts.
+
+### Lumina Command Policy
+
+`run_command` is checked by a fail-closed policy. Write commands that pass on the first try; do not retry a denied command in another form.
+
+- No redirection (`>`, `>>`, `2>&1`, `<`), no `&&`, no newlines inside one command, no `$(...)`, no script blocks `{...}`, no backticks, no variable assignment.
+- Chain with `;` or `|` only. Allowed filters: `Where-Object`, `Select-Object`, `Select-String`, `Measure-Object`, `Sort-Object`, `Format-*`, `Out-String`, `Group-Object`. `Where-Object` takes parameter form only (for example `Where-Object Name -like "*x*"`), never `{ $_... }`.
+- To find files use `rg --files | rg "pattern"` or `Get-ChildItem -Recurse -Path <dirs> -Include <globs> -File | Select-Object -ExpandProperty FullName`. Name the directories; do not search `node_modules`.
+- Do not `cd`. Pass paths to the tool instead.
+- Run tests as `pnpm exec vitest run <file> | Select-Object -Last 40`.
+- After you read untrusted content (web pages, fetched or downloaded files), only read-only commands, local test/lint/typecheck/build scripts, and local `git add` and `git commit` are allowed. `git push`, `pull`, `fetch`, installs, `curl` and arbitrary scripts are denied. Do those before reading external content, or leave them for the user.
+- If a tool is denied with "requires a tracked active run", stop and report. Do not retry.
 
 ## Protected Components
 
