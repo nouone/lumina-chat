@@ -133,7 +133,17 @@ const sessions: GenerationSessionPort = {
   updateStreamingCache: (sessionId, message) => updateStreamingCache(sessionId, message),
   async modifyMessage(sessionId, message, refreshCounting, updateOnlyCache) {
     await modifyMessage(sessionId, message, refreshCounting, updateOnlyCache)
-    if (!updateOnlyCache && (message.generating || ['canceled', 'error', 'tool-call-paused'].includes(message.finishReason ?? ''))) {
+    // Observe every non-cache write that can carry a run state: still generating,
+    // or terminal by finishReason (including a normal successful finish) or error.
+    // Without the finishReason branch a terminal write through this port never
+    // reaches observeRunReply, leaving the ledger entry stuck at 'running'.
+    if (
+      !updateOnlyCache &&
+      (message.generating ||
+        message.finishReason !== undefined ||
+        message.error ||
+        message.errorCode !== undefined)
+    ) {
       await observeRunReply(sessionId, message)
     }
   },
