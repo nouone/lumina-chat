@@ -134,3 +134,20 @@ Per the design doc's runtime-placement coupling table and implementation-order r
 - Four passes shipped, each behind `LUMINA_MAIN_BASIC_CHAT=1`: main-owned authenticated discovery (provider listing and credential/config resolution on the main host), main-host connection testing, generation/transport behind a host-safe model transport, and prompt/RAG/media dependencies (attachments, RAG, memory, workspace and Copilot defaults behind a dependency interface), with protected vision/engine implementations left outside the migration.
 - `rendererCredentialConsumersReady` stays false for now: production activation of the main-host provider path is a separate decision, pending slice 7's full integration gate (7j).
 - Next: 7d (compaction).
+
+## Slice 7d handoff: Main-host compaction
+
+- Four passes shipped, each behind `LUMINA_MAIN_BASIC_CHAT=1` (off by default, renderer's normal path untouched): main-host compaction runs (the automatic/manual/generation-time command family inside `BasicChatRunService`, service-owned `ongoing`/`requestOverhead`/`compactedSizes` state, summary via the existing auxiliary operation with one main-side ledger reservation, commit through the 7b durable session port, and the persisted compaction baseline that survives restart); projected compaction state (status, bounded streamed progress, terminal error and retry prompt on the run-state contract, replacing the renderer-only jotai atom); and the trigger/queue cutover (renderer send flow and manual entry points routed through the main commands, durable queue entry kept 7e-compatible, `deferIfBusy` path for renderer-owned work, renderer orchestration retired behind the flag).
+- Pass 4 is the cutover rehearsal: a real-Electron acceptance test (crash mid-summary with a killed child, fresh-process recovery, no-immediate-re-trigger after restart, two simultaneous clients with one summary write and one reservation) written and committed but not yet executed, so cutover readiness is not yet confirmed. Production activation review stays with the slice-7 integration gate (7j).
+- Next: 7e (queue and steering).
+
+## Out-of-slice bug-fix round (Dec 14)
+
+Six commits landed outside slice 7 (five bugs plus one pure layout follow-on), verified by static diff review only, no tests executed:
+
+- Judge verification surface (`f71df007`): the desktop Judge toolset shipped no `run_command`, so every Judge verification fell back to static inspection. `buildDefaultJudgeToolset` is now async and registers `run_command` via `buildRunCommandTool`, gated by a new two-tier `classifyJudgeRunCommand` policy: tier 1 read-only inspection, tier 2 verification commands (test runners, tsc, linters; watcher flags denied), with chaining and filter pipelines allowed.
+- Tool-admission gate for host-driven turns (`ba0d55d2`): main-host runs had no renderer-side ledger row, so the RunLedger tool-admission gate never recognized them. Run admission and terminal state now mirror into the renderer's RunLedger (`basic-chat-run-mirror.ts`, `linkReply` at admission, terminal status at completion).
+- Rewind staying disabled after a run finished (`5fba7236`): `RunFileChangesForReply` never refreshed on run completion, leaving the Rewind control stuck disabled.
+- Run status badge placement (`8b45baea`, `0ee13abf`): the badge moved from the page header into the input toolbar, then merged into the Work Mode status row when that row is showing, instead of rendering separately.
+- Stuck Running badge (`4ac485d4`): `modifyMessage`'s observe condition in `CurrentGenerationService` never matched a normal successful finish, so a terminal `finishReason` was never written to the RunLedger and the badge stayed Running forever. A 210-line completion-trace test landed with the fix (not executed in this round).
+- Timeline Loader spinner (`abf56a94`): a logged `'running'` event in the Run History timeline reused the live-status badge component, so a past event animated forever. The spinner is now live-only; a history row gets a static icon instead.
