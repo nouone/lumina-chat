@@ -23,6 +23,7 @@ vi.mock('@/stores/run-history', () => ({ initializeRunLedger: vi.fn(), cancelTra
 const continuation = vi.hoisted(() => ({ findSafeRunReply: vi.fn(), continueBudgetedRun: vi.fn() }))
 vi.mock('@/stores/continue-budgeted-run', () => continuation)
 vi.mock('react-i18next', () => ({
+  initReactI18next: { type: '3rdParty', init: vi.fn() },
   useTranslation: () => ({
     t: (text: string, values?: Record<string, string>) =>
       text.replace(/{{(\w+)}}/g, (_, key) => String(values?.[key])),
