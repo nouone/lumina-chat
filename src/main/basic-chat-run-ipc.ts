@@ -3,9 +3,11 @@ import {
   basicChatApprovalMirror,
   basicChatCompactionMirror,
   basicChatImagePaintProgress,
+  basicChatJudgeMirror,
   basicChatRunMirror,
   basicChatToolProgress,
 } from '@shared/basic-chat-runs'
+import { judgeAnswerIpcSchema, judgeReadSchema } from './basic-chat-judge'
 import { BasicChatApprovalDecisionSchema } from '@shared/basic-chat-approvals'
 import { z } from 'zod'
 import type { KeyValueStoragePort } from '@chatbox/core/ports'
@@ -175,6 +177,11 @@ export function registerBasicChatRunHandlers(
             (event) => {
               const owner = getOwner()
               if (owner && !owner.isDestroyed()) owner.send(basicChatApprovalMirror, event)
+            },
+            // Judge review push: created and updated review records reach the renderer.
+            (event) => {
+              const owner = getOwner()
+              if (owner && !owner.isDestroyed()) owner.send(basicChatJudgeMirror, event)
             }
           )
           // A restart must re-drive whatever the durable queue still holds.
@@ -210,6 +217,9 @@ export function registerBasicChatRunHandlers(
       'migrateQueue',
       'readApprovals',
       'answerApproval',
+      'judgeStart',
+      'judgeAnswer',
+      'judgeRead',
     ] as const) {
       ipcMain.handle(BASIC_CHAT_RUNS[operation], async (event, raw: unknown) => {
         const owner = getOwner()
@@ -229,6 +239,13 @@ export function registerBasicChatRunHandlers(
         if (operation === 'answerApproval') {
           const command = approvalAnswerPayloadSchema.parse(raw)
           return service.answerApproval({ ...command, clientId: APPROVAL_CLIENT_ID })
+        }
+        if (operation === 'judgeRead') {
+          return service.judgeRead(judgeReadSchema.parse(raw))
+        }
+        if (operation === 'judgeAnswer') {
+          const command = judgeAnswerIpcSchema.parse(raw)
+          return service.judgeAnswer({ ...command, clientId: APPROVAL_CLIENT_ID })
         }
         if (operation === 'migrateQueue') {
           const result = await service.migrateQueue(raw)

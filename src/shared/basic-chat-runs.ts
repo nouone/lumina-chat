@@ -1,4 +1,5 @@
 import type { BasicChatApprovalDecision, BasicChatApprovalRequest } from '@shared/basic-chat-approvals'
+import type { BasicChatJudgeReview } from '@shared/basic-chat-judge'
 import type { CompactionServiceResult } from '@chatbox/core/application/context'
 import type {
   SessionContextRequest,
@@ -27,6 +28,9 @@ export const BASIC_CHAT_RUNS = {
   migrateQueue: 'basic-chat:migrate-queue',
   readApprovals: 'basic-chat:read-approvals',
   answerApproval: 'basic-chat:answer-approval',
+  judgeStart: 'basic-chat:judge-start',
+  judgeAnswer: 'basic-chat:judge-answer',
+  judgeRead: 'basic-chat:judge-read',
 } as const
 
 /** Answering a persisted approval carries only the request identity and the decision. */
@@ -44,6 +48,9 @@ export type BasicChatApprovalAnswerOutcome =
 
 /** Push channel: a persisted approval request was created or resolved. */
 export const basicChatApprovalMirror = 'basic-chat:approval-mirror'
+
+/** Push channel: a Judge review record was created or updated. */
+export const basicChatJudgeMirror = 'basic-chat:judge-mirror'
 
 export interface BasicChatApprovalMirrorEvent {
   sessionId: string
@@ -391,6 +398,18 @@ export interface BasicChatStorage {
   updateMessage?(sessionId: string, messageId: string, updater: (message: Message | undefined) => Message): Promise<void>
   /** Sessions whose durable settings carry approval requests. */
   readApprovalSessionIds?(): Promise<string[]>
+  /** Durable Judge review records stored beside the queue/approval requests. */
+  readJudgeReviews?(sessionId: string): Promise<BasicChatJudgeReview[]>
+  /** Appends one review; resolves false when the reviewId already exists. */
+  createJudgeReview?(sessionId: string, review: BasicChatJudgeReview): Promise<boolean>
+  /** Conditional update of one stored review under the session header write. */
+  updateJudgeReview?(
+    sessionId: string,
+    reviewId: string,
+    update: (review: BasicChatJudgeReview) => BasicChatJudgeReview | undefined
+  ): Promise<{ applied: boolean; review?: BasicChatJudgeReview }>
+  /** Sessions whose durable settings carry Judge review records. */
+  readJudgeSessionIds?(): Promise<string[]>
   /** Every durable chat session id; restart reconciliation scans interrupted tool calls. */
   readSessionIds?(): Promise<string[]>
 }

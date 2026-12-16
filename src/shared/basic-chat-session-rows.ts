@@ -9,6 +9,7 @@ import type { SessionContextRequest, SessionContextSource } from '@chatbox/core/
 import type { SessionHeaderRead } from '@chatbox/core/ports/session-row-repository'
 import type { CompactionQueueEntry } from '@chatbox/core/domain/settings/settings-schema'
 import type { BasicChatApprovalRequest } from '@shared/basic-chat-approvals'
+import type { BasicChatJudgeReview } from '@shared/basic-chat-judge'
 import type { BasicChatCompactionRun, BasicChatQueueEntry, BasicChatRead, BasicChatRun, BasicChatSession, BasicChatStorage } from '@shared/basic-chat-runs'
 import type { Message, SessionSettings } from '@shared/types'
 
@@ -469,6 +470,67 @@ export class BasicChatSessionRows implements BasicChatStorage {
       },
     })
     return { applied, ...(updated ? { request: updated } : {}) }
+  }
+
+  async readJudgeReviews(sessionId: string): Promise<BasicChatJudgeReview[]> {
+    await this.service.initialize()
+    const read = await this.repository.getSessionHeader(sessionId)
+    return read?.header.settings?.judgeReviews ?? []
+  }
+
+  async createJudgeReview(sessionId: string, review: BasicChatJudgeReview): Promise<boolean> {
+    await this.service.initialize()
+    let created = false
+    await this.executeWithConflictRetry(sessionId, {
+      type: 'header',
+      updater: (header) => {
+        if (!header) throw new Error('Chat session does not exist')
+        const current = header.settings?.judgeReviews ?? []
+        created = !current.some((existing) => existing.reviewId === review.reviewId)
+        if (!created) return header
+        return { ...header, settings: { ...header.settings, judgeReviews: [...current, review] } }
+      },
+    })
+    return created
+  }
+
+  async updateJudgeReview(
+    sessionId: string,
+    reviewId: string,
+    update: (review: BasicChatJudgeReview) => BasicChatJudgeReview | undefined
+  ): Promise<{ applied: boolean; review?: BasicChatJudgeReview }> {
+    await this.service.initialize()
+    let applied = false
+    let updated: BasicChatJudgeReview | undefined
+    await this.executeWithConflictRetry(sessionId, {
+      type: 'header',
+      updater: (header) => {
+        if (!header) throw new Error('Chat session does not exist')
+        applied = false
+        updated = undefined
+        const reviews = header.settings?.judgeReviews ?? []
+        const index = reviews.findIndex((review) => review.reviewId === reviewId)
+        if (index < 0) return header
+        const next = update(reviews[index])
+        if (!next || next === reviews[index]) return header
+        applied = true
+        updated = next
+        const copy = [...reviews]
+        copy[index] = next
+        return { ...header, settings: { ...header.settings, judgeReviews: copy } }
+      },
+    })
+    return { applied, ...(updated ? { review: updated } : {}) }
+  }
+
+  async readJudgeSessionIds(): Promise<string[]> {
+    await this.service.initialize()
+    const ids: string[] = []
+    for (const sessionId of await this.rows.listSessionIds()) {
+      const settings = (await this.repository.getSessionHeader(sessionId))?.header.settings
+      if ((settings?.judgeReviews ?? []).length > 0) ids.push(sessionId)
+    }
+    return ids
   }
 
   async updateMessage(

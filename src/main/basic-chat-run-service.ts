@@ -17,6 +17,13 @@ import {
   type BasicChatApprovalUiPayload,
 } from '@shared/basic-chat-approvals'
 import {
+  type BasicChatJudgeAnswerOutcome,
+  type BasicChatJudgeMirrorEvent,
+  type BasicChatJudgeReview,
+  type BasicChatJudgeStartOutcome,
+  isTerminalJudgeReviewStatus,
+} from '@shared/basic-chat-judge'
+import {
   FALLBACK_CONTEXT_WINDOW_TOKENS,
   getCompactionBudget,
   OUTPUT_RESERVE_TOKENS,
@@ -92,6 +99,23 @@ import { PTC_MAX_TIMEOUT_MS, PTC_TOOLS, type PtcBridgeRequest, type PtcExecOutco
 import { ptcPausedInfoFor, type PtcInnerDispatchResult, type MainPtcRunResult } from './ptc/main-ptc-host'
 import { evaluateMainHostToolAdmission } from './tool-policy'
 import { registerBasicChatSteeringConsumer } from './basic-chat-steering'
+import { languageNameMap } from '@chatbox/i18n'
+import { decideAutoReview, selectReviewTarget } from '@shared/executor-judge/auto-review'
+import { buildJudgeSystemPrompt } from '@shared/executor-judge/prompt'
+import { runExecutorJudge } from '@shared/executor-judge/orchestrator'
+import {
+  buildRunLabel,
+  resolveJudgeSelection,
+  resolveSessionMaxCycles,
+} from '@shared/executor-judge/selection'
+import { buildMainJudgeToolset } from './judge-tools'
+import {
+  executorJudgePartFromReview,
+  judgeAnswerSchema,
+  judgeReadSchema,
+  judgeStartCommandSchema,
+  resolveMainJudgeReasoning,
+} from './basic-chat-judge'
 
 const readId = z
   .string()
@@ -359,6 +383,17 @@ interface PtcCallContext {
   onTaint: () => void
 }
 
+interface ActiveJudgeReviewControl {
+  sessionId: string
+  reviewId: string
+  controller: AbortController
+  steeringNotes: string[]
+  paused: boolean
+  pausedResolvers: Array<() => void>
+  gateResolvers: Array<(decision: 'continue' | 'stop') => void>
+  executionIds: Set<string>
+}
+
 export class BasicChatRunService {
   private readonly active = new Map<string, AbortController>()
 
@@ -394,8 +429,16 @@ export class BasicChatRunService {
     /** Main-side admission/safety/clock and the tool executor seam. */
     private readonly approvals?: BasicChatApprovalOptions,
     /** Pushes created and resolved approval requests to the renderer. */
-    private readonly mirrorApproval?: (event: BasicChatApprovalMirrorEvent) => void
-  ) {}
+    private readonly mirrorApproval?: (event: BasicChatApprovalMirrorEvent) => void,
+    /** Pushes created and updated Judge review records to the renderer. */
+    private readonly mirrorJudge?: (event: BasicChatJudgeMirrorEvent) => void
+  ) {
+    void this.mirrorJudge
+  }
+
+  private readonly judgeControls = new Map<string, ActiveJudgeReviewControl>()
+  private readonly judgeActiveBySession = new Map<string, string>()
+  private judgeRunCounter = 0
 
   private emitApproval(request: BasicChatApprovalRequest | undefined): void {
     if (request) this.mirrorApproval?.({ sessionId: request.sessionId, request })
@@ -414,6 +457,398 @@ export class BasicChatRunService {
   // generation to check at its next safe chunk boundary. A restart has no
   // running generation, so the entry simply delivers in order.
   private readonly steerSignals = new Set<string>()
+
+  private emitJudge(review: BasicChatJudgeReview | undefined): void {
+    if (review) this.mirrorJudge?.({ sessionId: review.sessionId, review })
+  }
+
+  /** Writes the read-only part projection of a durable review record. */
+  private async projectJudgeReview(review: BasicChatJudgeReview): Promise<void> {
+    const part = executorJudgePartFromReview(review)
+    await this.updateReplyMessage(review.sessionId, review.replyMessageId, (current) => {
+      const parts = [...current.contentParts]
+      const index = parts.findIndex((item) => item.type === 'executor-judge' && item.runId === review.runId)
+      if (index >= 0) {
+        parts[index] = part
+        return { ...current, contentParts: parts }
+      }
+      return { ...current, contentParts: [...parts, part] }
+    })
+    this.emitJudge(review)
+  }
+
+  private async transitionJudgeReview(
+    sessionId: string,
+    reviewId: string,
+    update: (review: BasicChatJudgeReview) => BasicChatJudgeReview | undefined
+  ): Promise<BasicChatJudgeReview | undefined> {
+    const result = await this.store.updateJudgeReview?.(sessionId, reviewId, update)
+    return result?.applied ? result.review : undefined
+  }
+
+  /** Restart: running/awaiting reviews are terminal and nothing is replayed. */
+  async recoverJudgeReviews(): Promise<void> {
+    if (!this.store.readJudgeSessionIds) return
+    for (const sessionId of await this.store.readJudgeSessionIds()) {
+      await withSessionGenerationLock(sessionId, async () => {
+        const now = this.approvalNow()
+        const reviews = (await this.store.readJudgeReviews?.(sessionId)) ?? []
+        for (const review of reviews) {
+          if (isTerminalJudgeReviewStatus(review.status)) continue
+          const interrupted = await this.transitionJudgeReview(sessionId, review.reviewId, (current) =>
+            isTerminalJudgeReviewStatus(current.status)
+              ? undefined
+              : { ...current, status: 'interrupted', paused: undefined, updatedAt: now, finishedAt: now, error: 'The app restarted during the review; nothing was replayed.' }
+          )
+          if (interrupted) {
+            try {
+              await this.projectJudgeReview(interrupted)
+            } catch {
+              // Projection of a deleted reply must not block recovery.
+            }
+          }
+        }
+      })
+    }
+  }
+
+  async judgeRead(raw: unknown): Promise<BasicChatJudgeReview[]> {
+    const { sessionId } = judgeReadSchema.parse(raw)
+    return (await this.store.readJudgeReviews?.(sessionId)) ?? []
+  }
+
+  private judgeActive(sessionId: string): string | undefined {
+    const reviewId = this.judgeActiveBySession.get(sessionId)
+    if (!reviewId) return undefined
+    return this.judgeControls.has(reviewId) ? reviewId : undefined
+  }
+
+  /**
+   * Starts a main-host Judge review over an existing settled reply. The reply
+   * is reviewed as a work product (review-first); corrections in supervised or
+   * autonomous mode call the session's own model.
+   */
+  async judgeStart(raw: unknown): Promise<BasicChatJudgeStartOutcome> {
+    const command = judgeStartCommandSchema.parse(raw)
+    const { sessionId } = command
+    return await withSessionGenerationLock(sessionId, async () => {
+      const read = await this.readSession(sessionId)
+      if (!read) throw new Error('Chat session does not exist')
+      const reply = read.messages.find(
+        (message) => message.id === command.replyMessageId && message.role === 'assistant'
+      )
+      if (!reply) return { status: 'conflict', reason: 'No assistant reply to review was found.' }
+      const settings = read.settings ?? {}
+      const activeId = this.judgeActive(sessionId)
+      if (activeId) {
+        const active = (await this.store.readJudgeReviews?.(sessionId))?.find((r) => r.reviewId === activeId)
+        return { status: 'conflict', ...(active ? { review: active } : {}), reason: 'A review is already running for this session.' }
+      }
+      if (!this.store.createJudgeReview || !this.store.updateJudgeReview) {
+        throw new Error('Judge review storage is unavailable')
+      }
+      const mode = command.mode ?? (settings.executorJudge?.mode === 'autonomous' ? 'autonomous' : settings.executorJudge?.mode === 'manual' ? 'manual' : 'supervised')
+      const selection = resolveJudgeSelection(settings)
+      if (!selection.provider || !selection.modelId) {
+        return { status: 'conflict', reason: 'Judge model is not configured.' }
+      }
+      const maxCycles = mode === 'manual' && !command.issues?.length ? 1 : (command.maxCycles ?? resolveSessionMaxCycles(settings))
+      const runId = buildRunLabel(++this.judgeRunCounter)
+      const reviewId = randomUUID()
+      const now = this.approvalNow()
+      const review: BasicChatJudgeReview = {
+        reviewId,
+        sessionId,
+        replyMessageId: reply.id,
+        runId,
+        mode,
+        status: 'running',
+        cycle: 1,
+        maxCycles,
+        selection: { provider: selection.provider, modelId: selection.modelId },
+        createdAt: now,
+        updatedAt: now,
+      }
+      const created = await this.store.createJudgeReview(sessionId, review)
+      if (!created) return { status: 'conflict', reason: 'A review with this identity already exists.' }
+      await this.projectJudgeReview(review)
+      // Run detached: the command resolves once the durable record exists.
+      void this.runJudgeReview(review, reply, this.taskTextForReply(read, reply), settings, command.issues ?? []).catch(
+        (error: unknown) => this.reportError(error)
+      )
+      return { status: 'started', review }
+    })
+  }
+
+  private taskTextForReply(read: BasicChatRead, reply: Message): string {
+    const index = read.messages.findIndex((message) => message.id === reply.id)
+    for (let i = index - 1; i >= 0; i -= 1) {
+      if (read.messages[i].role === 'user') {
+        const text = getMessageText(read.messages[i], true, false).trim()
+        if (text) return text
+      }
+    }
+    return 'Review the assistant reply.'
+  }
+
+  private async runJudgeReview(
+    initial: BasicChatJudgeReview,
+    reply: Message,
+    taskText: string,
+    settings: SessionSettings,
+    seedIssues: string[]
+  ): Promise<void> {
+    void reply
+    const { sessionId, reviewId, runId, mode } = initial
+    const controller = new AbortController()
+    const control: ActiveJudgeReviewControl = {
+      sessionId,
+      reviewId,
+      controller,
+      steeringNotes: [],
+      paused: false,
+      pausedResolvers: [],
+      gateResolvers: [],
+      executionIds: new Set(),
+    }
+    this.judgeControls.set(reviewId, control)
+    this.judgeActiveBySession.set(sessionId, reviewId)
+    const persist = async (patch: Partial<BasicChatJudgeReview>): Promise<void> => {
+      const now = this.approvalNow()
+      const updated = await this.transitionJudgeReview(sessionId, reviewId, (current) =>
+        isTerminalJudgeReviewStatus(current.status)
+          ? undefined
+          : {
+              ...current,
+              ...patch,
+              updatedAt: now,
+              ...(patch.status && isTerminalJudgeReviewStatus(patch.status) ? { finishedAt: now } : {}),
+            }
+      )
+      if (!updated) return
+      await this.projectJudgeReview(updated)
+    }
+    let slot: ReturnType<InferenceScheduler['enqueue']> | undefined
+    try {
+      const selection = resolveJudgeSelection(settings)
+      if (!selection.provider || !selection.modelId) throw new Error('Judge model is not configured.')
+      const sessionProvider = settings.provider ? await this.resolveProvider({ provider: settings.provider, modelId: settings.modelId ?? '' }) : undefined
+      const judgeProvider = await this.resolveProvider({ provider: selection.provider, modelId: selection.modelId })
+      this.scheduler.registerProvider(selection.provider, { concurrency: judgeProvider.concurrency })
+      slot = this.scheduler.enqueue({ priority: 'judge', providerId: selection.provider, model: selection.modelId })
+      await slot.whenRunning()
+      if (controller.signal.aborted) throw new DOMException('The operation was aborted.', 'AbortError')
+      const reasoning = resolveMainJudgeReasoning(settings, this.readGlobalSettings?.(), selection.provider, selection.modelId)
+      const judgeTools = this.approvals?.ptc
+        ? buildMainJudgeToolset({
+            sessionId,
+            toolCallId: runId,
+            roots: (settings.workingDirectories ?? []).filter((directory) => directory.trim().length > 0),
+            safety: this.approvals.readSafetyLists(),
+            host: this.approvals.ptc,
+            onExecutionId: (id) => {
+              if (id) control.executionIds.add(id)
+            },
+          })
+        : undefined
+      const languageCode = (this.readGlobalSettings?.()?.language ?? 'en') as keyof typeof languageNameMap
+      const languageName = languageNameMap[languageCode] ?? 'English'
+      const gate = mode === 'supervised'
+        ? async (_cycle: number, issues: string[]): Promise<'continue' | 'stop'> => {
+            await persist({ status: 'awaiting_approval', issues })
+            const waitForResume = async () => {
+              while (control.paused && !controller.signal.aborted) {
+                await new Promise<void>((resolve) => control.pausedResolvers.push(resolve))
+              }
+            }
+            await waitForResume()
+            if (controller.signal.aborted) return 'stop'
+            const decision = await new Promise<'continue' | 'stop'>((resolve) => control.gateResolvers.push(resolve))
+            await waitForResume()
+            if (controller.signal.aborted) return 'stop'
+            await persist({ status: 'running' })
+            return decision
+          }
+        : undefined
+      const record = await runExecutorJudge({
+        task: {
+          id: `${runId}-task`,
+          role: 'user',
+          timestamp: this.approvalNow(),
+          contentParts: [{ type: 'text', text: taskText }],
+        },
+        ports: {
+          executor: sessionProvider?.model as unknown as ModelInterface,
+          judge: judgeProvider.model as unknown as ModelInterface,
+          ...(judgeTools ? { judgeTools } : {}),
+          ...(reasoning.providerOptions ? { judgeProviderOptions: reasoning.providerOptions } : {}),
+          systemPrompt: { executor: '', judge: buildJudgeSystemPrompt(languageName) },
+          maxCycles: initial.maxCycles,
+          signal: controller.signal,
+          conversationLabel: runId,
+          seedExecutorOutput: getMessageText(reply, true, false),
+          ...(seedIssues.length ? { seedIssues } : {}),
+          ...(gate ? { gateBeforeCorrection: gate } : {}),
+          takeSteeringNotes: () => {
+            const notes = control.steeringNotes
+            control.steeringNotes = []
+            return notes
+          },
+          convertMessages: async (messages, options) => {
+            const { convertToModelMessages } = await import('@shared/services/model-message-converter')
+            return await convertToModelMessages(messages, async () => null, options)
+          },
+        },
+      })
+      const lastCycle = record.cycles.at(-1)
+      const verdict = lastCycle?.verdict
+      await persist({
+        status: record.status === 'judge_unavailable' ? 'judge_error' : record.status,
+        cycle: record.cycles.length || 1,
+        ...(verdict?.status === 'needs_correction' ? { issues: verdict.issues } : {}),
+        ...(verdict && (verdict.status === 'pass' || verdict.status === 'unverified')
+          ? { summary: verdict.summary }
+          : {}),
+        ...(verdict?.evidence?.length ? { evidence: verdict.evidence } : {}),
+        ...(verdict?.notes?.length ? { notes: verdict.notes } : {}),
+        ...(record.error ? { error: record.error } : {}),
+        judgeModel: selection.modelId,
+        ...(reasoning.level ? { judgeReasoningEffort: reasoning.level } : {}),
+        executorUsage: record.executorUsage as Record<string, unknown>,
+        judgeUsage: record.judgeUsage as Record<string, unknown>,
+        ...(record.executorTiming ? { executorTiming: record.executorTiming as Record<string, unknown> } : {}),
+        ...(record.judgeTiming ? { judgeTiming: record.judgeTiming as Record<string, unknown> } : {}),
+      })
+    } catch (error) {
+      const aborted = controller.signal.aborted || (error instanceof Error && error.name === 'AbortError')
+      await persist(
+        aborted
+          ? { status: 'cancelled', error: 'The review was cancelled.' }
+          : { status: 'judge_error', error: error instanceof Error ? error.message : String(error) }
+      ).catch(() => {})
+    } finally {
+      slot?.markTerminated()
+      for (const executionId of control.executionIds) this.approvals?.ptc?.cancel(executionId)
+      if (this.judgeControls.get(reviewId) === control) this.judgeControls.delete(reviewId)
+      if (this.judgeActiveBySession.get(sessionId) === reviewId) this.judgeActiveBySession.delete(sessionId)
+    }
+  }
+
+  /** Judge review command: approve/reject the gate, pause/resume, cancel, steer. */
+  async judgeAnswer(raw: unknown): Promise<BasicChatJudgeAnswerOutcome> {
+    const command = judgeAnswerSchema.parse(raw)
+    const { sessionId, reviewId, action } = command
+    return await withSessionGenerationLock(sessionId, async () => {
+      const review = (await this.store.readJudgeReviews?.(sessionId))?.find((r) => r.reviewId === reviewId)
+      if (!review) return { status: 'not-found' }
+      const control = this.judgeControls.get(reviewId)
+      if (isTerminalJudgeReviewStatus(review.status)) {
+        return { status: 'conflict', review, reason: 'The review is already finished.' }
+      }
+      if (!control) return { status: 'conflict', review, reason: 'The review is no longer active.' }
+      switch (action) {
+        case 'approve':
+        case 'reject': {
+          if (review.status !== 'awaiting_approval') {
+            return { status: 'conflict', review, reason: 'No review is waiting for approval.' }
+          }
+          const resolver = control.gateResolvers.shift()
+          const decided = await this.transitionJudgeReview(sessionId, reviewId, (current) =>
+            current.status === 'awaiting_approval' ? { ...current, updatedAt: this.approvalNow() } : undefined
+          )
+          if (!resolver || !decided) return { status: 'conflict', review, reason: 'No review is waiting for approval.' }
+          resolver(action === 'approve' ? 'continue' : 'stop')
+          return { status: 'ok', review: decided }
+        }
+        case 'pause': {
+          if (control.paused) return { status: 'conflict', review, reason: 'The review is already paused.' }
+          control.paused = true
+          const paused = await this.transitionJudgeReview(sessionId, reviewId, (current) =>
+            isTerminalJudgeReviewStatus(current.status) ? undefined : { ...current, paused: true, updatedAt: this.approvalNow() }
+          )
+          if (!paused) return { status: 'conflict', review }
+          await this.projectJudgeReview(paused)
+          return { status: 'ok', review: paused }
+        }
+        case 'resume': {
+          if (!control.paused) return { status: 'conflict', review, reason: 'The review is not paused.' }
+          control.paused = false
+          const waiters = control.pausedResolvers
+          control.pausedResolvers = []
+          for (const resolve of waiters) resolve()
+          const resumed = await this.transitionJudgeReview(sessionId, reviewId, (current) =>
+            isTerminalJudgeReviewStatus(current.status) ? undefined : { ...current, paused: undefined, updatedAt: this.approvalNow() }
+          )
+          if (!resumed) return { status: 'conflict', review }
+          await this.projectJudgeReview(resumed)
+          return { status: 'ok', review: resumed }
+        }
+        case 'cancel': {
+          const cancelled = await this.transitionJudgeReview(sessionId, reviewId, (current) =>
+            isTerminalJudgeReviewStatus(current.status)
+              ? undefined
+              : { ...current, status: 'cancelled', paused: undefined, updatedAt: this.approvalNow(), finishedAt: this.approvalNow(), error: 'The review was cancelled.' }
+          )
+          if (!cancelled) return { status: 'conflict', review }
+          control.controller.abort()
+          for (const resolve of control.gateResolvers) resolve('stop')
+          control.gateResolvers = []
+          if (control.paused) {
+            control.paused = false
+            for (const resolve of control.pausedResolvers) resolve()
+            control.pausedResolvers = []
+          }
+          for (const executionId of control.executionIds) this.approvals?.ptc?.cancel(executionId)
+          await this.projectJudgeReview(cancelled)
+          return { status: 'ok', review: cancelled }
+        }
+        case 'steer': {
+          const note = (command.note ?? '').trim()
+          if (!note) return { status: 'conflict', review, reason: 'A steering note is required while a review is running.' }
+          control.steeringNotes.push(note)
+          return { status: 'ok', review }
+        }
+        default:
+          return { status: 'conflict', review, reason: 'Unknown review action.' }
+      }
+    })
+  }
+
+  /** Main-host auto-review admission evaluated from durable state; no model judgment. */
+  private async maybeAutoReviewAfterTurn(sessionId: string, settings: SessionSettings): Promise<void> {
+    try {
+      if (!this.store.createJudgeReview || !this.store.updateJudgeReview) return
+      if (settings.executorJudge?.enabled !== true) return
+      if (settings.executorJudge.mode === 'manual') return
+      if (this.judgeActive(sessionId)) return
+      const read = await this.readSession(sessionId)
+      if (!read) return
+      const window = read.messages.slice(-20)
+      const target = selectReviewTarget(window)
+      const reviews = (await this.store.readJudgeReviews?.(sessionId)) ?? []
+      const generating = read.messages.some((message) => message.generating === true)
+      const queued = (await this.store.readQueuedRequests(sessionId).catch(() => [])).length > 0
+      const decision = decideAutoReview({
+        sessionType: 'chat',
+        reply: target?.reply ?? null,
+        ...(target?.prompt ? { prompt: target.prompt } : {}),
+        judge: settings.executorJudge,
+        controllerRunning: false,
+        generating,
+        queued,
+        alreadyReviewed: target ? reviews.some((review) => review.replyMessageId === target.reply.id) : false,
+      })
+      if (!decision.triggered || !target) return
+      const outcome = await this.judgeStart({
+        sessionId,
+        replyMessageId: target.reply.id,
+        mode: settings.executorJudge.mode === 'autonomous' ? 'autonomous' : 'supervised',
+      })
+      void outcome
+    } catch {
+      // Auto-review admission is best-effort and never affects the turn.
+    }
+  }
 
   async create(raw: unknown): Promise<BasicChatSession> {
     const input = selectionSchema
@@ -445,6 +880,7 @@ export class BasicChatRunService {
    */
   async recoverQueuedWork(): Promise<void> {
     await this.recoverApprovals()
+    await this.recoverJudgeReviews()
     // Interrupted main-host loop calls left in the live `call` state have an
     // unknown outcome after a crash; project them without re-running anything.
     for (const sessionId of (await this.store.readSessionIds?.()) ?? []) {
@@ -3514,6 +3950,10 @@ export class BasicChatRunService {
       // Queued sends wait for exactly this moment: the turn that made the session
       // busy has settled, so the head of the durable queue can be delivered.
       this.scheduleDrain(session.id)
+      // A settled main-host reply may qualify for automatic Judge review.
+      if (!pausedTurn && run.status === 'completed') {
+        void this.maybeAutoReviewAfterTurn(session.id, settings ?? {})
+      }
     }
   }
 }

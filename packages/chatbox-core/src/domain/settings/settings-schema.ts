@@ -1,4 +1,5 @@
 import { BasicChatApprovalRequestSchema } from '@shared/basic-chat-approvals'
+import { BasicChatJudgeReviewSchema } from '@shared/basic-chat-judge'
 import { LOCAL_WORK_CAPABILITY_IDS } from '@shared/mobile-work/capabilities'
 import { z } from 'zod'
 import { DEFAULT_INTERFACE_COLORS, getDefaultInterfaceColors } from '../../theme-colors'
@@ -333,6 +334,8 @@ export const SessionSettingsSchema = GlobalSessionSettingsSchema.extend({
   // Durable main-host approval requests; the paused tool-call part is a projection
   // of this record, never the decision record itself.
   approvalRequests: z.array(BasicChatApprovalRequestSchema).optional().catch(undefined),
+  // Durable main-host Judge review records; the executor-judge part is a projection.
+  judgeReviews: z.array(BasicChatJudgeReviewSchema).optional().catch(undefined),
   compactionBaseline: CompactionBaselineSchema.optional().catch(undefined),
   // Claude prompt caching uses the provider default when omitted. Persist only
   // explicit overrides here so reasoning option updates cannot clear them.
