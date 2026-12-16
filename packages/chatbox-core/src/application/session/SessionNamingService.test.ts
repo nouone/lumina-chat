@@ -202,7 +202,7 @@ describe('SessionNamingService', () => {
     await vi.waitFor(() => expect(harness.session?.name).toBe('Beijing Travel Plan'))
   })
 
-  test('spends no model request while the reply streams, and names once it settles', async () => {
+  test('names from the first prompt while the reply is still streaming', async () => {
     const harness = createHarness()
     const streaming = createSession({
       messages: [
@@ -212,21 +212,10 @@ describe('SessionNamingService', () => {
     })
     harness.setSession(streaming)
 
-    // The attempt runs mid-turn: the engine has no stored title to give (no
-    // lookup port wired), so nothing is written and no model request is spent.
+    // Nou: name as soon as the work starts; the title comes from the first
+    // prompt either way, so there is no reason to wait for the reply.
     harness.service.scheduleNameAndThreadName('session-1')
     harness.scheduled[0].callback()
-    await vi.waitFor(() =>
-      expect(harness.service.isActive(buildNameGenerationAttemptKey('name', 'session-1'))).toBe(false)
-    )
-    expect(harness.chat).not.toHaveBeenCalled()
-    expect(harness.session?.name).toBe('Untitled')
-
-    // The settling write re-arms the deferred attempt, which now names.
-    harness.setSession(createSession())
-    harness.service.scheduleNameAndThreadName('session-1')
-    expect(harness.scheduled).toHaveLength(2)
-    harness.scheduled[1].callback()
     await vi.waitFor(() => expect(harness.session?.name).toBe('Beijing Travel Plan'))
     expect(harness.chat).toHaveBeenCalledOnce()
   })

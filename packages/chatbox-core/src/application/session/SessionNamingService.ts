@@ -259,25 +259,9 @@ export class SessionNamingService {
 
     this.active.add(key)
     try {
-      if (session.summary.generatingMessageCount > 0) {
-        // The request has been issued and its reply is still streaming: fetch the
-        // engine's title NOW rather than after the turn finishes - the bounded
-        // lookup may already resolve, and a resolved title commits mid-stream.
-        // The model-generated fallback is the part that waits for the settle.
-        const outcome = await this.commitStoredName(sessionId, task.mode, task.canWrite, identity)
-        if (outcome !== undefined) return
-        const now = await this.dependencies.sessions.getSessionHeader(sessionId)
-        if (!now || namingIdentity(now) !== identity) return
-        if (now.summary.generatingMessageCount > 0) {
-          // Still streaming and no title yet: defer. The settling write re-arms
-          // this key; deferring instead of cooling down keeps that re-arm alive.
-          // The full pass below re-runs the bounded lookup, so the wider window
-          // applies to the post-settle attempt as well.
-          this.deferredUntilIdle.add(key)
-          return
-        }
-        // Settled while the lookup ran - fall through to the full pass below.
-      }
+      // Name right away, even while the first reply is still generating: the title
+      // comes from the first prompt either way, and naming early reads better.
+      // generate() still tries the engine's stored title before any model call.
       if (await this.generate(sessionId, task.mode, task.locale, task.canWrite)) return
 
       const current = await this.dependencies.sessions.getSessionHeader(sessionId)
