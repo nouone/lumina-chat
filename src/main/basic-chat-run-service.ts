@@ -2199,6 +2199,12 @@ export class BasicChatRunService {
     for (const definition of mainHostToolDefinitions({ platform: process.platform, fullAccess, sandboxAvailable })) {
       // run_program is offered only when the main-host PTC bridge is wired.
       if (definition.name === 'run_program' && !this.approvals?.ptc) continue
+      // Web tools follow the global Web Search toggle, as on the renderer path.
+      if (
+        (definition.name === 'web_search' || definition.name === 'parse_link') &&
+        this.readGlobalSettings?.().extension?.webSearch?.enabled === false
+      )
+        continue
       // Web tools are offered only when main owns search-provider settings.
       if ((MAIN_HOST_NETWORK_READ_TOOLS as readonly string[]).includes(definition.name) && !this.approvals?.webTools)
         continue
