@@ -119,7 +119,7 @@ export function PreparingToolCallStatus(props: {
         color="var(--chatbox-tint-brand)"
         style={{ display: 'block' }}
       />
-      <Text size="xs" c="chatbox-secondary" lh="16px" truncate="end">
+      <Text component="span" size="xs" c="chatbox-secondary" lh="16px" truncate="end">
         {progress ? `${label} · ${progress}` : label}
       </Text>
     </Group>
