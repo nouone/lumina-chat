@@ -3077,7 +3077,10 @@ export class BasicChatRunService {
     traceStep('[aux] start', { purpose: command.purpose, sessionId: command.sessionId })
     const operationId = command.operationId ?? randomUUID()
     const selection = command.selection ?? this.resolveAuxiliarySelection(command.purpose)
-    if (!selection) throw new Error('No auxiliary model is configured')
+    if (!selection) {
+      traceStep('[aux] failed', { purpose: command.purpose, error: 'No auxiliary model is configured' })
+      throw new Error('No auxiliary model is configured')
+    }
     const provider = await this.resolveProvider(selection)
     const controller = new AbortController()
     const forwardAbort = () => controller.abort()

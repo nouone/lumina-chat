@@ -21,6 +21,8 @@ export interface HostAuxiliaryOptions {
   /** Portable tool definitions for structured auxiliary calls. */
   tools?: BasicChatAuxiliaryTool[]
   maxSteps?: number
+  /** Provider and model to run on; main has no default selection for every purpose. */
+  selection?: { provider: string; modelId: string }
 }
 
 /** True when desktop main-host basic chat mediation is active for this window. */
@@ -153,6 +155,7 @@ export class MainHostAuxiliaryModel implements ModelInterface {
         messages: toTransportMessages(messages),
         ...(this.options.tools?.length ? { tools: this.options.tools } : {}),
         ...(this.options.maxSteps ? { maxSteps: this.options.maxSteps } : {}),
+        ...(this.options.selection ? { selection: this.options.selection } : {}),
       })
     } finally {
       options.signal?.removeEventListener('abort', abort)
@@ -170,5 +173,8 @@ export async function createHostAwareModel(
   options: HostAuxiliaryOptions
 ): Promise<ModelInterface> {
   if (!mainHostAuxiliaryEnabled()) return createModel(settings)
-  return new MainHostAuxiliaryModel(options)
+  const selection =
+    options.selection ??
+    (settings.provider && settings.modelId ? { provider: settings.provider, modelId: settings.modelId } : undefined)
+  return new MainHostAuxiliaryModel({ ...options, ...(selection ? { selection } : {}) })
 }
