@@ -1605,6 +1605,52 @@ describe('approval resume hardening', () => {
   })
 })
 
+describe('visible model ending states', () => {
+  it('shows a visible error when the step after a tool result hits the output limit', async () => {
+    const { service, session, store, report } = await setupWorkMode({
+      script: [
+        [toolCallPart('call-1', 'read_file', { file_path: 'note.txt' }), toolFinish()],
+        [text('partial'), { type: 'finish', finishReason: 'length' } as ModelStreamPart],
+      ],
+    })
+    // The tool step is allowed in work mode without an approval request.
+    const sent = await service.send(command(session.id))
+    if (!('user' in sent)) throw new Error('Expected admission')
+    await vi.waitFor(async () => expect((await service.read(session.id))?.runs[0].status).toBe('failed'))
+    const reply = (await service.read(session.id))?.runs[0].reply
+    expect(reply?.error).toBe('Response hit the output limit.')
+    expect(reply?.generating).toBe(false)
+    expect(report).toHaveBeenCalledWith(expect.objectContaining({ message: 'Response hit the output limit.' }))
+    expect(await store.readApprovalRequests!(session.id)).toEqual([])
+  })
+
+  it('shows a visible error when the provider reports a failed turn', async () => {
+    const { service, session, report } = await setupWorkMode({
+      script: [[{ type: 'finish', finishReason: 'error' } as ModelStreamPart]],
+    })
+    const sent = await service.send(command(session.id))
+    if (!('user' in sent)) throw new Error('Expected admission')
+    await vi.waitFor(async () => expect((await service.read(session.id))?.runs[0].status).toBe('failed'))
+    const reply = (await service.read(session.id))?.runs[0].reply
+    expect(reply?.error).toBe('Provider reported a failed response.')
+    expect(reply?.generating).toBe(false)
+    expect(report).toHaveBeenCalled()
+  })
+
+  it('shows a visible error when the model ends with empty text and no tool call', async () => {
+    const { service, session, report } = await setupWorkMode({
+      script: [[text('   '), { type: 'finish', finishReason: 'stop' } as ModelStreamPart]],
+    })
+    const sent = await service.send(command(session.id))
+    if (!('user' in sent)) throw new Error('Expected admission')
+    await vi.waitFor(async () => expect((await service.read(session.id))?.runs[0].status).toBe('failed'))
+    const reply = (await service.read(session.id))?.runs[0].reply
+    expect(reply?.error).toBe('The model returned an empty response.')
+    expect(reply?.generating).toBe(false)
+    expect(report).toHaveBeenCalledWith(expect.objectContaining({ message: 'The model returned an empty response.' }))
+  })
+})
+
 function gate() {
   let resolve!: () => void
   const promise = new Promise<void>((done) => {

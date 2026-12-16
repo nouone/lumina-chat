@@ -332,6 +332,9 @@ const MAX_QUEUED_DELIVERY_ATTEMPTS = 10
 // Upper bound on provider steps in one main-host work-mode tool turn.
 const MAIN_HOST_MAX_TOOL_STEPS = 25
 
+/** A run failure whose text is shown to the user on the reply instead of the generic category. */
+class RunSurfaceError extends Error {}
+
 const auxiliaryPriority: Record<BasicChatAuxiliaryPurpose, 'interactive' | 'scheduled'> = {
   autoTitle: 'interactive',
   summary: 'scheduled',
@@ -3876,7 +3879,7 @@ export class BasicChatRunService {
           signal.throwIfAborted()
           if (part.type === 'error') throw part.error
           if (part.type === 'finish' && part.finishReason === 'error')
-            throw new Error('Provider reported a failed response')
+            throw new RunSurfaceError('Provider reported a failed response.')
           if (
             part.type !== 'text-start' &&
             part.type !== 'text-delta' &&
@@ -3987,6 +3990,9 @@ export class BasicChatRunService {
         lastCheckpoint = 0
         continue
         }
+        // A truncated turn is a failed turn: executing a possibly cut-off tool
+        // call or ending with a partial reply would hide the real outcome.
+        if (state.finishReason === 'length') throw new RunSurfaceError('Response hit the output limit.')
         if (toolLoopEnabled && mainHostTools && !signal.aborted) {
           const stepParts = state.contentParts.slice(stepStart)
           const calls = stepParts.filter(
@@ -4177,6 +4183,11 @@ export class BasicChatRunService {
             continue
           }
         }
+        // A step with no text and no tool call is a silent model ending, not a finished answer.
+        const produced = state.contentParts.slice(stepStart)
+        if (!produced.some((part) => (part.type === 'text' && part.text.trim().length > 0) || part.type === 'tool-call')) {
+          throw new RunSurfaceError('The model returned an empty response.')
+        }
         break
       }
       signal.throwIfAborted()
@@ -4184,7 +4195,7 @@ export class BasicChatRunService {
     } catch (error) {
       run.status = signal.aborted ? 'canceled' : 'failed'
       if (!signal.aborted) {
-        run.reply.error = 'Chat generation failed'
+        run.reply.error = error instanceof RunSurfaceError ? error.message : 'Chat generation failed'
         this.reportError(error)
       }
     } finally {
