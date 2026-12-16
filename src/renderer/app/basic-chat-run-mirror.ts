@@ -1,6 +1,7 @@
 import type { BasicChatRunMirrorEvent } from '@shared/basic-chat-runs'
 import { mainHostAuxiliaryEnabled } from '@/packages/host-auxiliary-generation'
 import { initializeRunLedger, runHistoryEnabled } from '@/stores/run-history'
+import { syncSessionAutoTitle } from '@/stores/session/naming'
 
 /**
  * Main-host run mirror. Host-driven turns (BasicChatRunService via
@@ -15,6 +16,9 @@ export function startBasicChatRunMirror(): void {
   if (!desktop?.onBasicChatRunMirror) return
   desktop.onBasicChatRunMirror((event) => {
     void applyMirrorEvent(event).catch(() => {})
+    // Auto-title defers while a reply is generating and waits for a settle
+    // re-arm; host-driven runs never pass the renderer path that gave it.
+    if (event.status !== 'running') void syncSessionAutoTitle(event.sessionId)
   })
 }
 
