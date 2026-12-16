@@ -3074,6 +3074,7 @@ export class BasicChatRunService {
     onTextDelta?: (delta: string) => void
   ): Promise<BasicChatAuxiliaryResult> {
     const command = auxiliaryCommandSchema.parse(raw)
+    traceStep('[aux] start', { purpose: command.purpose, sessionId: command.sessionId })
     const operationId = command.operationId ?? randomUUID()
     const selection = command.selection ?? this.resolveAuxiliarySelection(command.purpose)
     if (!selection) throw new Error('No auxiliary model is configured')
@@ -3113,8 +3114,10 @@ export class BasicChatRunService {
       const callbacks = {
         onFileReceived: () => Promise.reject(new Error('Auxiliary chat does not support generated attachments')),
       }
+      const auxPartTypes = new Set<string>()
       for await (const part of stream) {
         controller.signal.throwIfAborted()
+        auxPartTypes.add(part.type)
         if (part.type === 'error') throw part.error
         if (part.type === 'finish' && part.finishReason === 'error')
           throw new Error('Provider reported a failed response')
@@ -3141,8 +3144,19 @@ export class BasicChatRunService {
           (part): part is Extract<MessageContentParts[number], { type: 'tool-call' }> => part.type === 'tool-call'
         )
         .map((part) => ({ toolName: part.toolName, args: part.args }))
+      traceStep('[aux] done', {
+        purpose: command.purpose,
+        model: selection.modelId,
+        textChars: text.length,
+        partTypes: [...auxPartTypes].join(','),
+        toolCalls: toolCalls.length,
+      })
       return { id: operationId, text, toolCalls, ...(state.usage ? { usage: state.usage } : {}) }
     } catch (error) {
+      traceStep('[aux] failed', {
+        purpose: command.purpose,
+        error: error instanceof Error ? error.message.slice(0, 200) : String(error).slice(0, 200),
+      })
       if (controller.signal.aborted) throw new Error('Auxiliary generation canceled')
       // Failures reach the caller as safe categories only; detail goes to the host log.
       this.reportError(error)
