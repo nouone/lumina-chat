@@ -19,6 +19,8 @@ const MAIN_HOST_READ_TOOLS = new Set([
   'read_uploaded_file',
   'view_image',
   'run_program',
+  'web_search',
+  'parse_link',
 ])
 
 const MAIN_HOST_WRITE_TOOLS = new Set(['write_file', 'edit_file', 'save_memory', 'create_download'])

@@ -49,6 +49,24 @@ import { loadWorkspaceInstructions } from './workspace-instructions'
 // answer payloads stay service-owned.
 const APPROVAL_CLIENT_ID = 'desktop-main-window'
 
+/** Main-owned web-tool configuration: the configured search provider and effective blocked sites. */
+function mainHostWebTools() {
+  const webSearch = desktopSettings.readForOperation().settings.extension.webSearch
+  return {
+    settings: {
+      provider: webSearch.provider,
+      ...(webSearch.tavilyApiKey ? { tavilyApiKey: webSearch.tavilyApiKey } : {}),
+      ...(webSearch.bochaApiKey ? { bochaApiKey: webSearch.bochaApiKey } : {}),
+      ...(webSearch.queritApiKey ? { queritApiKey: webSearch.queritApiKey } : {}),
+      ...(webSearch.queritMaxResults !== undefined ? { queritMaxResults: webSearch.queritMaxResults } : {}),
+      ...(webSearch.queritTimeRange !== undefined ? { queritTimeRange: webSearch.queritTimeRange } : {}),
+      ...(webSearch.searxngBaseUrl ? { searxngBaseUrl: webSearch.searxngBaseUrl } : {}),
+    },
+    blockedSites: effectiveSafetyLists().blockedSites,
+    managedPageFetch: process.env.VITE_RUN_HISTORY === '1',
+  }
+}
+
 function basicChatMemoryStorage(): Pick<KeyValueStoragePort, 'get' | 'set'> {
   return {
     get: async <T>(key: string) => (store.get(key) ?? null) as T | null,
@@ -165,7 +183,12 @@ export function registerBasicChatRunHandlers(
             // executors and main-side admission behind the approval service.
             {
               readSafetyLists: effectiveSafetyLists,
-              executeTool: (input) => executeMainHostTool(input, mcp ? { mcp: mcp.service } : {}),
+              webTools: mainHostWebTools,
+              executeTool: (input) =>
+                executeMainHostTool(input, {
+                  ...(mcp ? { mcp: mcp.service } : {}),
+                  webTools: mainHostWebTools,
+                }),
               resolveCommandRetry: mainHostResolveCommandRetry,
               fileMutationAdmission: mainHostFileMutationAdmission,
               checkFileVersion: mainHostCheckFileVersion,

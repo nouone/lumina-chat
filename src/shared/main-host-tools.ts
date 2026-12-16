@@ -8,12 +8,21 @@ import { commandOutputFilterSchema } from './command-output-filter'
 import { RUN_PROGRAM_INPUT_SCHEMA, RUN_PROGRAM_TOOL_DESCRIPTION } from './ptc/contract'
 import type { RunCommandShell } from './types/command-execution'
 import { readFileSchema } from './uploaded-file-tools'
+import {
+  PARSE_LINK_TOOL_DESCRIPTION,
+  WEB_SEARCH_TOOL_DESCRIPTION,
+  parseLinkInputSchema,
+  webSearchInputSchema,
+} from './web-search-tool'
 
 export const RUN_COMMAND_MAX_TIMEOUT_MS = 120_000
 export const RUN_COMMAND_MAX_JUSTIFICATION_LENGTH = 1_000
 
 export const MAIN_HOST_FILE_READ_TOOLS = ['read_file', 'list_files', 'search_files'] as const
 export const MAIN_HOST_FILE_WRITE_TOOLS = ['write_file', 'edit_file'] as const
+/** Network reads offered to a work-mode run; they taint the run like any other read. */
+export const MAIN_HOST_NETWORK_READ_TOOLS = ['web_search', 'parse_link'] as const
+
 export const MAIN_HOST_TOOL_NAMES = [
   'read_file',
   'list_files',
@@ -22,6 +31,8 @@ export const MAIN_HOST_TOOL_NAMES = [
   'edit_file',
   'run_command',
   'run_program',
+  'web_search',
+  'parse_link',
 ] as const
 
 export type MainHostToolName = (typeof MAIN_HOST_TOOL_NAMES)[number]
@@ -259,6 +270,16 @@ export function mainHostToolDefinitions(options: {
       name: 'run_program',
       description: RUN_PROGRAM_TOOL_DESCRIPTION,
       inputSchema: RUN_PROGRAM_INPUT_SCHEMA,
+    },
+    {
+      name: 'web_search',
+      description: WEB_SEARCH_TOOL_DESCRIPTION,
+      inputSchema: webSearchInputSchema,
+    },
+    {
+      name: 'parse_link',
+      description: PARSE_LINK_TOOL_DESCRIPTION,
+      inputSchema: parseLinkInputSchema,
     },
   ]
 }

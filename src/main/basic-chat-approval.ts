@@ -108,6 +108,11 @@ export interface BasicChatApprovalOptions {
   }) => Promise<boolean> | boolean
   /** Main-host PTC bridge host (in-process PtcSupervisor wrapper); absent leaves run_program unoffered. */
   ptc?: import('./ptc/main-ptc-host').MainPtcHost
+  /**
+   * Main-owned web tools configuration (search provider settings, effective
+   * blocked sites); absent leaves web_search and parse_link unoffered.
+   */
+  webTools?: import('./main-host-tool-executor').MainHostToolExecutorOptions['webTools']
   /** Pushes run_program progress events (basic-chat:tool-progress). */
   onToolProgress?: (event: import('@shared/basic-chat-runs').BasicChatToolProgressEvent) => void
 }

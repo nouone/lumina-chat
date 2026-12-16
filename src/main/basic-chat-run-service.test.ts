@@ -772,6 +772,7 @@ async function setupWorkMode(options: {
   beforeService?: (store: BasicChatSessionRows) => import('@shared/basic-chat-runs').BasicChatStorage
   mcp?: BasicChatMcpHost
   ptc?: import('./ptc/main-ptc-host').MainPtcHost
+  webTools?: () => import('./web-search-tools').MainHostWebToolsOptions
   /** Gates a provider step (index) before it yields its scripted parts. */
   beforeStep?: (index: number) => Promise<void>
   /** Whether the fake model advertises vision (image parts reach the prompt). */
@@ -820,6 +821,7 @@ async function setupWorkMode(options: {
       ...(options.clock ? { now: options.clock } : {}),
       ...(options.mcp ? { mcp: options.mcp } : {}),
       ...(options.ptc ? { ptc: options.ptc } : {}),
+      ...(options.webTools ? { webTools: options.webTools } : {}),
     }
   )
   const session = await service.create(selection)
@@ -1969,5 +1971,66 @@ describe('main-host work-mode MCP tool loop (7g pass 3)', () => {
       state: 'error',
       result: { isError: true, error: expect.stringContaining('This remote tool has no reviewed action policy.') },
     })
+  })
+
+  const webToolOptions = (): import('./web-search-tools').MainHostWebToolsOptions => ({
+    settings: { provider: 'bing' },
+    blockedSites: [...DEFAULT_BLOCKED_DOMAINS],
+    managedPageFetch: false,
+  })
+
+  it('offers web_search and parse_link in work mode when main owns the web-tool settings', async () => {
+    const { service, session, optionsSeen } = await setupWorkMode({ webTools: webToolOptions, script: [[text('Nothing to search.')]] })
+    await service.send(command(session.id))
+    await vi.waitFor(async () => expect((await service.read(session.id))?.runs[0].status).toBe('completed'))
+    expect(Object.keys(optionsSeen[0].tools ?? {})).toEqual(expect.arrayContaining(['web_search', 'parse_link']))
+  })
+
+  it('executes a web_search call and taints the run', async () => {
+    const { service, session, store, executeTool } = await setupWorkMode({
+      webTools: webToolOptions,
+      executeTool: async () => ({
+        query: 'lumina',
+        searchResults: [{ title: 'Result', link: 'https://example.com', snippet: 'Body' }],
+      }),
+      script: [
+        [toolCallPart('call-1', 'web_search', { query: 'lumina' }), toolFinish()],
+        [text('Answered.')],
+      ],
+    })
+    const sent = await service.send(command(session.id))
+    if (!('user' in sent)) throw new Error('Expected admission')
+    await vi.waitFor(async () => expect((await service.read(session.id))?.runs[0].status).toBe('completed'))
+    expect(executeTool).toHaveBeenCalledOnce()
+    expect(executeTool).toHaveBeenCalledWith(
+      expect.objectContaining({ toolCallId: 'call-1', toolName: 'web_search', args: { query: 'lumina' } })
+    )
+    expect(await store.readApprovalRequests!(session.id)).toEqual([])
+    const reply = (await store.read(session.id))?.messages.find((message) => message.id === sent.reply.id)
+    expect(reply?.contentParts).toEqual(
+      expect.arrayContaining([expect.objectContaining({ type: 'tool-call', toolCallId: 'call-1', state: 'result' })])
+    )
+    expect(reply?.basicChatRun?.tainted).toBe(true)
+  })
+
+  it('denies a web_search call aimed at a blocked site', async () => {
+    const blockedQuery = `${DEFAULT_BLOCKED_DOMAINS[0]} account balance`
+    const { service, session, store, executeTool } = await setupWorkMode({
+      webTools: webToolOptions,
+      script: [
+        [toolCallPart('call-1', 'web_search', { query: blockedQuery }), toolFinish()],
+        [text('Denied.')],
+      ],
+    })
+    const sent = await service.send(command(session.id))
+    if (!('user' in sent)) throw new Error('Expected admission')
+    await vi.waitFor(async () => expect((await service.read(session.id))?.runs[0].status).toBe('completed'))
+    expect(executeTool).not.toHaveBeenCalled()
+    expect(await store.readApprovalRequests!(session.id)).toEqual([])
+    const reply = (await store.read(session.id))?.messages.find((message) => message.id === sent.reply.id)
+    const part = reply?.contentParts.find(
+      (candidate) => candidate.type === 'tool-call' && candidate.toolCallId === 'call-1'
+    )
+    expect(part).toMatchObject({ state: 'error', result: { stderr: expect.stringContaining('blocked site') } })
   })
 })

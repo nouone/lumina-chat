@@ -32,6 +32,11 @@ import { assertToolPathAllowed } from './tool-protected-paths'
 import { checkFsReadBoundary, checkFsSearchBoundary } from './fs-search-boundary'
 import { evaluateJudgeMainHostToolPolicy } from './tool-policy'
 import type { SafetyLists } from '@shared/safety-lists'
+import {
+  executeMainHostParseLink,
+  executeMainHostWebSearch,
+  type MainHostWebToolsOptions,
+} from './web-search-tools'
 
 const READ_MAX_LINES = 2000
 const READ_DEFAULT_LINES = 500
@@ -523,6 +528,11 @@ export interface MainHostToolExecutorOptions {
       input: BasicChatToolExecutionInput
     ) => Promise<import('./ptc/main-ptc-host').MainPtcRunResult | import('@shared/ptc/protocol').PtcExecOutcome>
   }
+  /**
+   * Main-owned search-provider settings and effective blocked sites for the
+   * network read tools; absent leaves web_search and parse_link unavailable.
+   */
+  webTools?: () => MainHostWebToolsOptions & { managedPageFetch: boolean }
 }
 
 /** Real main-host executors behind the pass 2 `executeTool` seam; no preload IPC. */
@@ -533,6 +543,19 @@ export async function executeMainHostTool(
   if (isMcpToolName(input.toolName)) {
     if (!options.mcp) throw new Error('MCP tool execution is unavailable.')
     return await options.mcp.callTool(input.toolName, input.args)
+  }
+  if (input.toolName === 'web_search' || input.toolName === 'parse_link') {
+    const webTools = options.webTools?.()
+    if (!webTools) throw new Error('Web tools are unavailable.')
+    const query = typeof input.args.query === 'string' ? input.args.query : ''
+    if (input.toolName === 'web_search') {
+      if (!query.trim()) throw new Error('query must be a non-empty string.')
+      return await executeMainHostWebSearch({ query }, webTools)
+    }
+    const url = typeof input.args.url === 'string' ? input.args.url : ''
+    if (!url.trim()) throw new Error('url must be a non-empty string.')
+    const maxLength = typeof input.args.maxLength === 'number' ? input.args.maxLength : undefined
+    return await executeMainHostParseLink({ url, ...(maxLength !== undefined ? { maxLength } : {}) }, webTools)
   }
   if (input.toolName === 'run_command') return await executeRunCommand(input)
   if (input.toolName === 'run_program') {

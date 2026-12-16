@@ -65,6 +65,7 @@ import type { InferenceScheduler } from '@shared/inference/local-scheduler'
 import {
   isMcpToolName,
   MAIN_HOST_FILE_READ_TOOLS,
+  MAIN_HOST_NETWORK_READ_TOOLS,
   mainHostToolDefinitions,
   runCommandShell,
 } from '@shared/main-host-tools'
@@ -2198,6 +2199,9 @@ export class BasicChatRunService {
     for (const definition of mainHostToolDefinitions({ platform: process.platform, fullAccess, sandboxAvailable })) {
       // run_program is offered only when the main-host PTC bridge is wired.
       if (definition.name === 'run_program' && !this.approvals?.ptc) continue
+      // Web tools are offered only when main owns search-provider settings.
+      if ((MAIN_HOST_NETWORK_READ_TOOLS as readonly string[]).includes(definition.name) && !this.approvals?.webTools)
+        continue
       tools[definition.name] = {
         description: definition.description,
         inputSchema: validatedToolSchema(
@@ -2322,7 +2326,10 @@ export class BasicChatRunService {
         tainted: context.tainted,
         unattended: context.unattended,
       })
-      if ((MAIN_HOST_FILE_READ_TOOLS as readonly string[]).includes(request.tool)) {
+      if (
+        (MAIN_HOST_FILE_READ_TOOLS as readonly string[]).includes(request.tool) ||
+        (MAIN_HOST_NETWORK_READ_TOOLS as readonly string[]).includes(request.tool)
+      ) {
         // Same taint rule as direct main-host reads: a successful read taints the run.
         context.tainted = true
         context.onTaint()
@@ -4245,9 +4252,11 @@ export class BasicChatRunService {
                   admission: {
                     tool: toolName,
                     toolCallId,
-                    actionClass: (MAIN_HOST_FILE_READ_TOOLS as readonly string[]).includes(toolName)
-                      ? 'read'
-                      : 'unverifiable',
+                    actionClass:
+                      (MAIN_HOST_FILE_READ_TOOLS as readonly string[]).includes(toolName) ||
+                      (MAIN_HOST_NETWORK_READ_TOOLS as readonly string[]).includes(toolName)
+                        ? 'read'
+                        : 'unverifiable',
                     outcome:
                       admitted.status === 'pending'
                         ? 'approval-required'
@@ -4377,7 +4386,8 @@ export class BasicChatRunService {
               if (
                 succeeded &&
                 ((toolName !== 'run_command' &&
-                  (MAIN_HOST_FILE_READ_TOOLS as readonly string[]).includes(toolName)) ||
+                  ((MAIN_HOST_FILE_READ_TOOLS as readonly string[]).includes(toolName) ||
+                    (MAIN_HOST_NETWORK_READ_TOOLS as readonly string[]).includes(toolName))) ||
                   (isMcpToolName(toolName) && mcpResultSucceeded(result)))
               ) {
                 tainted = true

@@ -1,6 +1,14 @@
 import { validatedToolSchema } from '@shared/validated-tool-schema'
 import { ChatboxAIAPIError } from '@shared/models/errors'
-import { createWebSearchTool } from '@shared/web-search-tool'
+import {
+  buildParseLinkResult,
+  createWebSearchTool,
+  DEFAULT_PARSE_LINK_MAX_CHARS,
+  PARSE_LINK_MAX_CHARS,
+  PARSE_LINK_MIN_CHARS,
+  PARSE_LINK_TOOL_DESCRIPTION,
+  parseLinkInputSchema,
+} from '@shared/web-search-tool'
 import type { ToolSet } from 'ai'
 import { guardSiteFetch } from '@/packages/model-calls/blocked-sites'
 import { runHistoryEnabled } from '@/stores/run-history'
@@ -14,20 +22,6 @@ import { asRecord, numberField, stringField, toTextModelOutput } from './model-o
 export const webSearchTool: ToolSet[string] = createWebSearchTool(async (query, abortSignal) => {
   return await webSearchExecutor({ query }, { abortSignal })
 })
-
-const DEFAULT_PARSE_LINK_MAX_CHARS = 12_000
-
-function buildParseLinkResult(params: { url: string; title: string; content: string; maxLength: number }) {
-  const content = params.content.trim()
-  const truncatedContent = content.slice(0, params.maxLength)
-  return {
-    url: params.url,
-    title: params.title,
-    content: truncatedContent,
-    originalLength: content.length,
-    truncated: content.length > truncatedContent.length,
-  }
-}
 
 function formatParseLinkOutput(output: unknown): string {
   const record = asRecord(output)
@@ -53,30 +47,12 @@ function formatParseLinkOutput(output: unknown): string {
 }
 
 export const parseLinkTool: ToolSet[string] = {
-  description:
-    'Parses the readable content of a web page. Use this when you need detailed information from a specific URL — typically one the user shared or that was returned by a prior search.',
-  inputSchema: validatedToolSchema({
-    type: 'object',
-    properties: {
-      url: {
-        type: 'string',
-        format: 'uri',
-        description: 'The URL to parse. Always include the schema, e.g. https://example.com',
-      },
-      maxLength: {
-        type: 'integer',
-        minimum: 500,
-        maximum: 50_000,
-        description: 'Optional maximum number of characters to return from the parsed content.',
-      },
-    },
-    required: ['url'],
-    additionalProperties: false,
-  }),
+  description: PARSE_LINK_TOOL_DESCRIPTION,
+  inputSchema: validatedToolSchema(parseLinkInputSchema),
   execute: async (input, { abortSignal }) => {
     const parseInput = input as { url: string; maxLength?: number }
     const maxLength = parseInput.maxLength ?? DEFAULT_PARSE_LINK_MAX_CHARS
-    const normalizedMaxLength = Math.min(Math.max(maxLength, 500), 50_000)
+    const normalizedMaxLength = Math.min(Math.max(maxLength, PARSE_LINK_MIN_CHARS), PARSE_LINK_MAX_CHARS)
 
     if (runHistoryEnabled) {
       const url = new URL(parseInput.url)
