@@ -150,6 +150,7 @@ export class BasicChatSessionRows implements BasicChatStorage {
         usage: run.reply.usage,
         generating: run.reply.generating,
         error: run.reply.error,
+        ...(run.reply.status !== undefined ? { status: run.reply.status } : {}),
       }
     })
   }

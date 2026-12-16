@@ -330,10 +330,64 @@ const RETRY_DELAY_MS = 1_000
 const MAX_RETRY_DELAY_MS = 30_000
 const MAX_QUEUED_DELIVERY_ATTEMPTS = 10
 // Upper bound on provider steps in one main-host work-mode tool turn.
-const MAIN_HOST_MAX_TOOL_STEPS = 25
+const MAIN_HOST_MAX_TOOL_STEPS = 200
+
+// A model step that sends nothing for this long is treated as stalled.
+const STEP_FIRST_CHUNK_TIMEOUT_MS = 90_000
+const STEP_IDLE_TIMEOUT_MS = 60_000
+// Consecutive steps that produced only failed/unparsed tool calls before giving up.
+const MAX_TOOL_RECOVERY_STEPS = 3
 
 /** A run failure whose text is shown to the user on the reply instead of the generic category. */
 class RunSurfaceError extends Error {}
+
+class StepIdleTimeout extends Error {}
+
+let stepTrace: (line: string, data: Record<string, unknown>) => void = () => {}
+/** Wires the per-step trace (one log line per model step / loop exit). */
+export function setBasicChatStepTrace(trace: (line: string, data: Record<string, unknown>) => void): void {
+  stepTrace = trace
+}
+function traceStep(line: string, data: Record<string, unknown>): void {
+  try {
+    stepTrace(line, data)
+  } catch {
+    // Tracing must never affect a run.
+  }
+}
+
+/**
+ * Yields the stream's chunks but fails with StepIdleTimeout when no chunk arrives in time,
+ * aborting the step's request so the provider connection is released.
+ */
+export async function* watchStepStream<T>(stream: AsyncIterable<T>, controller: AbortController): AsyncGenerator<T> {
+  const iterator = stream[Symbol.asyncIterator]()
+  let first = true
+  for (;;) {
+    let timer: ReturnType<typeof setTimeout> | undefined
+    const timeout = new Promise<never>((_, reject) => {
+      timer = setTimeout(
+        () => reject(new StepIdleTimeout(first ? 'no first chunk' : 'stream went idle')),
+        first ? STEP_FIRST_CHUNK_TIMEOUT_MS : STEP_IDLE_TIMEOUT_MS
+      )
+    })
+    let next: IteratorResult<T>
+    try {
+      next = await Promise.race([iterator.next(), timeout])
+    } catch (error) {
+      if (error instanceof StepIdleTimeout) {
+        controller.abort(error)
+        void iterator.return?.()?.catch(() => {})
+      }
+      throw error
+    } finally {
+      clearTimeout(timer)
+    }
+    if (next.done) return
+    first = false
+    yield next.value
+  }
+}
 
 const auxiliaryPriority: Record<BasicChatAuxiliaryPurpose, 'interactive' | 'scheduled'> = {
   autoTitle: 'interactive',
@@ -3792,6 +3846,9 @@ export class BasicChatRunService {
     let tainted = run.tainted === true || run.reply.basicChatRun?.tainted === true
     let pausedTurn = false
     let toolSteps = 0
+    let recoverySteps = 0
+    let stepNumber = 0
+    let idleRetried = false
     try {
       this.scheduler.registerProvider(session.selection.provider, { concurrency: provider.concurrency })
       handle = this.scheduler.enqueue({
@@ -3855,13 +3912,32 @@ export class BasicChatRunService {
       let lastCheckpoint = 0
       let baseParts: MessageContentParts = run.reply.contentParts
       for (;;) {
-        const stream = provider.model.chatStream(requestPrompt, {
+        stepNumber += 1
+        const stepStartedAt = Date.now()
+        const partsBeforeStep = run.reply.contentParts
+        const partTypesSeen = new Set<string>()
+        traceStep('[step] start', {
           sessionId: session.id,
-          conversationCacheKey: true,
-          signal,
-          agentMode: toolLoopEnabled,
-          ...(mainHostTools ? { tools: mainHostTools, maxSteps: 1 } : {}),
+          runId: run.id,
+          step: stepNumber,
+          promptMessages: requestPrompt.length,
+          promptChars: JSON.stringify(requestPrompt).length,
+          tainted,
         })
+        const stepController = new AbortController()
+        const forwardAbort = () => stepController.abort(signal.reason)
+        if (signal.aborted) stepController.abort(signal.reason)
+        else signal.addEventListener('abort', forwardAbort, { once: true })
+        const stream = watchStepStream(
+          provider.model.chatStream(requestPrompt, {
+            sessionId: session.id,
+            conversationCacheKey: true,
+            signal: stepController.signal,
+            agentMode: toolLoopEnabled,
+            ...(mainHostTools ? { tools: mainHostTools, maxSteps: 1 } : {}),
+          }),
+          stepController
+        )
         let state = toolLoopEnabled
           ? createInitialState(baseParts.length > 0 ? baseParts : undefined)
           : createInitialState()
@@ -3875,8 +3951,11 @@ export class BasicChatRunService {
               usage: Message['usage']
             }
           | undefined
+        let idleTimedOut: StepIdleTimeout | undefined
+        try {
         for await (const part of stream) {
           signal.throwIfAborted()
+          partTypesSeen.add(part.type)
           if (part.type === 'error') throw part.error
           if (part.type === 'finish' && part.finishReason === 'error')
             throw new RunSurfaceError('Provider reported a failed response.')
@@ -3885,13 +3964,31 @@ export class BasicChatRunService {
             part.type !== 'text-delta' &&
             part.type !== 'text-end' &&
             part.type !== 'tool-call' &&
+            // Unparseable/invalid tool calls arrive as tool-error (often with no tool-call);
+            // dropping them turned a failed call into a silent "Completed" turn.
+            !(part.type === 'tool-error' && toolLoopEnabled) &&
+            // Work mode shows thinking and "preparing tool call" progress like the renderer path did.
+            !(
+              toolLoopEnabled &&
+              (part.type === 'reasoning-start' ||
+                part.type === 'reasoning-delta' ||
+                part.type === 'reasoning-end' ||
+                part.type === 'tool-input-start' ||
+                part.type === 'tool-input-delta' ||
+                part.type === 'tool-input-end' ||
+                part.type === 'status')
+            ) &&
             part.type !== 'finish'
           ) {
             continue
           }
           const result = await processStreamChunk(part, state, callbacks)
           state = result.state
-          if (!result.skipUpdate) {
+          if (toolLoopEnabled) {
+            if (result.statusChunk?.type === 'status') run.reply.status = [result.statusChunk.status] as Message['status']
+            else if (result.clearStatus || part.type === 'tool-call' || part.type === 'text-delta') run.reply.status = []
+          }
+          if (!result.skipUpdate || (toolLoopEnabled && result.statusChunk)) {
             run.reply.contentParts = state.contentParts
             run.reply.usage = state.usage
             if (Date.now() - lastCheckpoint >= 500) {
@@ -3942,6 +4039,33 @@ export class BasicChatRunService {
             }
           }
         }
+        } catch (error) {
+          if (!(error instanceof StepIdleTimeout) || signal.aborted) throw error
+          idleTimedOut = error
+        } finally {
+          signal.removeEventListener('abort', forwardAbort)
+        }
+        traceStep('[step] end', {
+          sessionId: session.id,
+          runId: run.id,
+          step: stepNumber,
+          finishReason: state.finishReason,
+          partTypes: [...partTypesSeen].join(','),
+          textChars: state.contentParts
+            .slice(stepStart)
+            .reduce((sum, part) => sum + (part.type === 'text' ? part.text.length : 0), 0),
+          toolCalls: state.contentParts.slice(stepStart).filter((part) => part.type === 'tool-call').length,
+          ms: Date.now() - stepStartedAt,
+          ...(idleTimedOut ? { idle: idleTimedOut.message } : {}),
+        })
+        if (idleTimedOut) {
+          if (idleRetried) throw new RunSurfaceError('The model stopped responding.')
+          idleRetried = true
+          run.reply.contentParts = partsBeforeStep
+          lastCheckpoint = 0
+          continue
+        }
+        idleRetried = false
         if (steer) {
         const lastSteered = steer.consumed[steer.consumed.length - 1]
         if (steer.hasOutput) {
@@ -3995,10 +4119,30 @@ export class BasicChatRunService {
         if (state.finishReason === 'length') throw new RunSurfaceError('Response hit the output limit.')
         if (toolLoopEnabled && mainHostTools && !signal.aborted) {
           const stepParts = state.contentParts.slice(stepStart)
-          const calls = stepParts.filter(
+          const stepCalls = stepParts.filter(
             (part): part is Extract<MessageContentParts[number], { type: 'tool-call' }> => part.type === 'tool-call'
           )
-          if (calls.length > 0) {
+          // Calls the SDK already failed (unparseable input, unknown tool) are not executed;
+          // their error goes back to the model as the tool result so it can retry.
+          const calls = stepCalls.filter((part) => part.state !== 'error')
+          if (stepCalls.length > 0) {
+            if (calls.length === 0) {
+              recoverySteps += 1
+              const failed = stepCalls[stepCalls.length - 1]
+              traceStep('[step] failed tool call', {
+                sessionId: session.id,
+                step: stepNumber,
+                toolName: failed.toolName,
+                error: JSON.stringify(failed.result ?? null).slice(0, 200),
+              })
+              if (recoverySteps > MAX_TOOL_RECOVERY_STEPS) {
+                throw new RunSurfaceError(
+                  `The model kept sending invalid tool calls (${failed.toolName}): ${JSON.stringify(failed.result ?? null).slice(0, 300)}`
+                )
+              }
+            } else {
+              recoverySteps = 0
+            }
             let pausedByTool = false
             for (const call of calls) {
               const { toolCallId } = call
@@ -4178,22 +4322,52 @@ export class BasicChatRunService {
             requestPrompt = [...requestPrompt, ...this.mainHostStepMessages(state.contentParts.slice(stepStart))]
             baseParts = state.contentParts
             toolSteps += 1
-            if (toolSteps >= MAIN_HOST_MAX_TOOL_STEPS) break
+            if (toolSteps >= MAIN_HOST_MAX_TOOL_STEPS) {
+              // Never end a capped turn as a silent "Completed": say why it stopped.
+              throw new RunSurfaceError(
+                `Stopped after ${MAIN_HOST_MAX_TOOL_STEPS} tool steps in one turn. Send "continue" to keep going.`
+              )
+            }
             lastCheckpoint = 0
             continue
           }
+        }
+        // The model said it was calling a tool but no call came through: ask it to call again
+        // instead of ending the turn as if it had answered.
+        if (toolLoopEnabled && state.finishReason === 'tool-calls' && !signal.aborted) {
+          recoverySteps += 1
+          traceStep('[step] tool-calls finish without a call', { sessionId: session.id, step: stepNumber })
+          if (recoverySteps > MAX_TOOL_RECOVERY_STEPS) {
+            throw new RunSurfaceError('The model ended its step for a tool call that never arrived.')
+          }
+          requestPrompt = [
+            ...requestPrompt,
+            ...this.mainHostStepMessages(state.contentParts.slice(stepStart)),
+            { role: 'user', content: 'Your tool call was not received. Send the tool call again.' } as ModelMessage,
+          ]
+          baseParts = state.contentParts
+          lastCheckpoint = 0
+          continue
         }
         // A step with no text and no tool call is a silent model ending, not a finished answer.
         const produced = state.contentParts.slice(stepStart)
         if (!produced.some((part) => (part.type === 'text' && part.text.trim().length > 0) || part.type === 'tool-call')) {
           throw new RunSurfaceError('The model returned an empty response.')
         }
+        traceStep('[step] turn ended with text', { sessionId: session.id, runId: run.id, step: stepNumber })
         break
       }
       signal.throwIfAborted()
       if (!pausedTurn) run.status = 'completed'
     } catch (error) {
       run.status = signal.aborted ? 'canceled' : 'failed'
+      traceStep('[step] run ended by error', {
+        sessionId: session.id,
+        runId: run.id,
+        step: stepNumber,
+        aborted: signal.aborted,
+        error: error instanceof Error ? error.message.slice(0, 200) : String(error).slice(0, 200),
+      })
       if (!signal.aborted) {
         run.reply.error = error instanceof RunSurfaceError ? error.message : 'Chat generation failed'
         this.reportError(error)
@@ -4209,6 +4383,7 @@ export class BasicChatRunService {
       this.steerSignals.delete(session.id)
       if (!pausedTurn) {
         run.reply.generating = false
+        if (run.reply.status?.length) run.reply.status = []
         try {
           await this.store.checkpoint(session.id, run)
         } finally {

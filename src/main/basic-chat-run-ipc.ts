@@ -14,7 +14,7 @@ import { app, ipcMain, type WebContents } from 'electron'
 import { createModel } from './adapters'
 import { createBasicChatInferenceReservation } from './basic-chat-inference-reservation'
 import { BasicChatPromptPreparer, createBasicChatPromptHostRepository } from './basic-chat-prompt-preparation'
-import { BasicChatRunService } from './basic-chat-run-service'
+import { BasicChatRunService, setBasicChatStepTrace } from './basic-chat-run-service'
 import { openBasicChatStorage } from './basic-chat-session-storage'
 import { inferenceScheduler, mainInferenceSchedulingEnabled } from './inference-scheduling'
 import type { ApprovalNotifier } from './approval-notification'
@@ -86,6 +86,7 @@ export function registerBasicChatRunHandlers(
     return supervisor ? new MainPtcHost(supervisor) : undefined
   }
   const log = getLogger('basic-chat-runs')
+  setBasicChatStepTrace((line, data) => log.info(line, data))
   let service: BasicChatRunService | undefined
   let opened: Promise<MainBasicChatHandle> | undefined
   if (mainInferenceSchedulingEnabled) {
@@ -112,7 +113,7 @@ export function registerBasicChatRunHandlers(
                 concurrency: resolveProviderConcurrency(selection.provider, settings),
               }
             },
-            () => log.error('A main-host basic chat operation failed'),
+            (error: unknown) => log.error('A main-host basic chat operation failed', error),
             undefined,
             // Prompt preparation resolves the global memory state from the
             // admitted settings revision; credentials stay behind the seam.

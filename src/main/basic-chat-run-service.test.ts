@@ -23,7 +23,7 @@ import { IndexedDBSessionMetaStorage } from '@/storage/SessionMetaStorage'
 import { IndexedDBSessionRowStore } from '@/storage/SessionRowStorage'
 import { SessionTranscriptWindowController } from '../../packages/chatbox-react/src/query/session-transcript-window'
 import type { BasicChatMcpHost, BasicChatToolExecutionInput } from './basic-chat-approval'
-import { BasicChatRunService } from './basic-chat-run-service'
+import { BasicChatRunService, watchStepStream } from './basic-chat-run-service'
 import { importBasicChatSnapshots } from './basic-chat-run-store'
 import type { BasicChatPromptPreparation, BasicChatPromptPreparationInput } from './basic-chat-prompt-preparation'
 
@@ -760,6 +760,8 @@ function defaultSafetyLists(): SafetyLists {
 const toolCallPart = (toolCallId: string, toolName: string, input: unknown): ModelStreamPart =>
   ({ type: 'tool-call', toolCallId, toolName, input }) as ModelStreamPart
 const toolFinish = (): ModelStreamPart => ({ type: 'finish', finishReason: 'tool-calls' }) as ModelStreamPart
+const toolErrorPart = (toolCallId: string, toolName: string): ModelStreamPart =>
+  ({ type: 'tool-error', toolCallId, toolName, input: undefined, error: 'Invalid tool arguments' }) as ModelStreamPart
 
 async function setupWorkMode(options: {
   script: ModelStreamPart[][]
@@ -1278,6 +1280,134 @@ describe('main-host work-mode tool loop', () => {
       state: 'error',
       result: { success: false, stderr: expect.stringContaining('unavailable to unattended runs') },
     })
+  })
+
+  it('stops with a visible error after the tool-step cap', async () => {
+    const script: ModelStreamPart[][] = Array.from({ length: 201 }, (_unused, index) => [
+      toolCallPart(`call-${index}`, 'read_file', { file_path: 'note.txt' }),
+      toolFinish(),
+    ])
+    const { service, session, executeTool } = await setupWorkMode({ script })
+    await service.send(command(session.id))
+    await vi.waitFor(async () => expect((await service.read(session.id))?.runs[0].status).toBe('failed'), { timeout: 30000 })
+    const reply = (await service.read(session.id))?.runs[0].reply
+    expect(reply?.error).toContain('Stopped after 200 tool steps')
+    expect(executeTool).toHaveBeenCalledTimes(200)
+  })
+
+  it('recovers a tool-error step without a tool-call and feeds the error back to the model', async () => {
+    const { service, session, calls, executeTool } = await setupWorkMode({
+      script: [[toolErrorPart('call-1', 'read_file')], [text('Recovered.')]],
+    })
+    const sent = await service.send(command(session.id))
+    if (!('user' in sent)) throw new Error('Expected admission')
+    await vi.waitFor(async () => expect((await service.read(session.id))?.runs[0].status).toBe('completed'))
+    expect(executeTool).not.toHaveBeenCalled()
+    expect(calls).toHaveLength(2)
+    expect(calls[1]).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          role: 'tool',
+          content: [
+            expect.objectContaining({ type: 'tool-result', toolCallId: 'call-1', toolName: 'read_file' }),
+          ],
+        }),
+      ])
+    )
+    const read = await service.read(session.id)
+    const reply = read?.runs[0].reply
+    expect(reply?.contentParts).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ type: 'tool-call', toolCallId: 'call-1', state: 'error' }),
+        expect.objectContaining({ type: 'text', text: 'Recovered.' }),
+      ])
+    )
+  })
+
+  it('fails after four consecutive tool-error steps', async () => {
+    const { service, session } = await setupWorkMode({
+      script: [
+        [toolErrorPart('call-1', 'read_file')],
+        [toolErrorPart('call-2', 'read_file')],
+        [toolErrorPart('call-3', 'read_file')],
+        [toolErrorPart('call-4', 'read_file')],
+      ],
+    })
+    await service.send(command(session.id))
+    await vi.waitFor(async () => expect((await service.read(session.id))?.runs[0].status).toBe('failed'))
+    const reply = (await service.read(session.id))?.runs[0].reply
+    expect(reply?.error).toContain('invalid tool calls')
+  })
+
+  it('re-prompts once when a tool-calls finish carries no call and fails after four in a row', async () => {
+    const single = await setupWorkMode({
+      script: [[text('Hmm.'), toolFinish()], [text('Done.')]],
+    })
+    const first = await single.service.send(command(single.session.id))
+    if (!('user' in first)) throw new Error('Expected admission')
+    await vi.waitFor(async () => expect((await single.service.read(single.session.id))?.runs[0].status).toBe('completed'))
+    expect(single.calls).toHaveLength(2)
+    const firstRead = await single.service.read(single.session.id)
+    expect(firstRead?.runs[0].reply.contentParts).toEqual(
+      expect.arrayContaining([expect.objectContaining({ type: 'text', text: 'Done.' })])
+    )
+
+    const repeated = await setupWorkMode({
+      script: [[text('Hmm.'), toolFinish()], [text('Hmm.'), toolFinish()], [text('Hmm.'), toolFinish()], [text('Hmm.'), toolFinish()]],
+    })
+    await repeated.service.send(command(repeated.session.id))
+    await vi.waitFor(async () => expect((await repeated.service.read(repeated.session.id))?.runs[0].status).toBe('failed'))
+    const repeatedReply = (await repeated.service.read(repeated.session.id))?.runs[0].reply
+    expect(repeatedReply?.error).toContain('tool call that never arrived')
+  })
+
+  it('watchdog fails a step that sends no first chunk and aborts its request', async () => {
+    vi.useFakeTimers()
+    try {
+      const controller = new AbortController()
+      const silent: AsyncIterable<string> = { [Symbol.asyncIterator]: () => ({ next: () => new Promise(() => {}) }) }
+      const reading = (async () => {
+        for await (const _ of watchStepStream(silent, controller)) {
+          // no chunks
+        }
+      })()
+      const outcome = reading.then(
+        () => 'done',
+        (error: Error) => error.message
+      )
+      await vi.advanceTimersByTimeAsync(89_000)
+      expect(controller.signal.aborted).toBe(false)
+      await vi.advanceTimersByTimeAsync(2_000)
+      expect(await outcome).toBe('no first chunk')
+      expect(controller.signal.aborted).toBe(true)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('watchdog fails a stream that goes idle after its first chunk', async () => {
+    vi.useFakeTimers()
+    try {
+      const controller = new AbortController()
+      let calls = 0
+      const stalls: AsyncIterable<string> = {
+        [Symbol.asyncIterator]: () => ({
+          next: () => (calls++ === 0 ? Promise.resolve({ value: 'a', done: false }) : new Promise(() => {})),
+        }),
+      }
+      const seen: string[] = []
+      const outcome = (async () => {
+        for await (const chunk of watchStepStream(stalls, controller)) seen.push(chunk)
+      })().then(
+        () => 'done',
+        (error: Error) => error.message
+      )
+      await vi.advanceTimersByTimeAsync(61_000)
+      expect(await outcome).toBe('stream went idle')
+      expect(seen).toEqual(['a'])
+    } finally {
+      vi.useRealTimers()
+    }
   })
 
   describe('crash safety: intent, effect and result', () => {
