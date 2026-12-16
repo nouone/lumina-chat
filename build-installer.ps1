@@ -10,9 +10,12 @@ $ErrorActionPreference = 'Stop'
 
 # Bake Run History, the tool admission gate, budgets and recovery into the build.
 $env:VITE_RUN_HISTORY = '1'
+$env:LUMINA_MAIN_BASIC_CHAT='1'
 
 $RepoRoot  = 'H:\Lumina Chat'
 $NodePath  = 'C:\Users\nou1\AppData\Roaming\fnm\node-versions\v22.23.4\installation'
+$NodePath  = 'C:\Users\nou1\AppData\Roaming\fnm\node-versions\v22.24.0\installation'
+
 $SetupPath = Join-Path $RepoRoot 'release\build\LuminaChat-1.0.0-x64-Setup.exe'
 
 if (-not (Test-Path $NodePath)) {
@@ -49,5 +52,4 @@ try {
     Write-Host "  SHA256: $hash"
 } finally {
     Pop-Location
-    .\release\build\LuminaChat-1.0.0-x64-Setup.exe
 }
