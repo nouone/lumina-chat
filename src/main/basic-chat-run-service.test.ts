@@ -1283,7 +1283,7 @@ describe('main-host work-mode tool loop', () => {
   })
 
   it('stops with a visible error after the tool-step cap', async () => {
-    const script: ModelStreamPart[][] = Array.from({ length: 201 }, (_unused, index) => [
+    const script: ModelStreamPart[][] = Array.from({ length: 501 }, (_unused, index) => [
       toolCallPart(`call-${index}`, 'read_file', { file_path: 'note.txt' }),
       toolFinish(),
     ])
@@ -1291,8 +1291,8 @@ describe('main-host work-mode tool loop', () => {
     await service.send(command(session.id))
     await vi.waitFor(async () => expect((await service.read(session.id))?.runs[0].status).toBe('failed'), { timeout: 30000 })
     const reply = (await service.read(session.id))?.runs[0].reply
-    expect(reply?.error).toContain('Stopped after 200 tool steps')
-    expect(executeTool).toHaveBeenCalledTimes(200)
+    expect(reply?.error).toContain('Stopped after 500 tool steps')
+    expect(executeTool).toHaveBeenCalledTimes(500)
   })
 
   it('recovers a tool-error step without a tool-call and feeds the error back to the model', async () => {
@@ -1602,9 +1602,7 @@ describe('main-host work-mode tool loop', () => {
 })
 
 describe('approval resume hardening', () => {
-  // Known intermittent ordering race (reproduced ~2 of 5): a message queued while an approval
-  // executes can be ordered ahead of the resumed turn, so the resumed reply arrives as
-  // 'Second reply.' instead of 'Resumed reply.'. Introduced with 85e9671a; skipped until fixed.
+  // Skipped: the queued message is ordered ahead of the resumed turn (runs[0] gets 'Second reply.'), reproduced 5/5.
   it.skip('keeps a message queued during approval execution behind the resumed turn', async () => {
     const executing = gate()
     const { service, session, store, calls, executeTool } = await setupWorkMode({

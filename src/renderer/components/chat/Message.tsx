@@ -74,7 +74,7 @@ import ActionMenu, { type ActionMenuItemProps } from '../ActionMenu'
 import { AssistantAvatar, SystemAvatar, UserAvatar } from '../common/Avatar'
 import { ICON_SIZE, ICON_STROKE_WIDTH } from '../common/IconButton'
 import { ScalableIcon } from '../common/ScalableIcon'
-import ReplyWaiting from './ReplyWaiting'
+import ReplyWaiting, { WaitingForModel } from './ReplyWaiting'
 import { BudgetContinuationForReply } from '../session/BudgetContinuation'
 import { RunRecoveryForReply } from '../session/RunRecovery'
 import { RunFileChangesForReply } from '../session/RunFileChanges'
@@ -651,6 +651,19 @@ const _Message: FC<Props> = (props) => {
     () => msg.status?.filter((status) => status.type !== 'preparing_tool_call'),
     [msg.status]
   )
+
+  // Work mode only: the model is (again) the thing we are waiting on when the last part is a
+  // finished tool call and nothing is streaming yet. Any new part or status ends it.
+  const lastContentPart = contentParts[contentParts.length - 1]
+  const waitingForModel = useMemo(() => {
+    if (msg.role !== 'assistant' || !msg.generating || props.sessionMode !== 'work') return false
+    if ((msg.status?.length ?? 0) > 0) return false
+    if (contentParts.length === 0) return true
+    return (
+      lastContentPart?.type === 'tool-call' &&
+      (lastContentPart.state === 'result' || lastContentPart.state === 'error')
+    )
+  }, [contentParts.length, lastContentPart, msg.role, msg.generating, msg.status, props.sessionMode])
   const preparingToolCallStatuses = useMemo(
     () => msg.status?.filter((status) => status.type === 'preparing_tool_call'),
     [msg.status]
@@ -1167,7 +1180,12 @@ const _Message: FC<Props> = (props) => {
           </Stack>
         </Modal>
         {needCollapse && !isCollapsed && renderCollapseButton('block w-fit ml-auto mb-2')}
-        {msg.generating && contentParts.length === 0 && <ReplyWaiting />}
+        {msg.generating && contentParts.length === 0 && !waitingForModel && <ReplyWaiting />}
+        {waitingForModel && (
+          <WaitingForModel
+            key={lastContentPart?.type === 'tool-call' ? lastContentPart.toolCallId : 'no-parts'}
+          />
+        )}
         {!isBubbleLayout && msg.error && <div className="mt-2">{errorTipsElement}</div>}
         {finishTip && (
           <Flex align="flex-start" gap={6} mt="xs" role="status">

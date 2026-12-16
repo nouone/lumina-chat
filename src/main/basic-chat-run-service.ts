@@ -330,7 +330,7 @@ const RETRY_DELAY_MS = 1_000
 const MAX_RETRY_DELAY_MS = 30_000
 const MAX_QUEUED_DELIVERY_ATTEMPTS = 10
 // Upper bound on provider steps in one main-host work-mode tool turn.
-const MAIN_HOST_MAX_TOOL_STEPS = 200
+const MAIN_HOST_MAX_TOOL_STEPS = 500
 
 // A model step that sends nothing for this long is treated as stalled.
 const STEP_FIRST_CHUNK_TIMEOUT_MS = 90_000
