@@ -108,7 +108,6 @@ import {
   resolveJudgeSelection,
   resolveSessionMaxCycles,
 } from '@shared/executor-judge/selection'
-import { buildMainJudgeToolset } from './judge-tools'
 import {
   executorJudgePartFromReview,
   judgeAnswerSchema,
@@ -640,7 +639,7 @@ export class BasicChatRunService {
       if (controller.signal.aborted) throw new DOMException('The operation was aborted.', 'AbortError')
       const reasoning = resolveMainJudgeReasoning(settings, this.readGlobalSettings?.(), selection.provider, selection.modelId)
       const judgeTools = this.approvals?.ptc
-        ? buildMainJudgeToolset({
+        ? (await import('./judge-tools')).buildMainJudgeToolset({
             sessionId,
             toolCallId: runId,
             roots: (settings.workingDirectories ?? []).filter((directory) => directory.trim().length > 0),

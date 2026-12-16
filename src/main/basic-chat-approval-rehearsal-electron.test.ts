@@ -261,7 +261,9 @@ async function main(): Promise<void> {
 
   if (role === 'unattended') {
     const win = await openWindow()
-    const sessionId = await startSession(win, { executorJudge: { enabled: true, mode: 'autonomous' } })
+    // Autonomous mode makes the run unattended; Judge itself stays disabled so
+    // the service-owned auto-review (7h) does not add provider requests here.
+    const sessionId = await startSession(win, { executorJudge: { enabled: false, mode: 'autonomous' } })
     await sendTurn(win, sessionId)
     await waitUntil(async () => (await findRun(sessionId))?.status === 'completed', 'unattended turn completion')
     const requests = await readRequests(sessionId)
