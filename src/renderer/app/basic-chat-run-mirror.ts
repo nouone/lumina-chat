@@ -25,14 +25,24 @@ export function startBasicChatRunMirror(): void {
 async function applyMirrorEvent(event: BasicChatRunMirrorEvent): Promise<void> {
   if (!runHistoryEnabled || !mainHostAuxiliaryEnabled()) return
   const ledger = await initializeRunLedger()
+  const key = JSON.stringify([event.sessionId, event.userMessageId])
+  if (event.admission) {
+    await ledger.recordAdmission(key, event.admission)
+    return
+  }
   if (event.status === 'running') {
     const run = await ledger.start({
       sessionId: event.sessionId,
       userMessageId: event.userMessageId,
       origin: 'interactive',
     })
-    if (run) await ledger.linkReply(run.id, event.replyId)
+    if (run)
+      await ledger.linkReply(
+        run.id,
+        event.replyId,
+        event.model ? { model: event.model, ...(event.provider ? { provider: event.provider } : {}) } : undefined
+      )
     return
   }
-  await ledger.setStatus(JSON.stringify([event.sessionId, event.userMessageId]), event.status)
+  await ledger.setStatus(key, event.status)
 }

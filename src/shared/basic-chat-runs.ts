@@ -304,6 +304,17 @@ export interface BasicChatRunMirrorEvent {
   userMessageId: string
   replyId: string
   status: 'running' | 'waiting' | 'completed' | 'failed' | 'canceled' | 'interrupted'
+  /** Set on the 'running' event so run history shows the model. */
+  provider?: string
+  model?: string
+  /** A main-host tool admission to record in run history (status stays 'running'). */
+  admission?: {
+    tool: string
+    toolCallId: string
+    actionClass: 'read' | 'reversible-write' | 'irreversible-external' | 'unverifiable'
+    outcome: 'allowed' | 'denied' | 'approval-required'
+    reason?: string
+  }
 }
 
 /** One in-flight paint image forwarded to the initiating window during an operation. */

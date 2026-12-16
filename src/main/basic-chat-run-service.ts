@@ -2706,7 +2706,14 @@ export class BasicChatRunService {
     const controller = new AbortController()
     this.active.set(run.id, controller)
     this.activeRunSessions.set(run.id, sessionId)
-    this.mirrorRun?.({ sessionId, userMessageId: run.user.id, replyId: replyMessageId, status: 'running' })
+    this.mirrorRun?.({
+      sessionId,
+      userMessageId: run.user.id,
+      replyId: replyMessageId,
+      status: 'running',
+      provider: read.session.selection.provider,
+      model: read.session.selection.modelId,
+    })
     const session: BasicChatSession = {
       id: sessionId,
       selection: read.session.selection,
@@ -3033,6 +3040,8 @@ export class BasicChatRunService {
         userMessageId: run.user.id,
         replyId: run.reply.id,
         status: 'running',
+        provider: session.selection.provider,
+        model: session.selection.modelId,
       })
       try {
         await this.generate(session, run, provider, prompt, controller.signal, run.user.id, settings)
@@ -4186,6 +4195,26 @@ export class BasicChatRunService {
                 },
                 { active: true }
               )
+              if (admitted.status === 'allowed' || admitted.status === 'denied' || admitted.status === 'pending') {
+                this.mirrorRun?.({
+                  sessionId: session.id,
+                  userMessageId: run.user.id,
+                  replyId: run.reply.id,
+                  status: 'running',
+                  admission: {
+                    tool: toolName,
+                    toolCallId,
+                    actionClass: (MAIN_HOST_FILE_READ_TOOLS as readonly string[]).includes(toolName)
+                      ? 'read'
+                      : 'unverifiable',
+                    outcome:
+                      admitted.status === 'pending'
+                        ? 'approval-required'
+                        : admitted.status,
+                    ...(admitted.status === 'denied' ? { reason: admitted.reason } : {}),
+                  },
+                })
+              }
               if (admitted.status === 'pending') {
                 pausedByTool = true
                 continue
