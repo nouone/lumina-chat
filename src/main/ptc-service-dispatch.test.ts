@@ -131,7 +131,7 @@ async function setupPtc(options: SetupOptions) {
   if (!sessionId) {
     const session = await service.create(selection)
     sessionId = session.id
-    await store.updateSessionSettings(
+    await store.updateSessionSettings!(
       sessionId,
       {
         agentMode: { value: 'on', locked: false, lockReason: null },

@@ -272,6 +272,7 @@ describe('main-host basic chat', () => {
     const second = await service.create(selection)
     const third = await service.create(selection)
     const [, , queued] = await Promise.all([session, second, third].map(({ id }) => service.send(command(id))))
+    if (!('user' in queued)) throw new Error('Expected admission')
     expect(provider).toHaveBeenCalledTimes(2)
     expect(enqueues.mock.results.map(({ value }) => value.status().state)).toEqual(['running', 'running', 'queued'])
     expect(service.cancel(queued.id)).toBe(true)
@@ -292,6 +293,7 @@ describe('main-host basic chat', () => {
     })
     const { service, session, enqueues } = await setup(provider)
     const active = await service.send(command(session.id))
+    if (!('user' in active)) throw new Error('Expected admission')
     const next = await service.create(selection)
     await service.send(command(next.id))
     expect(service.cancel(active.id)).toBe(true)
@@ -356,6 +358,7 @@ describe('main-host basic chat', () => {
       messages: [seed],
     })
     const run = await service.send(command(existing.id))
+    if (!('user' in run)) throw new Error('Expected admission')
     await vi.waitFor(async () => expect((await service.read(existing.id))?.runs[0].status).toBe('completed'))
     const page = await transcript.readSessionTranscriptWindow({ sessionId: existing.id, limit: 20 })
     expect(page?.messages.map((row) => row.messageId)).toEqual([seed.id, run.user.id, run.reply.id])
@@ -372,6 +375,7 @@ describe('main-host basic chat', () => {
           chatStream: async function* () {
             yield await Promise.resolve(text('unused'))
           },
+          paint: async () => [],
         },
         concurrency: 1,
       }
@@ -389,6 +393,7 @@ describe('main-host basic chat', () => {
       yield await Promise.resolve(text('checkpoint'))
     })
     const admitted = await service.send(command(session.id))
+    if (!('user' in admitted)) throw new Error('Expected admission')
     await vi.waitFor(async () => expect((await service.read(session.id))?.runs[0].status).toBe('completed'))
     const writer = new SessionWriteCoordinator(repository)
     await writer.executeCommand(session.id, {
@@ -772,7 +777,7 @@ async function setupWorkMode(options: {
   beforeService?: (store: BasicChatSessionRows) => import('@shared/basic-chat-runs').BasicChatStorage
   mcp?: BasicChatMcpHost
   ptc?: import('./ptc/main-ptc-host').MainPtcHost
-  webTools?: () => import('./web-search-tools').MainHostWebToolsOptions
+  webTools?: import('./main-host-tool-executor').MainHostToolExecutorOptions['webTools']
   /** Gates a provider step (index) before it yields its scripted parts. */
   beforeStep?: (index: number) => Promise<void>
   /** Whether the fake model advertises vision (image parts reach the prompt). */
@@ -825,7 +830,7 @@ async function setupWorkMode(options: {
     }
   )
   const session = await service.create(selection)
-  await store.updateSessionSettings(
+  await store.updateSessionSettings!(
     session.id,
     {
       agentMode: { value: 'on', locked: false, lockReason: null },
@@ -1416,8 +1421,14 @@ describe('main-host work-mode tool loop', () => {
     function crashStore(
       base: BasicChatSessionRows,
       hooks: {
-        updateMessage?: (args: Parameters<NonNullable<import('@shared/basic-chat-runs').BasicChatStorage['updateMessage']>>, run: (args: Parameters<NonNullable<import('@shared/basic-chat-runs').BasicChatStorage['updateMessage']>>) => Promise<void>) => Promise<void>
-        checkpoint?: (args: Parameters<BasicChatSessionRows['checkpoint']>, run: (args: Parameters<BasicChatSessionRows['checkpoint']>) => Promise<void>) => Promise<void>
+        updateMessage?: (
+          args: Parameters<NonNullable<import('@shared/basic-chat-runs').BasicChatStorage['updateMessage']>>,
+          run: BasicChatSessionRows['updateMessage']
+        ) => Promise<void>
+        checkpoint?: (
+          args: Parameters<BasicChatSessionRows['checkpoint']>,
+          run: BasicChatSessionRows['checkpoint']
+        ) => Promise<void>
       }
     ): import('@shared/basic-chat-runs').BasicChatStorage {
       return new Proxy(base, {
@@ -1972,7 +1983,9 @@ describe('main-host work-mode MCP tool loop (7g pass 3)', () => {
     })
   })
 
-  const webToolOptions = (): import('./web-search-tools').MainHostWebToolsOptions => ({
+  const webToolOptions: NonNullable<
+    import('./main-host-tool-executor').MainHostToolExecutorOptions['webTools']
+  > = () => ({
     settings: { provider: 'bing' },
     blockedSites: [...DEFAULT_BLOCKED_DOMAINS],
     managedPageFetch: false,

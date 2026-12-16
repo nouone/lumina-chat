@@ -33,7 +33,7 @@ afterEach(() => {
 function memoryStorage(initial: Record<string, unknown> = {}) {
   const values = new Map<string, unknown>(Object.entries(initial))
   const storage: Pick<KeyValueStoragePort, 'get' | 'set'> = {
-    get: async (key) => values.get(key) ?? null,
+    get: async <T = unknown>(key: string): Promise<T | null> => (values.get(key) ?? null) as T | null,
     set: async (key, value) => {
       values.set(key, value)
     },

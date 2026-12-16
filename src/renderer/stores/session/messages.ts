@@ -362,7 +362,9 @@ export async function submitNewUserMessageUnlocked(
   if (!run) return
 
   try {
-    await submitNewUserMessageInternal(sessionId, params, (replyId, settings) => ledger.linkReply(run.id, replyId, { model: settings.modelId, provider: settings.provider }))
+    await submitNewUserMessageInternal(sessionId, params, async (replyId, settings) => {
+      await ledger.linkReply(run.id, replyId, { model: settings.modelId, provider: settings.provider })
+    })
     if (params.needGenerating) {
       await ledger.interruptIfRunning(run.id)
     } else {

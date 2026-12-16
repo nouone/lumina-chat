@@ -220,7 +220,8 @@ it('runs the mode-specific ping, embedding and image fixtures', async () => {
   const chat = vi.fn()
   const getTextEmbeddingModel = vi.fn().mockReturnValue({})
   getModel.mockImplementation(() => fakeModel({ chat, getTextEmbeddingModel }))
-  vi.mocked(embed).mockResolvedValue({ embedding: [0.1, 0.2, 0.3] })
+  // The probe reads only `embedding`; the rest of EmbedResult is unused here.
+  vi.mocked(embed).mockResolvedValue({ embedding: [0.1, 0.2, 0.3] } as Awaited<ReturnType<typeof embed>>)
   await expect(
     invoke(TEST_MODEL_CONNECTION, {
       operationId: 'op-embedding',

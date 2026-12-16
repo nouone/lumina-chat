@@ -233,7 +233,7 @@ export function snapDimensions(
   width: number | undefined,
   height: number | undefined,
   step: number,
-  limits: DetectedImageCapabilities['limits']
+  limits: NonNullable<DetectedImageCapabilities['limits']>
 ): { width: number; height: number } {
   const snap = (value: number, fallback: number, min?: number, max?: number): number => {
     const finite = Number.isFinite(value) ? value : fallback

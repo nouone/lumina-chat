@@ -117,7 +117,7 @@ it('keeps the image probe fixture with the local ComfyUI quick check', async () 
     providerId: 'openai',
     modelId: 'image-test',
     modelType: 'image',
-    settings: { providers: { openai: { useProxy: true, apiHost: 'http://localhost:8188' } } } as Settings,
+    settings: { providers: { openai: { useProxy: true, apiHost: 'http://localhost:8188' } } } as unknown as Settings,
     dependencies: { platformType: 'desktop' } as ModelDependencies,
   })
   expect(state).toEqual({ testing: false, basicTest: { status: 'success' } })
@@ -135,7 +135,7 @@ it('applies the agreed probe deadlines as abort signals', async () => {
     providerId: 'openai',
     modelId: 'image-test',
     modelType: 'image',
-    settings: { providers: { openai: { useProxy: true, apiHost: 'http://127.0.0.1:8188' } } } as Settings,
+    settings: { providers: { openai: { useProxy: true, apiHost: 'http://127.0.0.1:8188' } } } as unknown as Settings,
     dependencies: { platformType: 'desktop' } as ModelDependencies,
   })
   const [params, signal] = paint.mock.calls[0]

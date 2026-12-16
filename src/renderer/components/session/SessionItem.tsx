@@ -389,15 +389,13 @@ function SessionItem(props: Props) {
       )}
 
       {!renaming && activity === 'idle' && switchShortcutDigit === undefined && (
-        // "Now" in the theme color only while this chat is actively getting a
-        // reply; mere selection keeps the relative timestamp.
         <Text
           span
-          c={activity === 'generating' ? 'chatbox-brand' : 'chatbox-tertiary'}
+          c="chatbox-tertiary"
           fz={11}
           className="shrink-0 tabular-nums group-hover/session-item:hidden"
         >
-          {activity === 'generating' ? t('Now') : formatSessionTime(session.lastAccessedAt ?? session.createdAt)}
+          {formatSessionTime(session.lastAccessedAt ?? session.createdAt)}
         </Text>
       )}
 

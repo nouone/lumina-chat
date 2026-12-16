@@ -16,7 +16,7 @@ import {
   buildWorkspaceInstructionsPrompt,
   normalizedWorkspaceDirectories,
 } from '@shared/workspace-instructions-prompt'
-import type { Message, SessionPromptContextSnapshot, SessionSettings } from '@shared/types'
+import type { Message, SessionSettings } from '@shared/types'
 import { z } from 'zod'
 import type { WorkspaceInstructionsResult } from '../shared/types/workspace-instructions'
 

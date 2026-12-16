@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto'
 import {
+  type CompactedSize,
   type CompactionPressure,
   type CompactionRequest,
   CompactionService,
@@ -75,7 +76,7 @@ import { subscriptionProviderId } from '@shared/oauth/chatgpt-subscription-share
 import { wrapInSystemReminder } from '@shared/utils/system-reminder'
 import { VOICE_MODE_INSTRUCTION } from '@shared/voice-mode'
 import { summarizeConversation } from '@shared/prompts'
-import { estimateTokens } from '@shared/token-estimation/tokenizer'
+import { estimateTokens, type TokenModel } from '@shared/token-estimation/tokenizer'
 import { resolveCommandApprovalMode } from '@shared/types/command-execution'
 import { createMessage, type Message, type MessageContentParts, type SessionHeader, type SessionPromptContextSnapshot, type SessionSettings, type Settings } from '@shared/types'
 import { getMessageText } from '@shared/utils/message'
@@ -2823,7 +2824,7 @@ export class BasicChatRunService {
       // fulfillment (finishing after generate()) is stale and must not touch
       // the already-settled admission promise.
       (value) => {
-        if (!admitted) accept(value)
+        if (!admitted) accept(value as BasicChatSendResult)
       },
       (error: unknown) => {
         // Pre-admission failure: the caller is still waiting and must see it.
@@ -2871,7 +2872,9 @@ export class BasicChatRunService {
     const sessionId = sessionIdSchema.parse(raw)
     const entries = await this.store.readQueuedRequests(sessionId)
     for (const entry of entries) {
-      if (!entry.inFlight) await this.store.removeQueuedRequest(sessionId, entry.id)
+      if (!(entry.kind === 'message' && entry.inFlight === true)) {
+        await this.store.removeQueuedRequest(sessionId, entry.id)
+      }
     }
     const remaining = await this.store.readQueuedRequests(sessionId)
     if (remaining.length === 0) this.resetQueueState(sessionId)
@@ -2926,7 +2929,10 @@ export class BasicChatRunService {
       return false
     }
     const queued = await this.store.readQueuedRequests(command.sessionId)
-    const entry = queued.find((candidate) => candidate.kind === 'message' && candidate.id === command.entryId)
+    const entry = queued.find(
+      (candidate): candidate is Extract<BasicChatQueueEntry, { kind: 'message' }> =>
+        candidate.kind === 'message' && candidate.id === command.entryId
+    )
     if (!entry || entry.inFlight) return false
     await setSteerRequested(command.sessionId, entry.id, true)
     this.steerSignals.add(command.sessionId)
@@ -2942,7 +2948,7 @@ export class BasicChatRunService {
   private async admitSend(
     command: z.infer<typeof commandSchema>,
     onAdmitted: (run: BasicChatRun) => void
-  ): Promise<void> {
+  ): Promise<BasicChatSendResult | void> {
     {
       const initial = await this.store.read(command.sessionId)
       if (!initial) throw new Error('Chat session does not exist')
@@ -3434,10 +3440,7 @@ export class BasicChatRunService {
       // A pending approval pauses the turn: never deliver the next message into it.
       if (await this.hasPendingApproval(sessionId)) return { outcome: 'blocked' }
       if (entry.conversationAnchorId) {
-        const source = await this.store.readSessionContextSource({
-          sessionId,
-          messageIds: [entry.id, entry.conversationAnchorId],
-        })
+        const source = await this.store.readSessionContextSource({ sessionId })
         if (!source) return { outcome: 'discard' }
         if (!source.pathMessageIds.includes(entry.conversationAnchorId)) {
           return { outcome: 'paused', reason: 'conversation-changed' }
@@ -3577,7 +3580,7 @@ export class BasicChatRunService {
       this.restoredBaselines.add(sessionId)
       const read = await this.readSession(sessionId)
       if (read?.settings.compactionBaseline) {
-        service.restoreCompactedSize(sessionId, read.settings.compactionBaseline)
+        service.restoreCompactedSize(sessionId, read.settings.compactionBaseline as CompactedSize)
       }
     }
     let started = false
@@ -3646,7 +3649,7 @@ export class BasicChatRunService {
       requestOverhead: { toolTokens: 0, extraSystemTokens: 0 },
     })
     if (!pressure) return
-    await this.store.updateSessionSettings(
+    await this.store.updateSessionSettings!(
       sessionId,
       {
         compactionBaseline: {
@@ -3704,7 +3707,7 @@ export class BasicChatRunService {
     const tokens =
       estimateTokens(
         messages.map((message) => getMessageText(message)).join('\n'),
-        { ...(providerId ? { provider: providerId } : {}), modelId }
+        { ...(providerId ? { provider: providerId } : {}), modelId } as TokenModel
       ) + getRequestOverheadBeyond(input.requestOverhead)
     const configured =
       providerId !== undefined
@@ -3895,7 +3898,7 @@ export class BasicChatRunService {
     const cancelQueued = () => {
       if (handle?.status().state === 'queued') handle.cancel()
     }
-    let steering: GenerationSteeringConsumer | undefined
+    let steering: GenerationSteeringConsumer | null | undefined
     // The consumer's synchronous release() fires the durable steer-request
     // clear; finally awaits this exact write.
     let pendingSteerClear: Promise<void> | undefined

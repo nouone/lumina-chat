@@ -437,8 +437,9 @@ describe('requestManualCompaction', () => {
 
 describe('main-host compaction triggers', () => {
   function host() {
-    const invoke = vi.fn(async (channel: string) =>
-      channel === BASIC_CHAT_RUNS.readQueue ? { entries: [] } : { status: 'skipped', reason: 'not_needed' }
+    const invoke = vi.fn(
+      async (channel: string, _payload?: unknown): Promise<unknown> =>
+        channel === BASIC_CHAT_RUNS.readQueue ? { entries: [] } : { status: 'skipped', reason: 'not_needed' }
     )
     vi.stubGlobal('window', { electronAPI: { mainInferenceScheduling: true, invoke } })
     return invoke
@@ -459,7 +460,7 @@ describe('main-host compaction triggers', () => {
 
   it('preserves manual options and queues once when main owns the turn', async () => {
     const invoke = host()
-    invoke.mockImplementation(async (channel: string) =>
+    invoke.mockImplementation(async (channel: string, _payload?: unknown): Promise<unknown> =>
       channel === BASIC_CHAT_RUNS.compact ? { status: 'skipped', reason: 'busy' } : { entries: [] }
     )
     const options = { force: true, prompt: 'Keep paths' }
@@ -477,7 +478,7 @@ describe('main-host compaction triggers', () => {
 
   it('queues behind work projected from the main host instead of the renderer store', async () => {
     const invoke = host()
-    invoke.mockImplementation(async (channel: string) =>
+    invoke.mockImplementation(async (channel: string, _payload?: unknown): Promise<unknown> =>
       channel === BASIC_CHAT_RUNS.readQueue
         ? { entries: [{ kind: 'message', id: 'm1', createdAt: 1, text: 'queued', commandId: 'm1' }] }
         : { status: 'skipped', reason: 'not_needed' }
@@ -496,6 +497,9 @@ describe('main-host compaction triggers', () => {
     controller.abort()
     await pending
     expect(invoke).toHaveBeenCalledWith(BASIC_CHAT_RUNS.compact, expect.objectContaining(request))
-    expect(invoke).toHaveBeenCalledWith(BASIC_CHAT_RUNS.cancel, invoke.mock.calls[0][1].commandId)
+    expect(invoke).toHaveBeenCalledWith(
+      BASIC_CHAT_RUNS.cancel,
+      (invoke.mock.calls[0]?.[1] as { commandId: string } | undefined)?.commandId
+    )
   })
 })

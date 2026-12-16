@@ -226,7 +226,7 @@ beforeEach(() => {
   generationRuntimeStore.dispose()
   resetSessionGenerationLocksForTests()
   for (const key of Object.keys(sessionAgentModeMapMock)) delete sessionAgentModeMapMock[key]
-  sessionActivityStore.setState({ unreadSessionIds: {} }, true)
+  sessionActivityStore.setState({ unreadSessionIds: {}, mainHostRunning: {} }, true)
 })
 
 describe('row session actions', () => {

@@ -51,7 +51,7 @@ it('disables Rewind while the run is active with a stop hint', async () => {
   render(<MantineProvider><RunFileChanges runId="run1" active /></MantineProvider>)
 
   await screen.findByRole('button', { name: '1 files changed' })
-  const rewind = screen.getByRole('button', { name: 'Rewind' })
+  const rewind = screen.getByRole<HTMLButtonElement>('button', { name: 'Rewind' })
   expect(rewind.disabled).toBe(true)
   fireEvent.click(rewind)
   expect(screen.queryByText(/Rewind this run's file changes/)).toBeNull()

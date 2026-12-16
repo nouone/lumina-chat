@@ -40,7 +40,7 @@ function toQueuedItem(entry: BasicChatQueueEntry): QueuedItem {
       ...(entry.prompt !== undefined ? { prompt: entry.prompt } : {}),
       ...(entry.force ? { force: true } : {}),
       ...(entry.conversationAnchorId ? { conversationAnchorId: entry.conversationAnchorId } : {}),
-      ...(entry.inFlight ? { inFlight: true } : {}),
+      ...((entry as { inFlight?: boolean }).inFlight ? { inFlight: true } : {}),
     }
   }
   return {

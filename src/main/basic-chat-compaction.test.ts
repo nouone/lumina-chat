@@ -2,7 +2,11 @@ import { hasPendingSessionGeneration, withSessionGenerationLock } from '@chatbox
 import 'fake-indexeddb/auto'
 import { randomUUID } from 'node:crypto'
 import { SessionEventBus, SessionService, SessionWriteCoordinator } from '@chatbox/core/application/session'
-import { BASIC_CHAT_RUNS, type BasicChatAuxiliaryPurpose } from '@shared/basic-chat-runs'
+import {
+  BASIC_CHAT_RUNS,
+  type BasicChatAuxiliaryPurpose,
+  type BasicChatInferenceReservation,
+} from '@shared/basic-chat-runs'
 import { BasicChatSessionRows } from '@shared/basic-chat-session-rows'
 import { InferenceScheduler } from '@shared/inference/local-scheduler'
 import type { ChatStreamOptions, ModelStreamPart } from '@shared/models/types'
@@ -61,7 +65,9 @@ async function setupCompaction(
   chatStream: (prompt: ModelMessage[], options: ChatStreamOptions) => AsyncGenerator<ModelStreamPart>,
   options: {
     readGlobalSettings?: () => Settings
-    resolveSummarySelection?: (sessionSettings: import('@shared/basic-chat-runs').BasicChatSelection) => import('@shared/basic-chat-runs').BasicChatSelection
+    resolveSummarySelection?: (
+      sessionSettings: import('@shared/types').SessionSettings
+    ) => import('@shared/basic-chat-runs').BasicChatSelection
     reservation?: import('@shared/basic-chat-runs').BasicChatInferenceReservation
     concurrency?: number
   } = {}
@@ -280,9 +286,9 @@ describe('main-host compaction', () => {
 
   it('reserves exactly one ledger-shaped charge per summary and reconciles it afterwards', async () => {
     const reservation = {
-      reserveInference: vi.fn(async () => ({ allowed: true })),
-      reconcileInference: vi.fn(async () => {}),
-    }
+      reserveInference: vi.fn<BasicChatInferenceReservation['reserveInference']>(async () => ({ allowed: true })),
+      reconcileInference: vi.fn<BasicChatInferenceReservation['reconcileInference']>(async () => {}),
+    } satisfies BasicChatInferenceReservation
     const { service, session } = await setupCompaction(
       async function* (prompt) {
         if (isSummaryPrompt(prompt)) yield text('Budgeted summary')
@@ -309,9 +315,9 @@ describe('main-host compaction', () => {
 
   it('meters a subscription summary selection without a priced charge', async () => {
     const reservation = {
-      reserveInference: vi.fn(async () => ({ allowed: true })),
-      reconcileInference: vi.fn(async () => {}),
-    }
+      reserveInference: vi.fn<BasicChatInferenceReservation['reserveInference']>(async () => ({ allowed: true })),
+      reconcileInference: vi.fn<BasicChatInferenceReservation['reconcileInference']>(async () => {}),
+    } satisfies BasicChatInferenceReservation
     const { service, session } = await setupCompaction(
       async function* (prompt) {
         if (isSummaryPrompt(prompt)) yield text('ok')

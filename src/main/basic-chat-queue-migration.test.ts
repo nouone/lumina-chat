@@ -47,7 +47,8 @@ async function setupMigration(
   chatStream: (prompt: ModelMessage[], options: ChatStreamOptions) => AsyncGenerator<ModelStreamPart> = async function* (
     prompt
   ) {
-    const body = typeof prompt.at(-1)?.content === 'string' ? prompt.at(-1).content : ''
+    const last = prompt.at(-1)
+    const body = last && typeof last.content === 'string' ? last.content : ''
     yield text('reply to ' + body)
   }
 ) {
@@ -151,7 +152,8 @@ describe('renderer queue migration into the main host', () => {
   it('delivers a migrated message once with its preserved id as the admission identity', async () => {
     const seen: string[] = []
     const { service, session, store } = await setupMigration(async function* (prompt) {
-      const body = typeof prompt.at(-1)?.content === 'string' ? prompt.at(-1).content : ''
+      const last = prompt.at(-1)
+      const body = last && typeof last.content === 'string' ? last.content : ''
       seen.push(body)
       yield text('reply to ' + body)
     })
@@ -241,7 +243,8 @@ describe('renderer queue migration into the main host', () => {
     const finishWrite = gate()
     const seen: string[] = []
     const { service, session, store } = await setupMigration(async function* (prompt) {
-      const body = typeof prompt.at(-1)?.content === 'string' ? prompt.at(-1).content : ''
+      const last = prompt.at(-1)
+      const body = last && typeof last.content === 'string' ? last.content : ''
       seen.push(body)
       yield text('ok')
     })

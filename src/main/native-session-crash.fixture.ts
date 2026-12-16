@@ -18,6 +18,7 @@ async function main() {
           // Hold the stream until the parent forcibly stops the process.
           await new Promise<void>(() => undefined)
         },
+        paint: async () => [],
       },
       concurrency: 1,
     }),

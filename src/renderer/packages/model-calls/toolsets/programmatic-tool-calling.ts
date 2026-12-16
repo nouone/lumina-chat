@@ -26,6 +26,7 @@ import {
   ptcOutcomeModelResult,
 } from '@shared/ptc/contract'
 import {
+  PTC_MAX_TIMEOUT_MS,
   type PtcBridgeRequest,
   type PtcBridgeResponse,
   type PtcExecOutcome,

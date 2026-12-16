@@ -10,14 +10,19 @@ import {
 } from '@shared/provider-connection'
 import { runConnectionTest } from '@shared/provider-connection-probes'
 import { getProviderDefinition } from '@shared/providers'
-import type { Config } from '@shared/types'
+import type { Config, ProviderModelInfo } from '@shared/types'
 import type { ModelDependencies } from '@shared/types/adapters'
 import { ipcMain, type WebContents } from 'electron'
 import { CredentialStorageError } from './desktop-credential-store'
 import type { DesktopSettingsAuthority } from './desktop-settings'
 
-const MODEL_TYPES = new Set(['chat', 'embedding', 'rerank', 'image'])
-const MODES = new Set(['capabilities', 'ping'])
+const MODEL_TYPES: readonly NonNullable<ProviderModelInfo['type']>[] = ['chat', 'embedding', 'rerank', 'image']
+const MODES: readonly NonNullable<ModelConnectionRequest['mode']>[] = ['capabilities', 'ping']
+
+function isOneOf<T extends string>(values: readonly T[], value: unknown): value is T {
+  return typeof value === 'string' && (values as readonly string[]).includes(value)
+}
+
 const REQUEST_FIELDS = new Set(['operationId', 'providerId', 'modelId', 'modelType', 'mode', 'vision'])
 const SECRET_FIELDS = ['apiKey', 'accessKey', 'secretKey', 'sessionToken'] as const
 
@@ -40,8 +45,8 @@ function parseRequest(args: unknown[]): ModelConnectionRequest | undefined {
     typeof modelId !== 'string' ||
     !modelId.trim() ||
     modelId.length > 256 ||
-    (modelType !== undefined && (typeof modelType !== 'string' || !MODEL_TYPES.has(modelType))) ||
-    (mode !== undefined && (typeof mode !== 'string' || !MODES.has(mode))) ||
+    (modelType !== undefined && !isOneOf(MODEL_TYPES, modelType)) ||
+    (mode !== undefined && !isOneOf(MODES, mode)) ||
     (vision !== undefined && typeof vision !== 'boolean')
   ) {
     return undefined
@@ -82,7 +87,10 @@ function redactState(state: ModelConnectionTestState, secrets: string[]): ModelC
   }
 }
 
-function isAuthorized(owner: WebContents | undefined, event: { sender: unknown; senderFrame: unknown }): boolean {
+function isAuthorized(
+  owner: WebContents | undefined,
+  event: { sender: unknown; senderFrame: unknown }
+): owner is WebContents {
   return Boolean(owner && event.senderFrame && event.sender === owner && event.senderFrame === owner.mainFrame)
 }
 

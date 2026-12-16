@@ -129,7 +129,8 @@ describe('main-host durable send queue', () => {
   it('resumes a queued send whose admission already landed, without duplicating it', async () => {
     const finish = gate()
     const { service, session, store } = await setupQueue(async function* (prompt) {
-      const body = typeof prompt.at(-1)?.content === 'string' ? prompt.at(-1).content : ''
+      const last = prompt.at(-1)
+      const body = last && typeof last.content === 'string' ? last.content : ''
       if (body === 'first') await finish.promise
       yield text('reply')
     })
@@ -168,7 +169,8 @@ describe('main-host durable send queue', () => {
     const finish = gate()
     const seen: string[] = []
     const { service, session, store } = await setupQueue(async function* (prompt) {
-      const body = typeof prompt.at(-1)?.content === 'string' ? prompt.at(-1).content : ''
+      const last = prompt.at(-1)
+      const body = last && typeof last.content === 'string' ? last.content : ''
       seen.push(body)
       if (body === 'first') await finish.promise
       yield text('reply')

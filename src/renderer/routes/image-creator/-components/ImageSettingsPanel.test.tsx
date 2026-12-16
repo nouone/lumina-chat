@@ -328,7 +328,7 @@ describe('ImageSettingsPanel fields', () => {
 
 describe('ImageSettingsPanel model-aware visibility', () => {
   it('hides distilled guidance unless the model family is Flux', () => {
-    const definitions = [
+    const definitions: ImageParameterDefinition[] = [
       ...definitionsBase,
       { key: 'distilledGuidance', kind: 'number', label: 'Distilled Guidance', section: 'advanced', min: 0, max: 20, step: 0.1, defaultValue: 3.5 },
     ]

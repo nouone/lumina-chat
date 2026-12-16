@@ -12,7 +12,7 @@ interface StubDesktopWindow {
 
 function stubDesktopWindow(
   invoke: (channel: string, ...args: unknown[]) => Promise<unknown>,
-  onImagePaintProgress?: StubDesktopWindow['electronAPI']['onImagePaintProgress'],
+  onImagePaintProgress?: NonNullable<StubDesktopWindow['electronAPI']>['onImagePaintProgress'],
   enabled = true
 ) {
   vi.stubGlobal('window', {
