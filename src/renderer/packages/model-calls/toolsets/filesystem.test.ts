@@ -960,7 +960,10 @@ describe('Judge search boundary (workspace confinement)', () => {
       file_path: String.raw`C:\Users\Me\Project\src\a.ts`,
     })
     expect(inside).toMatchObject({ content: 'line1\nline2' })
-    expect(fsRead).toHaveBeenCalledWith({ filePath: String.raw`C:\Users\Me\Project\src\a.ts` })
+    expect(fsRead).toHaveBeenCalledWith({
+      filePath: String.raw`C:\Users\Me\Project\src\a.ts`,
+      boundaryRoots: [String.raw`C:\Users\Me\Project`],
+    })
 
     // The same confinement as search: OneDrive, traversal and roots are denied
     // before the backend is ever called.
@@ -980,7 +983,10 @@ describe('Judge search boundary (workspace confinement)', () => {
     fsRead.mockClear()
     const relative = await execute(boundaryTools.read_file, { file_path: String.raw`src\a.ts` })
     expect(relative).toMatchObject({ content: 'line1\nline2' })
-    expect(fsRead).toHaveBeenCalledWith({ filePath: String.raw`C:\Users\Me\Project\src\a.ts` })
+    expect(fsRead).toHaveBeenCalledWith({
+      filePath: String.raw`C:\Users\Me\Project\src\a.ts`,
+      boundaryRoots: [String.raw`C:\Users\Me\Project`],
+    })
 
     // No authorized workspace: every read is denied fail-closed.
     const noWorkspace = buildFilesystemTools({ boundary: { roots: [] } })
