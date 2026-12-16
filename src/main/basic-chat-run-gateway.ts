@@ -41,8 +41,8 @@ export interface BasicChatRunGateway {
   send(raw: unknown): Promise<unknown>
   requestSteer(raw: unknown): Promise<unknown>
   read(raw: unknown): Promise<unknown>
-  /** Cancels the active run of a chat session (HTTP holds a chat id, not a run id). */
-  cancelSession(sessionId: string): Promise<boolean>
+  /** Cancels the active run of a chat session (raw session id; HTTP holds a chat id, not a run id). */
+  cancelSession(raw: unknown): Promise<boolean>
   cancel(raw: unknown): Promise<unknown>
   auxiliary(raw: unknown): Promise<unknown>
   imagePaint(raw: unknown, onProgress?: (event: { operationId: string; image: string }) => void): Promise<unknown>
@@ -97,8 +97,8 @@ export function createBasicChatRunGateway(open: () => Promise<MainBasicChatHandl
     async read(raw) {
       return (await withService()).read(raw)
     },
-    async cancelSession(sessionId) {
-      return (await withService()).cancelSession(sessionIdSchema.parse(sessionId))
+    async cancelSession(raw) {
+      return (await withService()).cancelSession(sessionIdSchema.parse(raw))
     },
     async cancel(raw) {
       return (await withService()).cancel(raw)

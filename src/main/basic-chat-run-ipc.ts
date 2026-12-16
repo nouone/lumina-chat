@@ -225,6 +225,7 @@ export function registerBasicChatRunHandlers(
       'clearQueued',
       'resumeQueue',
       'migrateQueue',
+      'cancelSession',
       'readApprovals',
       'answerApproval',
       'judgeStart',

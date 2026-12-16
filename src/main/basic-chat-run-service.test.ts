@@ -772,6 +772,8 @@ async function setupWorkMode(options: {
   ptc?: import('./ptc/main-ptc-host').MainPtcHost
   /** Gates a provider step (index) before it yields its scripted parts. */
   beforeStep?: (index: number) => Promise<void>
+  /** Whether the fake model advertises vision (image parts reach the prompt). */
+  vision?: boolean
 }) {
   vi.stubGlobal('indexedDB', new IDBFactory())
   const rows = new IndexedDBSessionRowStore()
@@ -791,7 +793,10 @@ async function setupWorkMode(options: {
     if (options.beforeStep) await options.beforeStep(index)
     for (const part of step) yield part
   }
-  const resolveProvider = vi.fn(async () => ({ model: { chatStream, paint: async () => [] }, concurrency: 1 }))
+  const resolveProvider = vi.fn(async () => ({
+    model: { chatStream, paint: async () => [], isSupportVision: () => options.vision === true },
+    concurrency: 1,
+  }))
   const globalSettings = { runBudgets: { approvalMinutes: 1 } } as unknown as Settings
   const executeTool = vi.fn(options.executeTool ?? (async () => ({ ok: true })))
   const report = vi.fn()
@@ -1045,6 +1050,107 @@ describe('main-host work-mode tool loop', () => {
     releaseTurn()
     await vi.waitFor(async () => expect((await service.read(session.id))?.runs[0].status).toBe('completed'))
     expect(calls).toHaveLength(2)
+  })
+
+  it('carries an image payload onto the user message and the vision prompt', async () => {
+    const png = 'iVBORw0KGgoBAgMEBQY='
+    const { service, session, store, calls } = await setupWorkMode({
+      script: [[text('It is a pixel.')]],
+      vision: true,
+    })
+    const result = await service.send({
+      ...command(session.id),
+      text: 'What is this?',
+      image: { data: png, mime: 'image/png' },
+    })
+    if (!('user' in result)) throw new Error('Expected admission')
+    await vi.waitFor(async () => expect((await service.read(session.id))?.runs[0].status).toBe('completed'))
+    const read = await store.read(session.id)
+    const user = read?.messages.find((message) => message.id === result.user.id)
+    expect(user?.contentParts).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ type: 'image', storageKey: `data:image/png;base64,${png}` }),
+      ])
+    )
+    expect(calls[0].find((message) => message.role === 'user')).toMatchObject({
+      role: 'user',
+      content: [
+        { type: 'text', text: 'What is this?' },
+        { type: 'image', image: png, mediaType: 'image/png' },
+      ],
+    })
+  })
+
+  it('flags a voice send and appends the spoken-answer reminder to the prompt', async () => {
+    const { service, session, store, calls } = await setupWorkMode({ script: [[text('Spoken reply.')]] })
+    const result = await service.send({ ...command(session.id), text: 'what time is it', voice: true })
+    if (!('user' in result)) throw new Error('Expected admission')
+    await vi.waitFor(async () => expect((await service.read(session.id))?.runs[0].status).toBe('completed'))
+    const read = await store.read(session.id)
+    expect(read?.messages.find((message) => message.id === result.user.id)?.voiceInput).toBe(true)
+    expect(calls[0].at(-1)).toMatchObject({
+      role: 'user',
+      content: expect.stringContaining('This message was spoken'),
+    })
+  })
+
+  it('rejects an image payload whose bytes do not match the mime type', async () => {
+    const { service, session } = await setupWorkMode({ script: [[text('x')]] })
+    await expect(
+      service.send({
+        ...command(session.id),
+        text: 'x',
+        image: { data: 'QUJDREVGQUJDREVG', mime: 'image/png' },
+      })
+    ).rejects.toThrow()
+  })
+
+  it('queues image/voice sends durably and delivers them with the payload after resolution', async () => {
+    const png = 'iVBORw0KGgoBAgMEBQY='
+    const { service, session, store } = await setupWorkMode({
+      script: [
+        [toolCallPart('call-1', 'run_command', { command: 'git commit -m x' }), toolFinish()],
+        [text('First done.')],
+        [text('Second done.')],
+      ],
+      vision: true,
+    })
+    const first = await service.send(command(session.id))
+    if (!('user' in first)) throw new Error('Expected admission')
+    await vi.waitFor(async () => expect(await store.readApprovalRequests!(session.id)).toHaveLength(1))
+    const request = (await store.readApprovalRequests!(session.id))[0]
+    const queuedCommandId = '11111111-1111-4111-8111-111111111111'
+    const queued = await service.send({
+      sessionId: session.id,
+      commandId: queuedCommandId,
+      text: 'What is this?',
+      voice: true,
+      image: { data: png, mime: 'image/png' },
+    })
+    expect(queued).toMatchObject({ status: 'queued', entryId: queuedCommandId })
+    expect((await store.readQueuedRequests(session.id))[0]).toMatchObject({
+      kind: 'message',
+      text: 'What is this?',
+      voice: true,
+      image: { data: png, mime: 'image/png' },
+    })
+    await service.answerApproval({
+      sessionId: session.id,
+      requestId: request.requestId,
+      decision: 'approve',
+      clientId: 'client-a',
+    })
+    await vi.waitFor(async () => expect((await service.read(session.id))?.runs).toHaveLength(2))
+    await vi.waitFor(async () =>
+      expect((await service.read(session.id))?.runs.every((run) => run.status === 'completed')).toBe(true)
+    )
+    const read = await store.read(session.id)
+    const delivered = read?.messages.find((message) => message.role === 'user' && message.voiceInput === true)
+    expect(delivered?.contentParts).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ type: 'image', storageKey: `data:image/png;base64,${png}` }),
+      ])
+    )
   })
 
   it('denial refuses the whole paused batch, executes nothing and resumes the turn', async () => {

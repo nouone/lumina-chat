@@ -606,9 +606,10 @@ describe('main-host queue routing (multi-client cutover)', () => {
     expect(mocks.enqueue).not.toHaveBeenCalled()
   })
 
-  it('keeps image/voice busy sends on the renderer queue, which still carries their payload', async () => {
+  it('enqueues image/voice busy sends durably through the main-host client with their payload', async () => {
     mocks.busy.mockReturnValue(true)
-    const invoke = mainHost((channel) => {
+    const invoke = mainHost((channel, payload) => {
+      if (channel === BASIC_CHAT_RUNS.send) return { status: 'queued', entryId: payload.commandId }
       throw new Error(`unexpected ${channel}`)
     })
     const png = 'iVBORw0KGgoBAgMEBQY='
@@ -616,11 +617,50 @@ describe('main-host queue routing (multi-client cutover)', () => {
       action: 'send',
       chatId: 'busy',
       content: 'What is this?',
+      voice: true,
       image: { data: png, mime: 'image/png' },
     })
     expect(result.status).toBe(202)
-    expect(invoke).not.toHaveBeenCalled()
-    expect(mocks.enqueue).toHaveBeenCalledOnce()
+    expect(result.body).toMatchObject({ status: 'queued', chatId: 'busy' })
+    expect(invoke).toHaveBeenCalledWith(
+      BASIC_CHAT_RUNS.send,
+      expect.objectContaining({
+        sessionId: 'busy',
+        text: 'What is this?',
+        voice: true,
+        image: { data: png, mime: 'image/png' },
+      })
+    )
+    expect(mocks.enqueue).not.toHaveBeenCalled()
+  })
+
+  it('sends an idle web message through the main-host client as well', async () => {
+    mocks.busy.mockReturnValue(false)
+    mocks.locks.mockResolvedValueOnce({
+      generatingReplyCount: 0,
+      anyReplyGenerating: false,
+      compactionRunning: false,
+      awaitingPauseDecision: false,
+    })
+    const invoke = mainHost((channel, payload) => {
+      if (channel === BASIC_CHAT_RUNS.send) {
+        return { id: 'run-1', commandId: payload.commandId, status: 'running', user: { id: 'u1' }, reply: { id: 'r1' } }
+      }
+      throw new Error(`unexpected ${channel}`)
+    })
+    const result = await handleLocalChatCall({ action: 'send', chatId: 'chat', content: 'hello', voice: true })
+    expect(result.status).toBe(202)
+    expect(result.body).toMatchObject({ status: 'accepted', chatId: 'chat' })
+    expect(invoke).toHaveBeenCalledWith(
+      BASIC_CHAT_RUNS.send,
+      expect.objectContaining({
+        sessionId: 'chat',
+        text: 'hello',
+        voice: true,
+        suppressDesktopAutoRead: true,
+      })
+    )
+    expect(mocks.send).not.toHaveBeenCalled()
   })
 
   it('projects pending main-host queue entries into the read payload', async () => {

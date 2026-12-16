@@ -30,6 +30,7 @@ export const BASIC_CHAT_RUNS = {
   clearQueued: 'basic-chat:clear-queued',
   resumeQueue: 'basic-chat:resume-queue',
   migrateQueue: 'basic-chat:migrate-queue',
+  cancelSession: 'basic-chat:cancel-session',
   readApprovals: 'basic-chat:read-approvals',
   answerApproval: 'basic-chat:answer-approval',
   judgeStart: 'basic-chat:judge-start',
@@ -71,6 +72,10 @@ export interface BasicChatCommand {
   commandId: string
   text: string
   suppressDesktopAutoRead?: boolean
+  /** Voice send: the user message is flagged voiceInput and the answer-style reminder rides the prompt. */
+  voice?: boolean
+  /** Image send: base64 image bytes and mime type carried onto the user message and the model prompt. */
+  image?: { data: string; mime: string }
 }
 
 export interface BasicChatSteerCommand {

@@ -662,16 +662,17 @@ export async function handleLocalChatCall(call: LocalChatCall): Promise<LocalCha
     if (busyNow) {
       // Queue, don't reject. When the main-host client is present the busy
       // send enters the main host's durable queue (client-visible and drained
-      // without depending on the renderer's localStorage store). The
-      // main-host command carries text only, so image/voice sends keep the
-      // renderer queue path for now instead of silently losing their payload.
-      if (mainClient && !call.image && !call.voice) {
+      // without depending on the renderer's localStorage store). Text, voice
+      // and image payloads all ride the command (Slice 7j).
+      if (mainClient) {
         try {
           const result = await mainClient.send({
             sessionId: chatId,
             commandId: message.id,
             text: call.content,
             suppressDesktopAutoRead: true,
+            ...(call.voice ? { voice: true } : {}),
+            ...(call.image ? { image: call.image } : {}),
           })
           if ('status' in result && result.status === 'queued') {
             return { status: 202, body: { status: 'queued', chatId, messageId: result.entryId } }
@@ -689,6 +690,29 @@ export async function handleLocalChatCall(call: LocalChatCall): Promise<LocalCha
       if (queued === 'full') return { status: 429, body: { error: 'The message queue is full on Desktop.' } }
       if (queued === 'persist-failed') return { status: 500, body: { error: 'Could not store the queued message.' } }
       return { status: 202, body: { status: 'queued', chatId, messageId: message.id } }
+    }
+    if (mainClient) {
+      // Flag on: an idle send is the same main-host command the desktop composer
+      // uses (text, voice or image payload), with no renderer round trip.
+      try {
+        const result = await mainClient.send({
+          sessionId: chatId,
+          commandId: message.id,
+          text: call.content,
+          suppressDesktopAutoRead: true,
+          ...(call.voice ? { voice: true } : {}),
+          ...(call.image ? { image: call.image } : {}),
+        })
+        if ('status' in result && result.status === 'queued') {
+          return { status: 202, body: { status: 'queued', chatId, messageId: result.entryId } }
+        }
+        return { status: 202, body: { status: 'accepted', chatId, messageId: result.user.id } }
+      } catch (error) {
+        return {
+          status: 409,
+          body: { error: error instanceof Error ? error.message : 'Conversation changed; refresh and try again' },
+        }
+      }
     }
     pendingChats.add(chatId)
     errors.delete(chatId)

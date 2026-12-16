@@ -22,6 +22,7 @@ import { createMessage, type Message, type SessionSettings } from '@shared/types
 import { countMessageWords } from '@shared/utils/message'
 import { normalizeErrorForSentry } from '@shared/utils/sentry_policy'
 import { createModel } from '@/adapters'
+import { mainBasicChatClient, mainHostSendPayload } from '@/packages/basic-chat-run-client'
 import { rendererApplication, sessionRepository } from '@/app/renderer-application'
 import { resolveConfiguredBudget, type RunOrigin } from '@/storage/RunBudget'
 import { initializeRunLedger, observeRunReply, runHistoryEnabled } from '@/stores/run-history'
@@ -304,6 +305,24 @@ export async function submitNewUserMessage(
   sessionId: string,
   params: { newUserMsg: Message; needGenerating: boolean; onUserMessageReady?: () => void; runOrigin?: RunOrigin }
 ) {
+  // Slice 7j: flag on, a message the main-host command carries goes through
+  // the service client (one owner for desktop, HTTP and phone sends).
+  const main = mainBasicChatClient()
+  if (main) {
+    const payload = await mainHostSendPayload(params.newUserMsg)
+    if (payload) {
+      await main.send({
+        sessionId,
+        commandId: params.newUserMsg.id,
+        text: payload.text,
+        ...(payload.voice ? { voice: true } : {}),
+        ...(payload.image ? { image: payload.image } : {}),
+        ...(params.newUserMsg.suppressDesktopAutoRead ? { suppressDesktopAutoRead: true } : {}),
+      })
+      params.onUserMessageReady?.()
+      return
+    }
+  }
   // The gate runs inside the session lock so it reads the freshest state:
   // lock-free alternative replies can start streaming between a pre-lock
   // check and lock acquisition.

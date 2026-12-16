@@ -19,6 +19,8 @@ import {
   type BasicChatSession,
 } from '@shared/basic-chat-runs'
 import type { BasicChatApprovalRequest } from '@shared/basic-chat-approvals'
+import type { Message, MessageContentParts } from '@shared/types'
+import { getMessageText } from '@shared/utils/message'
 import type {
   BasicChatJudgeAnswerCommand,
   BasicChatJudgeAnswerOutcome,
@@ -47,6 +49,10 @@ export function createBasicChatRunClient(invoke: (channel: string, payload: unkn
     },
     cancel(runId: string): Promise<boolean> {
       return invoke(BASIC_CHAT_RUNS.cancel, runId) as Promise<boolean>
+    },
+    /** Cancels the active run of a chat session (main-host stop). */
+    cancelSession(sessionId: string): Promise<boolean> {
+      return invoke(BASIC_CHAT_RUNS.cancelSession, sessionId) as Promise<boolean>
     },
     /** A credential-bearing auxiliary call (auto title, summary, command assessment). */
     auxiliary(command: BasicChatAuxiliaryCommand): Promise<BasicChatAuxiliaryResult> {
@@ -104,4 +110,44 @@ export function mainBasicChatClient() {
   return host?.mainInferenceScheduling
     ? createBasicChatRunClient((channel, payload) => host.invoke(channel, payload))
     : undefined
+}
+
+/**
+ * Slice 7j: the main-host send payload for a renderer-composed user message.
+ * Only messages the command can carry are routed: text parts, at most one
+ * inline image (its blob value resolved to a data URL) and the voice flag.
+ * Files, links and richer content return undefined so the renderer path stays.
+ */
+export async function mainHostSendPayload(
+  message: Message
+): Promise<{ text: string; voice?: boolean; image?: { data: string; mime: string } } | undefined> {
+  if (message.files?.length || message.links?.length) return undefined
+  const parts = message.contentParts ?? []
+  if (parts.some((part) => part.type !== 'text' && part.type !== 'image')) return undefined
+  const imageParts = parts.filter(
+    (part): part is Extract<MessageContentParts[number], { type: 'image' }> => part.type === 'image'
+  )
+  if (imageParts.length > 1) return undefined
+  let image: { data: string; mime: string } | undefined
+  if (imageParts.length === 1) {
+    const storageKey = imageParts[0].storageKey
+    if (!storageKey) return undefined
+    const { currentBlobStorage } = await import('@/adapters/CurrentBlobStorage')
+    const value = await currentBlobStorage.get(storageKey).catch(() => null)
+    const match = value ? /^data:(image\/[a-z0-9.+-]+);base64,(.+)$/i.exec(value) : null
+    if (!match) return undefined
+    image = { mime: match[1], data: match[2] }
+  }
+  const text = parts.length
+    ? parts
+        .filter((part): part is Extract<MessageContentParts[number], { type: 'text' }> => part.type === 'text')
+        .map((part) => part.text)
+        .join('\n')
+    : getMessageText(message)
+  if (!text.trim() && !image) return undefined
+  return {
+    text,
+    ...(message.voiceInput ? { voice: true } : {}),
+    ...(image ? { image } : {}),
+  }
 }

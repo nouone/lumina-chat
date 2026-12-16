@@ -2,6 +2,7 @@ import { InMemorySessionRepository } from '@chatbox/core/testing'
 import { SessionEventBus } from '@chatbox/core/application/session'
 import { SessionRowConflictError } from '@chatbox/core/ports'
 import { GenerationRuntimeStore } from '@chatbox/core/generation'
+import { BASIC_CHAT_RUNS } from '@shared/basic-chat-runs'
 import type { Message, Session } from '@shared/types'
 import { describe, expect, it, vi } from 'vitest'
 import {
@@ -545,5 +546,23 @@ describe('main generation cancellation', () => {
         result: { error: 'Tool execution stopped by user.', cancelled: true },
       },
     ])
+  })
+
+  it('cancels the active main-host run through the client when the flag is on, and not when off', async () => {
+    const invoke = vi.fn(async () => true)
+    vi.stubGlobal('window', { electronAPI: { mainInferenceScheduling: true, invoke } })
+    const runtime = new GenerationRuntimeStore()
+    const harness = dependencies({ id: 'session-1', name: 'Session', messages: [] }, runtime)
+    try {
+      await stopMessageGeneration('session-1', 'reply', harness.value)
+      expect(invoke).toHaveBeenCalledWith(BASIC_CHAT_RUNS.cancelSession, 'session-1')
+    } finally {
+      vi.unstubAllGlobals()
+    }
+    // Flag off (no client): the renderer stop path runs without any invoke.
+    invoke.mockClear()
+    const offline = dependencies({ id: 'session-1', name: 'Session', messages: [] }, runtime)
+    await stopAllMessageGenerations('session-1', offline.value)
+    expect(invoke).not.toHaveBeenCalled()
   })
 })

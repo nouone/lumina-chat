@@ -682,6 +682,12 @@ export function pauseQueue(sessionId: string, reason: QueuePausedReason): void {
 }
 
 export function resumeQueueAndDrain(sessionId: string): void {
+  // Flag on: the durable main-host queue is resumed through the service.
+  const client = mainBasicChatClient()
+  if (client) {
+    void client.resumeQueue(sessionId).catch(() => {})
+    return
+  }
   setPaused(sessionId, undefined)
   attemptCounters.delete(sessionId)
   deferralCounters.delete(sessionId)
@@ -696,6 +702,12 @@ export function resumeQueueAndDrain(sessionId: string): void {
  * is not possible right now.
  */
 export function requestSteerQueuedMessage(sessionId: string, itemId: string): boolean {
+  // Flag on: the steer flag rides the durable main-host queue entry.
+  const client = mainBasicChatClient()
+  if (client) {
+    void client.requestSteer({ sessionId, entryId: itemId }).catch(() => {})
+    return true
+  }
   if (getQueuePausedReason(sessionId)) return false
   const item = getQueue(sessionId).find((queued) => queued.id === itemId)
   if (!item || !isQueuedMessage(item) || item.inFlight || !isSteerableQueuedMessage(item.message)) return false
@@ -714,6 +726,18 @@ export function requestSteerQueuedMessage(sessionId: string, itemId: string): bo
  * request lands on the next message that can actually steer.
  */
 export function requestSteerFirstQueuedMessage(sessionId: string): boolean {
+  const host = mainBasicChatClient()
+  if (host) {
+    void host
+      .readQueue(sessionId)
+      .then((state) => {
+        if (state.pausedReason) return undefined
+        const candidate = state.entries.find((entry) => entry.kind === 'message' && !entry.inFlight)
+        return candidate ? host.requestSteer({ sessionId, entryId: candidate.id }) : undefined
+      })
+      .catch(() => {})
+    return true
+  }
   const candidate = getQueue(sessionId).find(
     (item): item is QueuedUserMessage =>
       isQueuedMessage(item) && !item.inFlight && isSteerableQueuedMessage(item.message)

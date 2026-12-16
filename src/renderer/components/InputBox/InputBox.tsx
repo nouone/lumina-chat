@@ -64,6 +64,7 @@ import { useIsSmallScreen } from '@/hooks/useScreenChange'
 import { useSessionControls } from '@/hooks/useSessionLockState'
 import { useSessionPresentation } from '@/hooks/useSessionPresentation'
 import { cn } from '@/lib/utils'
+import { mainBasicChatClient } from '@/packages/basic-chat-run-client'
 import { isAutoCompactionEnabled, useContextTokens } from '@/packages/context-management'
 import { useEngineCalibratedContextTokens } from '@/packages/context-management/engine-context-anchor'
 import { trackingEvent } from '@/packages/event'
@@ -1051,6 +1052,25 @@ const InputBox = forwardRef<InputBoxRef, InputBoxProps>(
           // Queued delivery reads session settings later; a dirty reasoning-level
           // change must land before finalize clears its state (same as the send path).
           await waitForReasoningPersist()
+          // Slice 7j: flag on, the main-host send command queues the message on
+          // its durable queue when the session is busy, so the same submit path
+          // owns desktop sends; the renderer queue stays for flag-off.
+          if (mainBasicChatClient()) {
+            await onSubmit?.({
+              constructedMessage: outgoingMessage,
+              needGenerating,
+              settingsPatch: reasoningSettingsPatch,
+              onUserMessageReady: finalizeUserMessageDraft,
+            })
+            if (options.steer && generating && steeringEnabled) {
+              requestSteerQueuedMessage(currentSessionId, outgoingMessage.id)
+            }
+            if (submitAction === 'queue-resume') {
+              resumeQueueAndDrain(currentSessionId)
+            }
+            trackingEvent('send_message', { event_category: 'user' })
+            return
+          }
           const enqueueResult = enqueueUserMessage(
             currentSessionId,
             outgoingMessage,

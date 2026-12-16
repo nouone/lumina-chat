@@ -1,7 +1,8 @@
 import { SessionActionBlockedError } from '@chatbox/core/session/action-gates'
 import { notifySessionLockBlocked } from '@/utils/session-lock-copy'
 import { SessionEventBus } from '@chatbox/core/application/session'
-import type { Message, Session } from '@shared/types'
+import { createMessage, type Message, type Session } from '@shared/types'
+import { BASIC_CHAT_RUNS } from '@shared/basic-chat-runs'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 const { updateMessageMock } = vi.hoisted(() => ({
@@ -43,7 +44,7 @@ import {
   startGenerationStop,
 } from '@/stores/generationStopOperations'
 import { type GenerationCancellationDependencies, stopMessageGeneration } from './generation-cancellation'
-import { persistStreamingMessage, removeMessage } from './messages'
+import { persistStreamingMessage, removeMessage, submitNewUserMessage } from './messages'
 
 const generationRuntimeStore = rendererApplication.generationRuntime
 
@@ -166,5 +167,36 @@ describe('removeMessage runtime cleanup', () => {
     expect(persistStoppedMessage).toHaveBeenCalledOnce()
     expect(generationRuntimeStore.get(sessionId, messageId)).toBeUndefined()
     expect(getGenerationStopStatus(operationKey)).toBe('idle')
+  })
+})
+
+describe('main-host send routing (Slice 7j)', () => {
+  beforeEach(() => {
+    updateMessageMock.mockReset()
+    updateMessageMock.mockResolvedValue(undefined)
+  })
+  it('routes a desktop composer send through the main-host client when the flag is on', async () => {
+    const invoke = vi.fn(async () => ({
+      id: 'run-1',
+      commandId: 'msg-1',
+      status: 'running',
+      user: { id: 'u1' },
+      reply: { id: 'r1' },
+    }))
+    vi.stubGlobal('window', { electronAPI: { mainInferenceScheduling: true, invoke } })
+    const onUserMessageReady = vi.fn()
+    const user = createMessage('user', 'hello from the composer')
+    try {
+      await submitNewUserMessage('session-1', { newUserMsg: user, needGenerating: true, onUserMessageReady })
+      expect(invoke).toHaveBeenCalledWith(BASIC_CHAT_RUNS.send, {
+        sessionId: 'session-1',
+        commandId: user.id,
+        text: 'hello from the composer',
+      })
+      expect(onUserMessageReady).toHaveBeenCalledOnce()
+      expect(updateMessageMock).not.toHaveBeenCalled()
+    } finally {
+      vi.unstubAllGlobals()
+    }
   })
 })

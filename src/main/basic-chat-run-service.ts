@@ -71,6 +71,8 @@ import {
 import { getRegistryModelMeta } from '@shared/model-registry/enrich'
 import type { ModelInterface } from '@shared/models/types'
 import { subscriptionProviderId } from '@shared/oauth/chatgpt-subscription-shared'
+import { wrapInSystemReminder } from '@shared/utils/system-reminder'
+import { VOICE_MODE_INSTRUCTION } from '@shared/voice-mode'
 import { summarizeConversation } from '@shared/prompts'
 import { estimateTokens } from '@shared/token-estimation/tokenizer'
 import { resolveCommandApprovalMode } from '@shared/types/command-execution'
@@ -131,17 +133,66 @@ const selectionSchema = z
     modelId: z.string().trim().min(1).max(256),
   })
   .strict()
+/** Supported image mime types for a main-host send (same set the HTTP API accepts). */
+const imagePayloadSchema = z
+  .object({
+    data: z
+      .string()
+      .min(16)
+      .max(10 * 1024 * 1024)
+      .regex(/^[A-Za-z0-9+/]+={0,2}$/),
+    mime: z.enum(['image/png', 'image/jpeg', 'image/webp', 'image/gif']),
+  })
+  .strict()
+  .refine((image) => decodedImageMatchesMime(image.data, image.mime), {
+    message: 'Image data does not match a real image file.',
+  })
+
+function decodedImageMatchesMime(data: string, mime: string): boolean {
+  const bytes = Buffer.from(data, 'base64')
+  if (bytes.length < 12) return false
+  const at = (offset: number, ...values: number[]) => values.every((value, index) => bytes[offset + index] === value)
+  switch (mime) {
+    case 'image/png':
+      return at(0, 0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a)
+    case 'image/jpeg':
+      return at(0, 0xff, 0xd8, 0xff)
+    case 'image/webp':
+      return at(0, 0x52, 0x49, 0x46, 0x46) && at(8, 0x57, 0x45, 0x42, 0x50)
+    case 'image/gif':
+      return at(0, 0x47, 0x49, 0x46, 0x38) && (bytes[4] === 0x37 || bytes[4] === 0x39 || bytes[4] === 0x61)
+    default:
+      return false
+  }
+}
+
+/** Data-URL storage key for a carried image payload (renderer/phone read it as-is). */
+function imageDataUrl(image: { data: string; mime: string }): string {
+  return `data:${image.mime};base64,${image.data}`
+}
+
+/** Model image part for a stored data-URL image part (main-host runs store images inline). */
+function dataUrlImagePart(
+  storageKey: string | undefined
+): { type: 'image'; image: string; mediaType: string } | undefined {
+  const match = /^data:(image\/[a-z0-9.+-]+);base64,(.+)$/i.exec(storageKey ?? '')
+  if (!match) return undefined
+  return { type: 'image', image: match[2], mediaType: match[1] }
+}
+
 const commandSchema = z
   .object({
     sessionId: sessionIdSchema,
     commandId: readId,
-    text: z
-      .string()
-      .max(100_000)
-      .refine((text) => Boolean(text.trim())),
+    text: z.string().max(100_000),
     suppressDesktopAutoRead: z.boolean().optional(),
+    voice: z.boolean().optional(),
+    image: imagePayloadSchema.optional(),
   })
   .strict()
+  .refine((command) => Boolean(command.text.trim()) || command.image !== undefined, {
+    message: 'Message text is required',
+  })
 const steerCommandSchema = z
   .object({
     sessionId: sessionIdSchema,
@@ -350,7 +401,7 @@ function buildAuxiliaryTools(tools: NonNullable<BasicChatAuxiliaryCommand['tools
 }
 
 interface BasicChatProvider {
-  model: Pick<ModelInterface, 'chatStream' | 'paint'>
+  model: Pick<ModelInterface, 'chatStream' | 'paint'> & { isSupportVision?: () => boolean }
   concurrency: number
 }
 
@@ -2390,6 +2441,47 @@ export class BasicChatRunService {
    * sibling keeps the run waiting; otherwise the reviewed results are replayed
    * into the conversation and the next provider step runs.
    */
+  /**
+   * Model prompt for prior messages: user turns keep inline data-URL images
+   * when the model supports vision (otherwise an available OCR text stands in),
+   * matching the renderer conversion for stored image parts.
+   */
+  private historyPrompt(messages: readonly Message[], vision: boolean): ModelMessage[] {
+    const prompt: ModelMessage[] = []
+    for (const message of messages) {
+      const status = message.basicChatRun?.status
+      if (status && status !== 'completed') continue
+      if (message.role === 'system' || message.role === 'assistant') {
+        prompt.push({ role: message.role, content: getMessageText(message) })
+      } else if (message.role === 'user') {
+        const content = this.userPromptContent(getMessageText(message), message.contentParts ?? [], vision)
+        prompt.push({ role: 'user', content } as ModelMessage)
+      }
+    }
+    return prompt
+  }
+
+  private userPromptContent(
+    text: string,
+    contentParts: MessageContentParts,
+    vision: boolean
+  ): string | Array<{ type: 'text'; text: string } | { type: 'image'; image: string; mediaType: string }> {
+    const images: Array<{ type: 'text'; text: string } | { type: 'image'; image: string; mediaType: string }> = []
+    for (const part of contentParts) {
+      if (part.type !== 'image') continue
+      if (vision) {
+        const image = dataUrlImagePart(part.storageKey)
+        if (image) {
+          images.push(image)
+          continue
+        }
+      }
+      if (part.ocrResult) images.push({ type: 'text', text: `This is an image, OCR Result: \n${part.ocrResult}` })
+    }
+    if (images.length === 0) return text
+    return [{ type: 'text', text }, ...images]
+  }
+
   private resumeAfterApproval(sessionId: string, replyMessageId: string): void {
     // Queued behind the answer's own lock hold: the answer command returns as
     // soon as the decision/execution is settled, and the resumed provider turn
@@ -2413,14 +2505,8 @@ export class BasicChatRunService {
     const run = read.session.runs.find((candidate) => candidate.reply.id === replyMessageId)
     if (!run) return
     const history = read.messages.filter((message) => message.id !== replyMessageId)
-    const prompt: ModelMessage[] = history.flatMap((message): ModelMessage[] => {
-      const status = message.basicChatRun?.status
-      if (status && status !== 'completed') return []
-      if (message.role === 'user' || message.role === 'assistant' || message.role === 'system') {
-        return [{ role: message.role, content: getMessageText(message) }]
-      }
-      return []
-    })
+    const provider = await this.resolveProvider(read.session.selection)
+    const prompt: ModelMessage[] = this.historyPrompt(history, provider.model.isSupportVision?.() ?? false)
     const preparation = this.preparePrompt
       ? await this.preparePrompt({
           session: { id: sessionId, ...(read.session.copilotId ? { copilotId: read.session.copilotId } : {}) },
@@ -2433,7 +2519,6 @@ export class BasicChatRunService {
       : undefined
     if (preparation?.instructions) prompt.unshift({ role: 'system', content: preparation.instructions })
     prompt.push(...this.mainHostResumeMessages(reply.contentParts))
-    const provider = await this.resolveProvider(read.session.selection)
     await this.updateReplyMessage(sessionId, replyMessageId, (current) => ({
       ...current,
       generating: true,
@@ -2699,11 +2784,19 @@ export class BasicChatRunService {
           : (await this.store.read(command.sessionId)) ?? initial
       const { session, revision, messages, settings } = read
       const provider = await this.resolveProvider(session.selection)
+      const userMessage = createMessage('user', command.text)
+      if (command.voice) userMessage.voiceInput = true
+      if (command.image) {
+        userMessage.contentParts = [
+          ...(userMessage.contentParts ?? []),
+          { type: 'image', storageKey: imageDataUrl(command.image) },
+        ]
+      }
       const run: BasicChatRun = {
         id: randomUUID(),
         commandId: command.commandId,
         status: 'running',
-        user: createMessage('user', command.text),
+        user: userMessage,
         reply: {
           ...createMessage('assistant'),
           generating: true,
@@ -2729,15 +2822,13 @@ export class BasicChatRunService {
             },
           })
         : undefined
-      const prompt: ModelMessage[] = messages.flatMap((message): ModelMessage[] => {
-        const status = message.basicChatRun?.status
-        if (status && status !== 'completed') return []
-        if (message.role === 'user' || message.role === 'assistant' || message.role === 'system') {
-          return [{ role: message.role, content: getMessageText(message) }]
-        }
-        return []
-      })
-      prompt.push({ role: 'user', content: command.text })
+      const vision = provider.model.isSupportVision?.() ?? false
+      const prompt: ModelMessage[] = this.historyPrompt(messages, vision)
+      prompt.push({
+        role: 'user',
+        content: this.userPromptContent(command.text, command.image ? [{ type: 'image', storageKey: imageDataUrl(command.image) }] : [], vision),
+      } as ModelMessage)
+      if (command.voice) prompt.push({ role: 'user', content: wrapInSystemReminder(VOICE_MODE_INSTRUCTION) })
       if (preparation?.instructions) {
         prompt.unshift({ role: 'system', content: preparation.instructions })
       }
@@ -2994,6 +3085,8 @@ export class BasicChatRunService {
       text: command.text,
       commandId: command.commandId,
       ...(anchorId ? { conversationAnchorId: anchorId } : {}),
+      ...(command.voice ? { voice: true } : {}),
+      ...(command.image ? { image: { data: command.image.data, mime: command.image.mime } } : {}),
     })
     this.scheduleDrain(command.sessionId)
     return { status: 'queued', entryId: command.commandId }
@@ -3146,7 +3239,18 @@ export class BasicChatRunService {
         } else {
           // The lock is already held here; go straight to the admission logic
           // instead of through `send`, whose own acquisition would deadlock.
-          await this.admitSend({ sessionId, commandId: entry.commandId, text: entry.text }, () => {})
+          await this.admitSend(
+            {
+              sessionId,
+              commandId: entry.commandId,
+              text: entry.text,
+              ...(entry.voice ? { voice: true } : {}),
+              ...(entry.image
+                ? { image: entry.image as { data: string; mime: 'image/png' | 'image/jpeg' | 'image/webp' | 'image/gif' } }
+                : {}),
+            },
+            () => {}
+          )
         }
       } finally {
         await this.store.markQueuedRequestInFlight(sessionId, entry.id, false)

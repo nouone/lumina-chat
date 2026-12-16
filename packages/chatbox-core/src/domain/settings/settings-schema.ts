@@ -290,6 +290,13 @@ export const QueuedMessageEntrySchema = z.object({
   createdAt: z.number(),
   /** The user text to send once the session is free. */
   text: z.string(),
+  /** Voice send carried through the queue (Slice 7j). */
+  voice: z.boolean().optional().catch(undefined),
+  /** Image send carried through the queue: base64 bytes and mime type (Slice 7j). */
+  image: z
+    .object({ data: z.string(), mime: z.string() })
+    .optional()
+    .catch(undefined),
   /** Stable send identity; a redelivery after a crash must not admit it twice. */
   commandId: z.string(),
   /** Conversation binding, same meaning as on a queued compaction. */

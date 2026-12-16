@@ -6,7 +6,19 @@ import {
 } from '@chatbox/core/generation'
 import type { Message } from '@shared/types'
 import { rendererApplication } from '@/app/renderer-application'
+import { mainBasicChatClient } from '@/packages/basic-chat-run-client'
 import { SessionRowConflictError } from '@chatbox/core/ports'
+
+/**
+ * Slice 7j: flag on, stopping a reply also cancels the session's active
+ * main-host run. Flag off (no client) this is a no-op and the renderer path is
+ * untouched (no await: the stop flow keeps its synchronous begin ordering).
+ */
+function cancelMainHostRun(sessionId: string): void {
+  const client = mainBasicChatClient()
+  if (!client) return
+  void client.cancelSession(sessionId).catch(() => {})
+}
 
 export { cancelRunningToolCallBatch, finishAbortedGeneration } from '@chatbox/core/generation'
 
@@ -129,6 +141,7 @@ export function stopMessageGeneration(
   dependencies?: GenerationCancellationDependencies,
   stoppedAt = Date.now()
 ): Promise<void> {
+  cancelMainHostRun(sessionId)
   const runtime = dependencies?.runtime ?? rendererApplication.generationRuntime
   const initialRuntime = runtime.get(sessionId, messageId)
   if (initialRuntime?.phase === 'paused') return Promise.resolve()
@@ -192,6 +205,7 @@ export function stopAllMessageGenerations(
   dependencies?: GenerationCancellationDependencies,
   stoppedAt = Date.now()
 ): Promise<void> {
+  cancelMainHostRun(sessionId)
   const runtime = dependencies?.runtime ?? rendererApplication.generationRuntime
   const stopGate = runtime.beginSessionStop(sessionId, stoppedAt)
   const preparationBarrier = runtime.waitForGenerationPreparationLeases(sessionId)
