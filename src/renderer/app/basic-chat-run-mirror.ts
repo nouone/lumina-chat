@@ -39,8 +39,13 @@ async function applyMirrorEvent(event: BasicChatRunMirrorEvent): Promise<void> {
       userMessageId: event.userMessageId,
       origin: 'interactive',
     })
-    if (run)
-      await ledger.linkReply(
+    // A resumed turn (after an approval) reuses the existing run: move it back
+    // from 'waiting' to 'running' instead of leaving the waiting badge up.
+    if (!run) {
+      await ledger.setStatus(key, 'running')
+      return
+    }
+    await ledger.linkReply(
         run.id,
         event.replyId,
         event.model ? { model: event.model, ...(event.provider ? { provider: event.provider } : {}) } : undefined
