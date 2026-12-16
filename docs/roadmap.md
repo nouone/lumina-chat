@@ -8,7 +8,7 @@ Baseline tag: `pre-phase1`.
 
 Tool validation, checkpoints, crash recovery, execution budgets, and — as the largest single piece — moving chat/tool ownership from the renderer process to a main-host run service so state survives a crash and is visible to every client (desktop, HTTP, phone), not just whichever renderer window happens to be open.
 
-Detail lives in `docs/phase1-reliability-design.md` (the design/gap-analysis) and `docs/phase1-progress.md` (slice-by-slice history, kept current). Each Slice 7 sub-slice has its own scoping doc (`docs/Slice-7a-scoping.md` through `7f`).
+Detail lives in `docs/phase1-reliability-design.md` (the design/gap-analysis) and `docs/phase1-progress.md` (slice-by-slice history, kept current). Each Slice 7 sub-slice has its own scoping doc (`docs/Slice-7a-scoping.md` through `7j`).
 
 Shipped:
 
@@ -33,7 +33,7 @@ In progress / next, in order:
 
 - **7g OAuth follow-up (deferred)**: persisted client authorization challenge (pass 6 of `docs/Slice-7g-scoping.md`): main-owned callback/token exchange with no renderer window.
 - **7i**: built-in browser / page DOM onto the service (flagged as the riskiest, most Electron-specific slice — last of the capability moves).
-- **7j**: desktop/HTTP/phone client-boundary integration — the slice that ties 7a-7i together and carries Slice 7's own acceptance test (destroy/reopen the desktop window mid-run, verify HTTP/phone access with the window absent, verify event replay and single ownership). This is also where two gaps already found during 7e/7f get resolved: `local-chat-api/desktop.ts`'s dispatch still requiring a live renderer window, and flag-on parity for image/voice sends and the desktop composer's own send/steer path.
+- **7j**: desktop/HTTP/phone client-boundary integration — the slice that ties 7a-7i together and carries Slice 7's own acceptance test (destroy/reopen the desktop window mid-run, verify HTTP/phone access with the window absent, verify event replay and single ownership). This is also where two gaps already found during 7e/7f get resolved: `local-chat-api/desktop.ts`'s dispatch still requiring a live renderer window, and flag-on parity for image/voice sends and the desktop composer's own send/steer path. Scoping: `docs/Slice-7j-scoping.md` (planning only; verified against `f055388b`).
 
 Known backlog items parked deliberately rather than built now (tracked in `docs/phase1-progress.md`): RunLedger → SQLite migration (needed before session delete can clean up run history), an allowed-commands settings UI, and finishing the Chatbox→Lumina naming cleanup (~940 files, done in three ordered passes: user-visible strings first, then agent-visible text, internal package/provider names last if ever).
 

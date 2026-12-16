@@ -241,6 +241,7 @@ Six commits landed outside slice 7 (five bugs plus one pure layout follow-on), v
 
 7g scoping: `docs/Slice-7g-scoping.md` (planning only; verified against `94f3f9b0`).
 7h scoping: `docs/Slice-7h-scoping.md` (planning only; verified against `74559cfa`).
+7j scoping: `docs/Slice-7j-scoping.md` (planning only; verified against `f055388b`).
 
 ## Slice 7g pass 1 handoff: Main-owned MCP service (stdio)
 
