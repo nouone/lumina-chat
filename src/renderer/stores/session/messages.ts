@@ -320,6 +320,9 @@ export async function submitNewUserMessage(
         ...(params.newUserMsg.suppressDesktopAutoRead ? { suppressDesktopAutoRead: true } : {}),
       })
       params.onUserMessageReady?.()
+      // The main-host send skips the renderer path below, which used to start
+      // auto-title; start it here (default settle delay lets the rows mirror in).
+      void syncSessionAutoTitle(sessionId)
       return
     }
   }
