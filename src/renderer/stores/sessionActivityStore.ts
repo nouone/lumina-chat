@@ -13,10 +13,13 @@ type UnreadOutcome = 'completed' | 'failed'
 
 type SessionActivityState = {
   unreadSessionIds: Record<string, UnreadOutcome>
+  /** Sessions with a main-host run in progress (from run mirror events). */
+  mainHostRunning: Record<string, true>
 }
 
 const initialState: SessionActivityState = {
   unreadSessionIds: {},
+  mainHostRunning: {},
 }
 
 export const sessionActivityStore = createStore<SessionActivityState>(() => initialState)
@@ -67,6 +70,26 @@ export function markSessionReplyFailed(sessionId: string, message: Message): voi
   markSessionUnread(sessionId, 'failed')
 }
 
+/**
+ * Main-host runs never register a renderer generation runtime, so the chat
+ * list learns about them from run mirror events instead.
+ */
+export function markMainHostRun(
+  sessionId: string,
+  status: 'running' | 'waiting' | 'completed' | 'failed' | 'canceled' | 'interrupted'
+): void {
+  sessionActivityStore.setState((state) => {
+    const running = state.mainHostRunning?.[sessionId] === true
+    if (status === 'running') return running ? state : { mainHostRunning: { ...(state.mainHostRunning ?? {}), [sessionId]: true } }
+    if (!running) return state
+    const mainHostRunning = { ...state.mainHostRunning }
+    delete mainHostRunning[sessionId]
+    return { mainHostRunning }
+  })
+  if (status === 'completed') markSessionUnread(sessionId, 'completed')
+  else if (status === 'failed' || status === 'interrupted') markSessionUnread(sessionId, 'failed')
+}
+
 export function clearSessionActivity(sessionId: string): void {
   sessionActivityStore.setState((state) => {
     if (!state.unreadSessionIds[sessionId]) return state
@@ -109,7 +132,9 @@ function useSessionGenerating(sessionId: string): boolean {
  */
 export function useSessionActivity(sessionId: string, persistedWaiting = false): SessionActivity {
   const generating = useSessionGenerating(sessionId)
-  return useStore(sessionActivityStore, (state) => getSessionActivity(state, sessionId, generating, persistedWaiting))
+  return useStore(sessionActivityStore, (state) =>
+    getSessionActivity(state, sessionId, generating || state.mainHostRunning?.[sessionId] === true, persistedWaiting)
+  )
 }
 
 export function resetSessionActivityStore(): void {
