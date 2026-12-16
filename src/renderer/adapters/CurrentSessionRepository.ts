@@ -265,6 +265,20 @@ export class CurrentSessionRepository implements SessionRepositoryPort {
     }
   }
 
+  // Reads only: a main-host run can commit between a read's revision check and
+  // its row read. Re-read instead of failing the UI refresh. Never use for writes.
+  private withForegroundRead<T>(read: () => Promise<T>): Promise<T> {
+    return this.withForegroundSessionWork(async () => {
+      for (let attempt = 0; ; attempt += 1) {
+        try {
+          return await read()
+        } catch (error) {
+          if (!(error instanceof SessionRowConflictError) || attempt >= 4) throw error
+        }
+      }
+    })
+  }
+
   constructor(options: CurrentSessionRepositoryOptions = {}) {
     this.records = new CurrentSessionRecordStore(options.dataStorage ?? storage)
     this.createRowStore = () => options.rowStore ?? platform.getSessionRowStore()
@@ -303,7 +317,7 @@ export class CurrentSessionRepository implements SessionRepositoryPort {
   getSessionHeader(
     ...args: Parameters<SessionRepositoryPort['getSessionHeader']>
   ): ReturnType<SessionRepositoryPort['getSessionHeader']> {
-    return this.withForegroundSessionWork(() => this.getData().getSessionHeader(...args))
+    return this.withForegroundRead(() => this.getData().getSessionHeader(...args))
   }
 
   iterateSessionArtifactMarkdown(
@@ -315,37 +329,37 @@ export class CurrentSessionRepository implements SessionRepositoryPort {
   getSessionContextSource(
     ...args: Parameters<SessionRepositoryPort['getSessionContextSource']>
   ): ReturnType<SessionRepositoryPort['getSessionContextSource']> {
-    return this.withForegroundSessionWork(() => this.getData().getSessionContextSource(...args))
+    return this.withForegroundRead(() => this.getData().getSessionContextSource(...args))
   }
 
   readSessionConversationState(
     ...args: Parameters<SessionRepositoryPort['readSessionConversationState']>
   ): ReturnType<SessionRepositoryPort['readSessionConversationState']> {
-    return this.withForegroundSessionWork(() => this.getData().readSessionConversationState(...args))
+    return this.withForegroundRead(() => this.getData().readSessionConversationState(...args))
   }
 
   readSessionNamingMessages(
     ...args: Parameters<SessionRepositoryPort['readSessionNamingMessages']>
   ): ReturnType<SessionRepositoryPort['readSessionNamingMessages']> {
-    return this.withForegroundSessionWork(() => this.getData().readSessionNamingMessages(...args))
+    return this.withForegroundRead(() => this.getData().readSessionNamingMessages(...args))
   }
 
   readSessionMessages(
     ...args: Parameters<SessionRepositoryPort['readSessionMessages']>
   ): ReturnType<SessionRepositoryPort['readSessionMessages']> {
-    return this.withForegroundSessionWork(() => this.getData().readSessionMessages(...args))
+    return this.withForegroundRead(() => this.getData().readSessionMessages(...args))
   }
 
   readPreviousUserMessage(
     ...args: Parameters<SessionRepositoryPort['readPreviousUserMessage']>
   ): ReturnType<SessionRepositoryPort['readPreviousUserMessage']> {
-    return this.withForegroundSessionWork(() => this.getData().readPreviousUserMessage(...args))
+    return this.withForegroundRead(() => this.getData().readPreviousUserMessage(...args))
   }
 
   readSessionPromptCacheDecision(
     ...args: Parameters<SessionRepositoryPort['readSessionPromptCacheDecision']>
   ): ReturnType<SessionRepositoryPort['readSessionPromptCacheDecision']> {
-    return this.withForegroundSessionWork(() => this.getData().readSessionPromptCacheDecision(...args))
+    return this.withForegroundRead(() => this.getData().readSessionPromptCacheDecision(...args))
   }
 
   iterateSessionResourceReferences(sessionId: string, signal?: AbortSignal) {
@@ -359,19 +373,19 @@ export class CurrentSessionRepository implements SessionRepositoryPort {
   readSessionGenerationControl(
     ...args: Parameters<SessionRepositoryPort['readSessionGenerationControl']>
   ): ReturnType<SessionRepositoryPort['readSessionGenerationControl']> {
-    return this.withForegroundSessionWork(() => this.getData().readSessionGenerationControl(...args))
+    return this.withForegroundRead(() => this.getData().readSessionGenerationControl(...args))
   }
 
   readSessionSearchWindow(
     ...args: Parameters<SessionRepositoryPort['readSessionSearchWindow']>
   ): ReturnType<SessionRepositoryPort['readSessionSearchWindow']> {
-    return this.withForegroundSessionWork(() => this.getData().readSessionSearchWindow(...args))
+    return this.withForegroundRead(() => this.getData().readSessionSearchWindow(...args))
   }
 
   readSessionSearchCandidates(
     ...args: Parameters<SessionRepositoryPort['readSessionSearchCandidates']>
   ): ReturnType<SessionRepositoryPort['readSessionSearchCandidates']> {
-    return this.withForegroundSessionWork(() => this.getData().readSessionSearchCandidates(...args))
+    return this.withForegroundRead(() => this.getData().readSessionSearchCandidates(...args))
   }
 
   prefetchSessionThreadLinks(
@@ -383,37 +397,37 @@ export class CurrentSessionRepository implements SessionRepositoryPort {
   readSessionTranscriptWindow(
     ...args: Parameters<SessionRepositoryPort['readSessionTranscriptWindow']>
   ): ReturnType<SessionRepositoryPort['readSessionTranscriptWindow']> {
-    return this.withForegroundSessionWork(() => this.getData().readSessionTranscriptWindow(...args))
+    return this.withForegroundRead(() => this.getData().readSessionTranscriptWindow(...args))
   }
 
   readSessionBranchPreview(
     ...args: Parameters<SessionRepositoryPort['readSessionBranchPreview']>
   ): ReturnType<SessionRepositoryPort['readSessionBranchPreview']> {
-    return this.withForegroundSessionWork(() => this.getData().readSessionBranchPreview(...args))
+    return this.withForegroundRead(() => this.getData().readSessionBranchPreview(...args))
   }
 
   readSessionBranchMessagesPage(
     ...args: Parameters<SessionRepositoryPort['readSessionBranchMessagesPage']>
   ): ReturnType<SessionRepositoryPort['readSessionBranchMessagesPage']> {
-    return this.withForegroundSessionWork(() => this.getData().readSessionBranchMessagesPage(...args))
+    return this.withForegroundRead(() => this.getData().readSessionBranchMessagesPage(...args))
   }
 
   readSessionThread(
     ...args: Parameters<SessionRepositoryPort['readSessionThread']>
   ): ReturnType<SessionRepositoryPort['readSessionThread']> {
-    return this.withForegroundSessionWork(() => this.getData().readSessionThread(...args))
+    return this.withForegroundRead(() => this.getData().readSessionThread(...args))
   }
 
   readSessionThreadSummariesPage(
     ...args: Parameters<SessionRepositoryPort['readSessionThreadSummariesPage']>
   ): ReturnType<SessionRepositoryPort['readSessionThreadSummariesPage']> {
-    return this.withForegroundSessionWork(() => this.getData().readSessionThreadSummariesPage(...args))
+    return this.withForegroundRead(() => this.getData().readSessionThreadSummariesPage(...args))
   }
 
   readSessionForkOptionsPage(
     ...args: Parameters<SessionRepositoryPort['readSessionForkOptionsPage']>
   ): ReturnType<SessionRepositoryPort['readSessionForkOptionsPage']> {
-    return this.withForegroundSessionWork(() => this.getData().readSessionForkOptionsPage(...args))
+    return this.withForegroundRead(() => this.getData().readSessionForkOptionsPage(...args))
   }
 
   acceptSessionTokenCacheResults(
@@ -431,7 +445,7 @@ export class CurrentSessionRepository implements SessionRepositoryPort {
   readSessionTokenPage(
     ...args: Parameters<SessionRepositoryPort['readSessionTokenPage']>
   ): ReturnType<SessionRepositoryPort['readSessionTokenPage']> {
-    return this.withForegroundSessionWork(() => this.getData().readSessionTokenPage(...args))
+    return this.withForegroundRead(() => this.getData().readSessionTokenPage(...args))
   }
 
   acceptSessionTextTokenResults(
@@ -449,7 +463,7 @@ export class CurrentSessionRepository implements SessionRepositoryPort {
   getCurrentThreadIdentity(
     ...args: Parameters<SessionRepositoryPort['getCurrentThreadIdentity']>
   ): ReturnType<SessionRepositoryPort['getCurrentThreadIdentity']> {
-    return this.withForegroundSessionWork(() => this.getData().getCurrentThreadIdentity(...args))
+    return this.withForegroundRead(() => this.getData().getCurrentThreadIdentity(...args))
   }
 
   copySessionRows(
