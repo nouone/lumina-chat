@@ -3096,19 +3096,43 @@ export class BasicChatRunService {
         sessionKey: `auxiliary-${operationId}`,
       })
       controller.signal.addEventListener('abort', cancelQueued, { once: true })
-      await handle.whenRunning()
+      const queuedAt = Date.now()
+      const queuedTrace = setTimeout(() => {
+        const status = handle?.status()
+        traceStep('[aux] still queued', {
+          purpose: command.purpose,
+          provider: selection.provider,
+          model: selection.modelId,
+          state: status?.state,
+          queuePosition: status?.queuePosition,
+        })
+      }, 15_000)
+      try {
+        await handle.whenRunning()
+      } finally {
+        clearTimeout(queuedTrace)
+      }
+      traceStep('[aux] running', {
+        purpose: command.purpose,
+        provider: selection.provider,
+        model: selection.modelId,
+        queuedMs: Date.now() - queuedAt,
+      })
       controller.signal.throwIfAborted()
       const tools = command.tools?.length ? buildAuxiliaryTools(command.tools) : undefined
-      const stream = provider.model.chatStream(
-        // Roles and content shapes are already zod-validated; the generic map
-        // result needs the discriminated ModelMessage union as its target type.
-        command.messages.map(({ role, content }): ModelMessage => ({ role, content }) as ModelMessage),
-        {
-          sessionId: command.sessionId,
-          signal: controller.signal,
-          agentMode: false,
-          ...(tools ? { tools, maxSteps: command.maxSteps ?? 1 } : {}),
-        }
+      const stream = watchStepStream(
+        provider.model.chatStream(
+          // Roles and content shapes are already zod-validated; the generic map
+          // result needs the discriminated ModelMessage union as its target type.
+          command.messages.map(({ role, content }): ModelMessage => ({ role, content }) as ModelMessage),
+          {
+            sessionId: command.sessionId,
+            signal: controller.signal,
+            agentMode: false,
+            ...(tools ? { tools, maxSteps: command.maxSteps ?? 1 } : {}),
+          }
+        ),
+        controller
       )
       let state = createInitialState()
       const callbacks = {
