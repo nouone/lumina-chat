@@ -43,6 +43,8 @@ export interface Run {
   approvalTimeoutMs?: number
   inference?: InferenceReservation[]
   toolExecutions?: ToolExecution[]
+  /** Main-host runs report tool admission counts instead of one event per call. */
+  toolCounts?: { admitted: number; denied: number; approvalRequired: number }
   events: RunEvent[]
 }
 
@@ -73,6 +75,7 @@ export function getActiveRunElapsed(run: Run, at: number): number {
 }
 
 export function countAdmittedRunCalls(run: Run): number {
+  if (run.toolCounts) return run.toolCounts.admitted
   return new Set(run.events.flatMap(({ admission }) => admission?.outcome === 'allowed' ? [admission.toolCallId] : [])).size
 }
 
@@ -258,9 +261,16 @@ export function createRunLedger(factory: IDBFactory, name = 'lumina-run-ledger',
     return decision
   }
 
-  async function setStatus(key: string | [string, string], status: RunStatus, usage?: Run['usage'], waitingForApproval = false) {
+  async function setStatus(
+    key: string | [string, string],
+    status: RunStatus,
+    usage?: Run['usage'],
+    waitingForApproval = false,
+    toolCounts?: Run['toolCounts']
+  ) {
     let approvalChanged = false
     const changed = await update(key, (run) => {
+      if (toolCounts) run.toolCounts = toolCounts
       if (run.status === status) return
       approvalChanged = run.status === 'waiting' || status === 'waiting'
       run.status = status

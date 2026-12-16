@@ -56,6 +56,7 @@ import type {
   BasicChatRead,
   BasicChatRun,
   BasicChatRunMirrorEvent,
+  BasicChatRunToolCounts,
   BasicChatSelection,
   BasicChatSession,
   BasicChatStorage,
@@ -336,6 +337,8 @@ const MAIN_HOST_MAX_TOOL_STEPS = 500
 
 // A model step that sends nothing for this long is treated as stalled.
 const STEP_FIRST_CHUNK_TIMEOUT_MS = 90_000
+// How often a generating reply is saved (and re-sent to the window) mid-step.
+const CHECKPOINT_INTERVAL_MS = 2_000
 const STEP_IDLE_TIMEOUT_MS = 60_000
 // Consecutive steps that produced only failed/unparsed tool calls before giving up.
 const MAX_TOOL_RECOVERY_STEPS = 3
@@ -548,6 +551,8 @@ export class BasicChatRunService {
   }
 
   private readonly judgeControls = new Map<string, ActiveJudgeReviewControl>()
+  /** Per-run tool admission counts for run history, sent with status changes. */
+  private readonly toolCounts = new Map<string, BasicChatRunToolCounts>()
   private readonly judgeActiveBySession = new Map<string, string>()
   private judgeRunCounter = 0
 
@@ -2749,7 +2754,13 @@ export class BasicChatRunService {
       this.activeRunSessions.delete(run.id)
       const final = await this.store.read(sessionId).catch(() => undefined)
       const persisted = final?.session.runs.find((candidate) => candidate.id === run.id)
-      this.mirrorRun?.({ sessionId, userMessageId: run.user.id, replyId: replyMessageId, status: persisted?.status ?? 'failed' })
+      this.mirrorRun?.({
+        sessionId,
+        userMessageId: run.user.id,
+        replyId: replyMessageId,
+        status: persisted?.status ?? 'failed',
+        ...this.takeToolCounts(run.id, persisted?.status ?? 'failed'),
+      })
     }
   }
 
@@ -3074,6 +3085,7 @@ export class BasicChatRunService {
           userMessageId: run.user.id,
           replyId: run.reply.id,
           status: persisted?.status ?? 'failed',
+          ...this.takeToolCounts(run.id, persisted?.status ?? 'failed'),
         })
       }
     }
@@ -3087,13 +3099,29 @@ export class BasicChatRunService {
    * objects, JS callbacks and tool closures stay in the owning process: only
    * portable prompt data and JSON tool schemas cross the boundary.
    */
+  private countToolAdmission(runId: string, status: BasicChatToolCallResult['status']): void {
+    const counts = this.toolCounts.get(runId) ?? { admitted: 0, denied: 0, approvalRequired: 0 }
+    if (status === 'allowed') counts.admitted += 1
+    else if (status === 'denied') counts.denied += 1
+    else if (status === 'pending') counts.approvalRequired += 1
+    else return
+    this.toolCounts.set(runId, counts)
+  }
+
+  /** Counts for a status mirror event; forgotten once the run is final (kept across an approval pause). */
+  private takeToolCounts(runId: string, status: string): { toolCounts?: BasicChatRunToolCounts } {
+    const counts = this.toolCounts.get(runId)
+    if (status !== 'waiting') this.toolCounts.delete(runId)
+    return counts ? { toolCounts: { ...counts } } : {}
+  }
+
   async auxiliary(
     raw: unknown,
     abortSignal?: AbortSignal,
     onTextDelta?: (delta: string) => void
   ): Promise<BasicChatAuxiliaryResult> {
     const command = auxiliaryCommandSchema.parse(raw)
-    traceStep('[aux] start', { purpose: command.purpose, sessionId: command.sessionId })
+    const auxStartedAt = Date.now()
     const operationId = command.operationId ?? randomUUID()
     const selection = command.selection ?? this.resolveAuxiliarySelection(command.purpose)
     if (!selection) {
@@ -3134,12 +3162,7 @@ export class BasicChatRunService {
       } finally {
         clearTimeout(queuedTrace)
       }
-      traceStep('[aux] running', {
-        purpose: command.purpose,
-        provider: selection.provider,
-        model: selection.modelId,
-        queuedMs: Date.now() - queuedAt,
-      })
+      const queuedMs = Date.now() - queuedAt
       controller.signal.throwIfAborted()
       const tools = command.tools?.length ? buildAuxiliaryTools(command.tools) : undefined
       const stream = watchStepStream(
@@ -3193,9 +3216,10 @@ export class BasicChatRunService {
       traceStep('[aux] done', {
         purpose: command.purpose,
         model: selection.modelId,
+        queuedMs,
+        ms: Date.now() - auxStartedAt,
         textChars: text.length,
-        partTypes: [...auxPartTypes].join(','),
-        toolCalls: toolCalls.length,
+        ...(text.length === 0 ? { partTypes: [...auxPartTypes].join(',') } : {}),
       })
       return { id: operationId, text, toolCalls, ...(state.usage ? { usage: state.usage } : {}) }
     } catch (error) {
@@ -3914,6 +3938,7 @@ export class BasicChatRunService {
     let toolSteps = 0
     let recoverySteps = 0
     let stepNumber = 0
+    const turnStartedAt = Date.now()
     let idleRetried = false
     try {
       this.scheduler.registerProvider(session.selection.provider, { concurrency: provider.concurrency })
@@ -3982,14 +4007,6 @@ export class BasicChatRunService {
         const stepStartedAt = Date.now()
         const partsBeforeStep = run.reply.contentParts
         const partTypesSeen = new Set<string>()
-        traceStep('[step] start', {
-          sessionId: session.id,
-          runId: run.id,
-          step: stepNumber,
-          promptMessages: requestPrompt.length,
-          promptChars: JSON.stringify(requestPrompt).length,
-          tainted,
-        })
         const stepController = new AbortController()
         const forwardAbort = () => stepController.abort(signal.reason)
         if (signal.aborted) stepController.abort(signal.reason)
@@ -4057,7 +4074,8 @@ export class BasicChatRunService {
           if (!result.skipUpdate || (toolLoopEnabled && result.statusChunk)) {
             run.reply.contentParts = state.contentParts
             run.reply.usage = state.usage
-            if (Date.now() - lastCheckpoint >= 500) {
+            // Every save re-sends the whole reply to the window; keep it modest on long runs.
+            if (Date.now() - lastCheckpoint >= CHECKPOINT_INTERVAL_MS) {
               await this.store.checkpoint(session.id, run)
               lastCheckpoint = Date.now()
             }
@@ -4111,7 +4129,8 @@ export class BasicChatRunService {
         } finally {
           signal.removeEventListener('abort', forwardAbort)
         }
-        traceStep('[step] end', {
+        if (idleTimedOut)
+          traceStep('[step] idle timeout', {
           sessionId: session.id,
           runId: run.id,
           step: stepNumber,
@@ -4252,28 +4271,7 @@ export class BasicChatRunService {
                 },
                 { active: true }
               )
-              if (admitted.status === 'allowed' || admitted.status === 'denied' || admitted.status === 'pending') {
-                this.mirrorRun?.({
-                  sessionId: session.id,
-                  userMessageId: run.user.id,
-                  replyId: run.reply.id,
-                  status: 'running',
-                  admission: {
-                    tool: toolName,
-                    toolCallId,
-                    actionClass:
-                      (MAIN_HOST_FILE_READ_TOOLS as readonly string[]).includes(toolName) ||
-                      (MAIN_HOST_NETWORK_READ_TOOLS as readonly string[]).includes(toolName)
-                        ? 'read'
-                        : 'unverifiable',
-                    outcome:
-                      admitted.status === 'pending'
-                        ? 'approval-required'
-                        : admitted.status,
-                    ...(admitted.status === 'denied' ? { reason: admitted.reason } : {}),
-                  },
-                })
-              }
+              this.countToolAdmission(run.id, admitted.status)
               if (admitted.status === 'pending') {
                 pausedByTool = true
                 continue
@@ -4443,17 +4441,23 @@ export class BasicChatRunService {
         if (!produced.some((part) => (part.type === 'text' && part.text.trim().length > 0) || part.type === 'tool-call')) {
           throw new RunSurfaceError('The model returned an empty response.')
         }
-        traceStep('[step] turn ended with text', { sessionId: session.id, runId: run.id, step: stepNumber })
         break
       }
       signal.throwIfAborted()
       if (!pausedTurn) run.status = 'completed'
-    } catch (error) {
-      run.status = signal.aborted ? 'canceled' : 'failed'
-      traceStep('[step] run ended by error', {
+      traceStep(pausedTurn ? '[turn] paused' : '[turn] completed', {
         sessionId: session.id,
         runId: run.id,
-        step: stepNumber,
+        steps: stepNumber,
+        ms: Date.now() - turnStartedAt,
+      })
+    } catch (error) {
+      run.status = signal.aborted ? 'canceled' : 'failed'
+      traceStep(signal.aborted ? '[turn] canceled' : '[turn] failed', {
+        sessionId: session.id,
+        runId: run.id,
+        steps: stepNumber,
+        ms: Date.now() - turnStartedAt,
         aborted: signal.aborted,
         error: error instanceof Error ? error.message.slice(0, 200) : String(error).slice(0, 200),
       })

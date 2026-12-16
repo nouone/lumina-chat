@@ -18,7 +18,7 @@ export function startBasicChatRunMirror(): void {
   desktop.onBasicChatRunMirror((event) => {
     void applyMirrorEvent(event).catch(() => {})
     // Chat list spinner / unread dot for host-driven runs.
-    if (!event.admission) markMainHostRun(event.sessionId, event.status)
+    markMainHostRun(event.sessionId, event.status)
     // Auto-title defers while a reply is generating and waits for a settle
     // re-arm; host-driven runs never pass the renderer path that gave it.
     if (event.status !== 'running') void syncSessionAutoTitle(event.sessionId)
@@ -29,10 +29,6 @@ async function applyMirrorEvent(event: BasicChatRunMirrorEvent): Promise<void> {
   if (!runHistoryEnabled || !mainHostAuxiliaryEnabled()) return
   const ledger = await initializeRunLedger()
   const key = JSON.stringify([event.sessionId, event.userMessageId])
-  if (event.admission) {
-    await ledger.recordAdmission(key, event.admission)
-    return
-  }
   if (event.status === 'running') {
     const run = await ledger.start({
       sessionId: event.sessionId,
@@ -52,5 +48,5 @@ async function applyMirrorEvent(event: BasicChatRunMirrorEvent): Promise<void> {
       )
     return
   }
-  await ledger.setStatus(key, event.status)
+  await ledger.setStatus(key, event.status, undefined, false, event.toolCounts)
 }

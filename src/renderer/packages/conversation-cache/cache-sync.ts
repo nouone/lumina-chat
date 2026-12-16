@@ -29,6 +29,20 @@ import type { SessionHeader, SessionSettings, Settings } from '@shared/types'
 import { normalizeOpenAIApiHostAndPath } from '@shared/utils/llm_utils'
 import { serverRootOrigin } from '@/utils/model-detector'
 
+const ROUTINE_DIAG_EVENTS = new Set([
+  'name handler entered',
+  'rename handler fired without a new title',
+  'resolved engine root',
+  'capability read',
+  'control request',
+  'control response',
+  'addressing',
+  'hash key derived',
+  'title lookup request',
+  'title lookup found nothing',
+  'delete handler entered',
+])
+
 export interface ConversationCacheRequest {
   origin: string
   /** Path advertised by /props (or "/props" itself for the capability read). */
@@ -205,6 +219,9 @@ export function createConversationCacheSync(dependencies: ConversationCacheSyncD
    * answered, and why a request was skipped. Nothing here changes an outcome.
    */
   const diag = (event: string, context: Record<string, unknown>): void => {
+    // Routine per-update decisions fire on every chat update; log only outcomes
+    // and failures so a long run does not flood the log.
+    if (ROUTINE_DIAG_EVENTS.has(event) || event.startsWith('skipped:') || event.startsWith('title lookup skipped')) return
     try {
       dependencies.diagnostics?.(event, context)
     } catch {

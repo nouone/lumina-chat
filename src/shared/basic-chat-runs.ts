@@ -295,6 +295,12 @@ export interface BasicChatToolProgressEvent {
 /** Push channel: main-host run state mirrored into the renderer's RunLedger. */
 export const basicChatRunMirror = 'basic-chat:run-mirror'
 
+export interface BasicChatRunToolCounts {
+  admitted: number
+  denied: number
+  approvalRequired: number
+}
+
 /**
  * A main-host run's admission and terminal state, mirrored so the renderer's
  * tool-admission gate (RunLedger) recognises host-driven turns as tracked runs.
@@ -307,14 +313,8 @@ export interface BasicChatRunMirrorEvent {
   /** Set on the 'running' event so run history shows the model. */
   provider?: string
   model?: string
-  /** A main-host tool admission to record in run history (status stays 'running'). */
-  admission?: {
-    tool: string
-    toolCallId: string
-    actionClass: 'read' | 'reversible-write' | 'irreversible-external' | 'unverifiable'
-    outcome: 'allowed' | 'denied' | 'approval-required'
-    reason?: string
-  }
+  /** Cumulative tool-admission counts for this run, sent with status changes (not per call). */
+  toolCounts?: BasicChatRunToolCounts
 }
 
 /** One in-flight paint image forwarded to the initiating window during an operation. */

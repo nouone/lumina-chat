@@ -44,7 +44,7 @@ import {
   IconX,
 } from '@tabler/icons-react'
 import clsx from 'clsx'
-import { type FC, useCallback, useEffect, useId, useMemo, useRef, useState, useSyncExternalStore } from 'react'
+import { type FC, memo, useCallback, useEffect, useId, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import { useTranslation } from 'react-i18next'
 import { ImageGenerationResultGallery } from '@/components/chat/ImageGenerationResultGallery'
 import { ImageGenerationProgressIndicator } from '@/components/chat/ImageGenerationProgressIndicator'
@@ -1926,9 +1926,36 @@ const CommandTimelineToolCallStep: FC<TimelineToolCallStepProps> = (props) => {
   return <TimelineToolCallStepContent {...props} commandResult={commandResult} />
 }
 
-export const TimelineToolCallStep: FC<TimelineToolCallStepProps> = (props) =>
+const TimelineToolCallStepInner: FC<TimelineToolCallStepProps> = (props) =>
   isCommandExecutionPart(props.part) ? (
     <CommandTimelineToolCallStep {...props} />
   ) : (
     <TimelineToolCallStepContent {...props} />
   )
+
+/**
+ * A live main-host reply arrives as a fresh copy on every update, so part
+ * objects never keep their identity. A finished step does not change any
+ * more; compare it by its stable fields so a long run does not redraw every
+ * earlier card on each update.
+ */
+function sameTimelineStep(prev: TimelineToolCallStepProps, next: TimelineToolCallStepProps): boolean {
+  for (const key of Object.keys(next) as (keyof TimelineToolCallStepProps)[]) {
+    if (key !== 'part' && prev[key] !== next[key]) return false
+  }
+  if (Object.keys(prev).length !== Object.keys(next).length) return false
+  const a = prev.part
+  const b = next.part
+  if (a === b) return true
+  const finished = (part: MessageToolCallPart) => part.state === 'result' || part.state === 'error'
+  return (
+    finished(a) &&
+    finished(b) &&
+    a.toolCallId === b.toolCallId &&
+    a.state === b.state &&
+    a.toolName === b.toolName &&
+    a.duration === b.duration
+  )
+}
+
+export const TimelineToolCallStep = memo(TimelineToolCallStepInner, sameTimelineStep)
