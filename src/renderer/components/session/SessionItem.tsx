@@ -373,9 +373,9 @@ function SessionItem(props: Props) {
           )}
         >
           {activity === 'generating' ? (
-            <ScalableIcon icon={IconLoader2} size={15} className="animate-spin text-chatbox-brand" />
+            <ScalableIcon icon={IconLoader2} size={15} className="animate-spin text-chatbox-tint-brand" />
           ) : activity === 'waiting' ? (
-            <ScalableIcon icon={IconClockHour4} size={15} className="text-chatbox-tint-warning" />
+            <ScalableIcon icon={IconClockHour4} size={15} className="text-chatbox-tint-brand" />
           ) : (
             <Box
               component="span"

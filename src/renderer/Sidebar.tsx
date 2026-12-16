@@ -640,7 +640,7 @@ function SidebarUpdateBannerInner() {
         className="rounded-md cursor-pointer bg-chatbox-background-gray-secondary hover:bg-chatbox-background-gray-secondary-hover"
         onClick={installUpdate}
       >
-        <ScalableIcon icon={IconDownload} size={ICON_SIZE.inline} className="text-chatbox-brand flex-shrink-0" />
+        <ScalableIcon icon={IconDownload} size={ICON_SIZE.inline} className="text-chatbox-tint-brand flex-shrink-0" />
         <Text size="sm" c="chatbox-primary" lineClamp={1} flex={1}>
           {`${t('Update ready to install')}${updateVersion ? ` (v${updateVersion})` : ''}`}
         </Text>
