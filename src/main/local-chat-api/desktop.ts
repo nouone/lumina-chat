@@ -5,10 +5,92 @@ import { app, clipboard, ipcMain, shell, type BrowserWindow } from 'electron'
 import log from 'electron-log/main'
 import { LOCAL_API_CHANNELS } from '../../shared/local-chat-api'
 import type { LocalApiClient, LocalChatCall, LocalChatResult } from '../../shared/local-chat-api'
+import type { BasicChatQueueState } from '../../shared/basic-chat-runs'
+import { getMainBasicChatGateway, type BasicChatRunGateway } from '../basic-chat-run-gateway'
 import { startLocalChatApi } from './server'
 import { createLocalApiManager } from './manager'
 
-/** IPC transports commands only; all chat state and generation stay in the renderer. */
+const errorMessage = (error: unknown) => (error instanceof Error ? error.message : String(error))
+
+/**
+ * Slice 7j: run operations served directly from the main-host gateway, with no
+ * renderer window. Returns undefined for actions that are still renderer-only
+ * (chat creation, web-search toggle, attachments, speech/ASR, and send until
+ * the send-parity pass), which keep the existing renderer bridge.
+ */
+async function dispatchMain(
+  gateway: BasicChatRunGateway,
+  call: LocalChatCall,
+  client: LocalApiClient
+): Promise<LocalChatResult | undefined> {
+  const guarded = async (run: () => Promise<LocalChatResult>): Promise<LocalChatResult> => {
+    try {
+      return await run()
+    } catch (error) {
+      const message = errorMessage(error)
+      if (/does not exist/i.test(message)) return { status: 404, body: { error: message } }
+      return { status: 500, body: { error: message } }
+    }
+  }
+  const chatId = call.chatId
+  switch (call.action) {
+    case 'list':
+      return await guarded(() => gateway.list({ cursor: call.cursor, limit: call.limit }))
+    case 'read':
+      if (!chatId) return { status: 400, body: { error: 'chatId required' } }
+      return await guarded(() => gateway.readChat({ chatId, cursor: call.cursor, limit: call.limit }))
+    case 'approvals':
+      if (!chatId) return { status: 400, body: { error: 'chatId required' } }
+      return await guarded(async () => ({ status: 200, body: { approvals: await gateway.readApprovals(chatId) } }))
+    case 'answer-approval': {
+      const requestId = call.approvalRequestId
+      const decision = call.decision
+      if (!chatId || !requestId) return { status: 400, body: { error: 'chatId and requestId required' } }
+      if (decision !== 'approve' && decision !== 'deny') {
+        return { status: 400, body: { error: 'decision must be approve or deny' } }
+      }
+      return await guarded(async () => {
+        const outcome = (await gateway.answerApproval(
+          { sessionId: chatId, requestId, decision },
+          client.id
+        )) as { status: string; request?: unknown; reason?: string }
+        const body = {
+          status: outcome.status,
+          ...(outcome.request !== undefined ? { request: outcome.request } : {}),
+          ...(outcome.reason ? { reason: outcome.reason } : {}),
+        }
+        if (outcome.status === 'conflict') return { status: 409, body }
+        if (outcome.status === 'expired') return { status: 410, body }
+        return { status: 200, body }
+      })
+    }
+    case 'stop':
+      if (!chatId) return { status: 400, body: { error: 'chatId required' } }
+      return await guarded(async () => ({ status: 200, body: { stopped: await gateway.cancelSession(chatId) } }))
+    case 'steer':
+      if (!chatId) return { status: 400, body: { error: 'chatId required' } }
+      return await guarded(async () => {
+        const queue = (await gateway.readQueue(chatId)) as BasicChatQueueState
+        const candidate = queue.pausedReason
+          ? undefined
+          : queue.entries.find((entry) => entry.kind === 'message' && !entry.inFlight)
+        const requested = candidate
+          ? ((await gateway.requestSteer({ sessionId: chatId, entryId: candidate.id })) as boolean)
+          : false
+        return requested
+          ? { status: 200, body: { steered: true } }
+          : { status: 409, body: { error: 'No queue item can steer right now (model may not support steering).' } }
+      })
+    default:
+      return undefined
+  }
+}
+
+/**
+ * The HTTP API dispatches run operations to the main-host gateway when it is
+ * installed (flag on); renderer-only actions keep the IPC bridge, and with the
+ * flag off every call takes the renderer path unchanged.
+ */
 export function registerLocalChatApi(getWindow: () => BrowserWindow | null) {
   let ready = false
   const pending = new Map<string, { resolve: (value: LocalChatResult) => void; timer: ReturnType<typeof setTimeout> }>()
@@ -26,7 +108,7 @@ export function registerLocalChatApi(getWindow: () => BrowserWindow | null) {
     pending.delete(id)
     request.resolve(result)
   })
-  const dispatch = (call: LocalChatCall, _client: LocalApiClient) =>
+  const dispatchRenderer = (call: LocalChatCall) =>
     new Promise<LocalChatResult>((resolve) => {
       const window = getWindow()
       if (!ready || !window || window.isDestroyed()) {
@@ -48,6 +130,14 @@ export function registerLocalChatApi(getWindow: () => BrowserWindow | null) {
       pending.set(id, { resolve, timer })
       window.webContents.send('wao-api:request', { id, call })
     })
+  const dispatch = async (call: LocalChatCall, client: LocalApiClient): Promise<LocalChatResult> => {
+    const gateway = getMainBasicChatGateway()
+    if (gateway) {
+      const handled = await dispatchMain(gateway, call, client)
+      if (handled) return handled
+    }
+    return await dispatchRenderer(call)
+  }
   const profile = app.getPath('userData')
   const tokenPath = path.join(profile, 'local-api-token.txt')
   const preferencesPath = path.join(profile, 'local-api-settings.json')

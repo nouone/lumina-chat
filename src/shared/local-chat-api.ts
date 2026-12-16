@@ -14,7 +14,12 @@ export type LocalChatCall = {
     | 'touch'
     | 'attachment'
     | 'judge'
+    | 'approvals'
+    | 'answer-approval'
   messageId?: string
+  /** Approval answer route: the request id from the URL and the strict decision. */
+  approvalRequestId?: string
+  decision?: 'approve' | 'deny'
   chatId?: string
   content?: string
   /** Executor-Judge control (Phase 2): remote review runs over the local API.

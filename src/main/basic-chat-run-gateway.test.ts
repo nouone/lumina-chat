@@ -213,12 +213,25 @@ describe('main run gateway (Slice 7j pass 1)', () => {
     expect((await gateway.readChat({ chatId: 'missing-session' })).status).toBe(404)
   })
 
-  it('keeps pending work while an approval is unanswered', async () => {
+  it('keeps pending work only while an unexpired approval or queued work exists', async () => {
     const { store, service, gateway, session } = await setup()
     expect(await gateway.hasPendingWork()).toBe(false)
     const run = await seedRunningRun(store, session.id)
-    await pauseRequest(service, store, session.id, run, 'tc-work')
+    const requestId = await pauseRequest(service, store, session.id, run, 'tc-work')
     expect(await gateway.hasPendingWork()).toBe(true)
+    // A queued send also keeps the app alive with no window.
+    expect(await gateway.send({ sessionId: session.id, commandId: randomUUID(), text: 'later' })).toMatchObject({
+      status: 'queued',
+    })
+    expect(await gateway.hasPendingWork()).toBe(true)
+    // An expired (not yet answered) request no longer counts; only the queue does.
+    await store.updateApprovalRequest!(session.id, requestId, (current) => ({
+      ...current,
+      expiresAt: Date.now() - 1,
+    }))
+    expect(await gateway.hasPendingWork()).toBe(true)
+    await gateway.clearQueued(session.id)
+    expect(await gateway.hasPendingWork()).toBe(false)
   })
 
   it('exposes the durable session row reads the list and transcript build on', async () => {

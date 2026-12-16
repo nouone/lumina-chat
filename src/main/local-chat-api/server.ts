@@ -187,7 +187,8 @@ export async function startLocalChatApi(options: {
         return
       }
       let call: LocalChatCall
-      const match = /^\/api\/chats\/([^/]+)(\/messages|\/stop|\/steer|\/web-browsing|\/judge|\/touch|\/attachment)?$/.exec(url.pathname)
+      const match = /^\/api\/chats\/([^/]+)(\/messages|\/stop|\/steer|\/web-browsing|\/judge|\/touch|\/attachment|\/approvals)?$/.exec(url.pathname)
+      const approvalMatch = /^\/api\/chats\/([^/]+)\/approvals\/([^/]+)$/.exec(url.pathname)
       const speechMatch = /^\/api\/chats\/([^/]+)\/messages\/([^/]+)\/speech$/.exec(url.pathname)
       if (req.method === 'POST' && url.pathname === '/api/voice/asr') {
         // Raw capture from a browser voice frontend: WAV bytes as base64
@@ -242,7 +243,34 @@ export async function startLocalChatApi(options: {
       } else if (req.method === 'GET' && url.pathname === '/api/chats') call = { action: 'list' }
       else if (req.method === 'GET' && match && !match[2])
         call = { action: 'read', chatId: decodeURIComponent(match[1]) }
-      else if (req.method === 'POST' && match?.[2] === '/stop')
+      else if (req.method === 'GET' && match?.[2] === '/approvals')
+        call = { action: 'approvals', chatId: decodeURIComponent(match[1]) }
+      else if (req.method === 'POST' && approvalMatch) {
+        // Approval answers carry only the decision. Anything else in the body
+        // (a client id, an approval payload, a directory) is rejected, not ignored.
+        const requestId = decodeURIComponent(approvalMatch[2])
+        if (!requestId || requestId.length > 256) {
+          reply(res, 400, { error: 'requestId must be 1 to 256 characters' })
+          return
+        }
+        const input: unknown = await readJson(req, 2048)
+        if (input === null || typeof input !== 'object' || Array.isArray(input)) {
+          reply(res, 400, { error: 'decision must be approve or deny' })
+          return
+        }
+        const keys = Object.keys(input as Record<string, unknown>)
+        const decision = (input as { decision?: unknown }).decision
+        if (keys.length !== 1 || keys[0] !== 'decision' || (decision !== 'approve' && decision !== 'deny')) {
+          reply(res, 400, { error: 'decision must be approve or deny' })
+          return
+        }
+        call = {
+          action: 'answer-approval',
+          chatId: decodeURIComponent(approvalMatch[1]),
+          approvalRequestId: requestId,
+          decision,
+        }
+      } else if (req.method === 'POST' && match?.[2] === '/stop')
         call = { action: 'stop', chatId: decodeURIComponent(match[1]) }
       else if (req.method === 'POST' && match?.[2] === '/steer')
         call = { action: 'steer', chatId: decodeURIComponent(match[1]) }

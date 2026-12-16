@@ -97,6 +97,7 @@ import { mainInferenceSchedulingEnabled, registerInferenceSchedulingHandlers } f
 import { NATIVE_SESSION_ARGUMENT } from '@shared/native-sessions'
 import { registerNativeSessionStorage, usesNativeSessionStorage } from './basic-chat-session-storage'
 import { registerBasicChatRunHandlers } from './basic-chat-run-ipc'
+import { hasMainBasicChatGateway, mainBasicChatHasPendingWork } from './basic-chat-run-gateway'
 import { registerDesktopSettingsHandlers, registerGenericStoreHandlers } from './desktop-settings-ipc'
 import { registerRunCheckpointHandlers } from './run-checkpoints'
 import { assertDesktopToolPathAllowed } from './desktop-tool-protected-paths'
@@ -936,9 +937,18 @@ if (quitForInstallRequested) {
     }
     // Closing the last window ends the app. Background mode never reaches
     // here: its close handler hides the window instead of closing it.
-    if (!isQuitting) {
+    if (isQuitting) return
+    // Slice 7j: with the main-host gateway on, durable pending work (an
+    // unexpired pending approval, an active Judge review, a non-empty queue)
+    // keeps the app — and the local HTTP server — alive with no window.
+    if (!hasMainBasicChatGateway()) {
       app.quit()
+      return
     }
+    void mainBasicChatHasPendingWork().then((pending) => {
+      if (pending || isQuitting || mainWindow) return
+      app.quit()
+    })
   })
 
   app

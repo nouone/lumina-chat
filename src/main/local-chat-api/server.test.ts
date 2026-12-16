@@ -60,6 +60,17 @@ async function setup(extra: { publicOrigin?: string } = {}) {
 it('rejects missing credentials, hostile origins and Host headers before dispatch', async () => {
   const { request, dispatch } = await setup()
   expect((await request('/api/chats', { auth: false })).status).toBe(401)
+  expect((await request('/api/chats/chat-id/approvals', { auth: false })).status).toBe(401)
+  expect(
+    (
+      await request('/api/chats/chat-id/approvals/req-1', {
+        method: 'POST',
+        auth: false,
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ decision: 'approve' }),
+      })
+    ).status
+  ).toBe(401)
   expect((await request('/api/chats', { headers: { origin: 'https://hostile.example' } })).status).toBe(403)
   expect((await request('/api/chats', { headers: { host: 'hostile.example' } })).status).toBe(403)
   expect(dispatch).not.toHaveBeenCalled()
@@ -141,6 +152,43 @@ it('routes list/history/send to the same renderer boundary', async () => {
   })
   expect(response.status).toBe(202)
   expect(dispatch).toHaveBeenLastCalledWith({ action: 'send', chatId: 'chat-id', content: 'my question', limit: 50 })
+})
+it('routes approval reads and answers and rejects anything but the decision in an answer body', async () => {
+  const { request, dispatch } = await setup()
+  dispatch.mockResolvedValue({ status: 200, body: { approvals: [] } })
+  expect((await request('/api/chats/chat-id/approvals')).status).toBe(200)
+  expect(dispatch).toHaveBeenLastCalledWith({ action: 'approvals', chatId: 'chat-id', limit: 50 })
+  dispatch.mockResolvedValue({ status: 200, body: { status: 'approved' } })
+  const answered = await request('/api/chats/chat-id/approvals/req-1', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ decision: 'approve' }),
+  })
+  expect(answered.status).toBe(200)
+  expect(dispatch).toHaveBeenLastCalledWith({
+    action: 'answer-approval',
+    chatId: 'chat-id',
+    approvalRequestId: 'req-1',
+    decision: 'approve',
+    limit: 50,
+  })
+  const before = dispatch.mock.calls.length
+  for (const body of [
+    { decision: 'approve', clientId: 'spoofed' },
+    { decision: 'deny', approved: true },
+    { decision: 'deny', command: 'echo hi' },
+    { decision: 'maybe' },
+    {},
+  ]) {
+    const rejected = await request('/api/chats/chat-id/approvals/req-1', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify(body),
+    })
+    expect(rejected.status).toBe(400)
+  }
+  expect(dispatch).toHaveBeenCalledTimes(before)
+  expect((await request('/api/chats/chat-id/approvals/req-1')).status).toBe(404)
 })
 it('routes the web-browsing flip to the renderer boundary and validates the flag', async () => {
   const { request, dispatch } = await setup()

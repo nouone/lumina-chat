@@ -157,6 +157,21 @@ export function getMainBasicChatGateway(): BasicChatRunGateway | undefined {
   return mainGateway
 }
 
+export function hasMainBasicChatGateway(): boolean {
+  return mainGateway !== undefined
+}
+
+/** Durable pending work check for the window-all-closed keep-alive. */
+export async function mainBasicChatHasPendingWork(): Promise<boolean> {
+  const gateway = mainGateway
+  if (!gateway) return false
+  try {
+    return await gateway.hasPendingWork()
+  } catch {
+    return false
+  }
+}
+
 async function listSessionsDurable(
   open: () => Promise<MainBasicChatHandle>,
   params: { cursor?: string; limit?: number }
