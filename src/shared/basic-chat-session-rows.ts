@@ -1,8 +1,10 @@
 import { SessionEventBus, SessionService, SessionWriteCoordinator } from '@chatbox/core/application/session'
 import {
   SessionWriteConflictError,
+  type SessionGenerationControlRequest,
   type SessionRepositoryPort,
   type SessionRowStorePort,
+  type SessionTranscriptRequest,
 } from '@chatbox/core/ports'
 import type { SessionCompactionOperation } from '@chatbox/core/ports/session-structure-command'
 import type { SessionContextRequest, SessionContextSource } from '@chatbox/core/ports/session-context-source'
@@ -11,7 +13,7 @@ import type { CompactionQueueEntry } from '@chatbox/core/domain/settings/setting
 import type { BasicChatApprovalRequest } from '@shared/basic-chat-approvals'
 import type { BasicChatJudgeReview } from '@shared/basic-chat-judge'
 import type { BasicChatCompactionRun, BasicChatQueueEntry, BasicChatRead, BasicChatRun, BasicChatSession, BasicChatStorage } from '@shared/basic-chat-runs'
-import type { Message, SessionSettings } from '@shared/types'
+import type { Message, SessionFolder, SessionMetaPage, SessionSettings } from '@shared/types'
 
 function replyRow(run: BasicChatRun): Message {
   return {
@@ -550,6 +552,22 @@ export class BasicChatSessionRows implements BasicChatStorage {
   async readSessionIds(): Promise<string[]> {
     await this.service.initialize()
     return await this.rows.listSessionIds()
+  }
+
+  async listSessionsMetaPage(cursor: number, limit?: number): Promise<SessionMetaPage> {
+    return await this.service.listSessionsMetaPage(cursor, limit)
+  }
+
+  async listSessionFolders(): Promise<SessionFolder[]> {
+    return await this.service.listSessionFolders()
+  }
+
+  async readSessionTranscriptWindow(request: SessionTranscriptRequest) {
+    return await this.service.readSessionTranscriptWindow(request)
+  }
+
+  async readSessionGenerationControl(request: SessionGenerationControlRequest) {
+    return await this.service.readSessionGenerationControl(request)
   }
 
   async readApprovalSessionIds(): Promise<string[]> {

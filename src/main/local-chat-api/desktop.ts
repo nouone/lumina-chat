@@ -4,7 +4,7 @@ import path from 'node:path'
 import { app, clipboard, ipcMain, shell, type BrowserWindow } from 'electron'
 import log from 'electron-log/main'
 import { LOCAL_API_CHANNELS } from '../../shared/local-chat-api'
-import type { LocalChatCall, LocalChatResult } from '../../shared/local-chat-api'
+import type { LocalApiClient, LocalChatCall, LocalChatResult } from '../../shared/local-chat-api'
 import { startLocalChatApi } from './server'
 import { createLocalApiManager } from './manager'
 
@@ -26,7 +26,7 @@ export function registerLocalChatApi(getWindow: () => BrowserWindow | null) {
     pending.delete(id)
     request.resolve(result)
   })
-  const dispatch = (call: LocalChatCall) =>
+  const dispatch = (call: LocalChatCall, _client: LocalApiClient) =>
     new Promise<LocalChatResult>((resolve) => {
       const window = getWindow()
       if (!ready || !window || window.isDestroyed()) {

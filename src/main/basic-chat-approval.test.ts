@@ -945,7 +945,8 @@ describe('main-host approval bindings and resume (pass 3)', () => {
     })
     expect(answer.status).toBe('approved')
     expect(executeTool).toHaveBeenCalledOnce()
-    expect(calls).toHaveLength(1)
+    // The answer settles before the resumed provider turn starts.
+    await vi.waitFor(() => expect(calls).toHaveLength(1))
     expect(calls[0]).toEqual(
       expect.arrayContaining([
         { role: 'user', content: 'run the command' },

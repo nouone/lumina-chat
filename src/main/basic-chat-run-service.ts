@@ -395,6 +395,8 @@ interface ActiveJudgeReviewControl {
 
 export class BasicChatRunService {
   private readonly active = new Map<string, AbortController>()
+  /** Session of each active run controller, so a chat-id cancellation can find its run. */
+  private readonly activeRunSessions = new Map<string, string>()
 
   constructor(
     private readonly store: BasicChatStorage,
@@ -1181,6 +1183,10 @@ export class BasicChatRunService {
     const approvals = this.approvals
     if (!approvals) throw new Error('Main tool admission is not configured')
     if (!this.store.updateApprovalRequest) throw new Error('Approval request storage is unavailable')
+    // A resolved request never changes again: a second client's retry gets its
+    // conflict promptly instead of queueing behind a resumed provider turn.
+    const settled = await this.findApprovalRequest(command.sessionId, command.requestId)
+    if (settled && settled.status !== 'pending') return { status: 'conflict', request: settled }
     return withSessionGenerationLock(command.sessionId, async () => {
       const now = this.approvalNow()
       const read = await this.readSession(command.sessionId)
@@ -2384,7 +2390,16 @@ export class BasicChatRunService {
    * sibling keeps the run waiting; otherwise the reviewed results are replayed
    * into the conversation and the next provider step runs.
    */
-  private async resumeAfterApproval(sessionId: string, replyMessageId: string): Promise<void> {
+  private resumeAfterApproval(sessionId: string, replyMessageId: string): void {
+    // Queued behind the answer's own lock hold: the answer command returns as
+    // soon as the decision/execution is settled, and the resumed provider turn
+    // continues in a fresh lock acquisition that keeps queued deliveries behind it.
+    void withSessionGenerationLock(sessionId, () => this.runResumedTurn(sessionId, replyMessageId)).catch(
+      (error: unknown) => this.reportError(error)
+    )
+  }
+
+  private async runResumedTurn(sessionId: string, replyMessageId: string): Promise<void> {
     const read = await this.readSession(sessionId)
     if (!read) return
     const reply = read.messages.find((candidate) => candidate.id === replyMessageId)
@@ -2441,6 +2456,7 @@ export class BasicChatRunService {
     }
     const controller = new AbortController()
     this.active.set(run.id, controller)
+    this.activeRunSessions.set(run.id, sessionId)
     this.mirrorRun?.({ sessionId, userMessageId: run.user.id, replyId: replyMessageId, status: 'running' })
     const session: BasicChatSession = {
       id: sessionId,
@@ -2460,6 +2476,7 @@ export class BasicChatRunService {
       )
     } finally {
       this.active.delete(run.id)
+      this.activeRunSessions.delete(run.id)
       const final = await this.store.read(sessionId).catch(() => undefined)
       const persisted = final?.session.runs.find((candidate) => candidate.id === run.id)
       this.mirrorRun?.({ sessionId, userMessageId: run.user.id, replyId: replyMessageId, status: persisted?.status ?? 'failed' })
@@ -2471,6 +2488,41 @@ export class BasicChatRunService {
     if (!controller || controller.signal.aborted) return false
     controller.abort()
     return true
+  }
+
+  /** Cancels the active main-host run of a chat session (HTTP holds a chat id). */
+  cancelSession(sessionId: string): boolean {
+    for (const [runId, owner] of this.activeRunSessions) {
+      if (owner !== sessionId) continue
+      const controller = this.active.get(runId)
+      if (controller && !controller.signal.aborted) {
+        controller.abort()
+        return true
+      }
+    }
+    return false
+  }
+
+  /**
+   * Durable pending work that must keep the app alive with no desktop window:
+   * a running turn, an active Judge review, a non-empty durable queue, or an
+   * unexpired pending approval request. Read from the store each time.
+   */
+  async hasPendingWork(): Promise<boolean> {
+    if (this.active.size > 0) return true
+    if (this.judgeControls.size > 0) return true
+    for (const sessionId of await this.store.readQueuedSessionIds()) {
+      if ((await this.store.readQueuedRequests(sessionId)).length > 0) return true
+    }
+    if (this.store.readApprovalSessionIds && this.store.readApprovalRequests) {
+      const now = this.approvalNow()
+      for (const sessionId of await this.store.readApprovalSessionIds()) {
+        for (const request of await this.store.readApprovalRequests(sessionId)) {
+          if (request.status === 'pending' && request.expiresAt > now) return true
+        }
+      }
+    }
+    return false
   }
 
   async send(raw: unknown): Promise<BasicChatSendResult> {
@@ -2717,6 +2769,7 @@ export class BasicChatRunService {
       }
       const controller = new AbortController()
       this.active.set(run.id, controller)
+      this.activeRunSessions.set(run.id, command.sessionId)
       // Admission settles the caller here, independent of how the turn below
       // later finishes.
       onAdmitted(structuredClone(run))
@@ -2730,6 +2783,7 @@ export class BasicChatRunService {
         await this.generate(session, run, provider, prompt, controller.signal, run.user.id, settings)
       } finally {
         this.active.delete(run.id)
+        this.activeRunSessions.delete(run.id)
         const final = await this.store.read(command.sessionId).catch(() => undefined)
         const persisted = final?.session.runs.find((candidate) => candidate.id === run.id)
         this.mirrorRun?.({

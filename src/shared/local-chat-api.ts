@@ -61,6 +61,15 @@ export type LocalChatCall = {
   cursor?: string
   limit?: number
 }
+/**
+ * Server-derived client identity (Slice 7j). Never read from a request body: a
+ * paired-browser cookie records its random credential id prefix, a raw Bearer
+ * token stays anonymous, and the desktop main frame passes its own constant.
+ */
+export interface LocalApiClient {
+  id: string
+}
+
 export type LocalChatResult = { status: number; body: unknown }
 export type LocalChatEnvelope = { id: string; call: LocalChatCall }
 

@@ -4,12 +4,16 @@ import type { CompactionServiceResult } from '@chatbox/core/application/context'
 import type {
   SessionContextRequest,
   SessionContextSource,
+  SessionGenerationControl,
+  SessionGenerationControlRequest,
+  SessionTranscriptPage,
+  SessionTranscriptRequest,
 } from '@chatbox/core/ports'
 import type { SessionCompactionOperation } from '@chatbox/core/ports/session-structure-command'
 import type { SessionHeaderRead } from '@chatbox/core/ports/session-row-repository'
 import type { BasicChatQueueEntry, CompactionQueueEntry } from '@chatbox/core/domain/settings/settings-schema'
 import { z } from 'zod'
-import type { Message, SessionSettings } from './types'
+import type { Message, SessionFolder, SessionMetaPage, SessionSettings } from './types'
 
 export const BASIC_CHAT_RUNS = {
   create: 'basic-chat:create',
@@ -412,6 +416,16 @@ export interface BasicChatStorage {
   readJudgeSessionIds?(): Promise<string[]>
   /** Every durable chat session id; restart reconciliation scans interrupted tool calls. */
   readSessionIds?(): Promise<string[]>
+  /** Session list page over durable metadata (main-side client list). */
+  listSessionsMetaPage?(cursor: number, limit?: number): Promise<SessionMetaPage>
+  /** Durable folder definitions for the session list. */
+  listSessionFolders?(): Promise<SessionFolder[]>
+  /** Transcript window read over the durable rows (main-side client history). */
+  readSessionTranscriptWindow?(request: SessionTranscriptRequest): Promise<SessionTranscriptPage | null>
+  /** Durable generation control (busy / paused projection for main-side reads). */
+  readSessionGenerationControl?(
+    request: SessionGenerationControlRequest
+  ): Promise<SessionGenerationControl | null>
 }
 
 export const basicChatStorageArgument = '--lumina-basic-chat-storage'

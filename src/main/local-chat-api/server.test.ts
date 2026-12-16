@@ -11,7 +11,18 @@ afterEach(async () => {
 })
 async function setup(extra: { publicOrigin?: string } = {}) {
   const dispatch = vi.fn().mockResolvedValue({ status: 200, body: { items: [] } })
-  const server = await startLocalChatApi({ port: 0, token, dispatch, ...extra })
+  // Server-derived client identity is recorded beside the call, so the route
+  // assertions below stay on the call shape and identity tests read `clients`.
+  const clients: Array<{ id: string }> = []
+  const server = await startLocalChatApi({
+    port: 0,
+    token,
+    dispatch: (call, client) => {
+      clients.push(client)
+      return dispatch(call)
+    },
+    ...extra,
+  })
   running.push(server)
   const request = (
     url: string,
@@ -44,7 +55,7 @@ async function setup(extra: { publicOrigin?: string } = {}) {
       }
       server.httpServer.emit('request', req, res as unknown as ServerResponse)
     })
-  return { server, dispatch, request }
+  return { server, dispatch, request, clients }
 }
 it('rejects missing credentials, hostile origins and Host headers before dispatch', async () => {
   const { request, dispatch } = await setup()
@@ -56,7 +67,7 @@ it('rejects missing credentials, hostile origins and Host headers before dispatc
 
 it('pairs a Tailscale browser once, authenticates HTTP and WebSocket by HttpOnly cookie, and revokes on rotation', async () => {
   const origin = 'https://pc.example.ts.net:8443'
-  const { request, server } = await setup({ publicOrigin: origin })
+  const { request, server, clients } = await setup({ publicOrigin: origin })
   const code = server.createPairing().code
   const headers = { host: 'pc.example.ts.net:8443', origin, 'content-type': 'application/json' }
   const paired = await request('/api/pair', {
@@ -69,6 +80,9 @@ it('pairs a Tailscale browser once, authenticates HTTP and WebSocket by HttpOnly
   expect(paired.headers['Set-Cookie']).toContain('HttpOnly; SameSite=Strict; Secure')
   const cookie = paired.headers['Set-Cookie'].split(';')[0]
   expect((await request('/api/chats', { auth: false, headers: { ...headers, cookie } })).status).toBe(200)
+  // A paired browser records its credential's random id prefix as the client id.
+  expect(clients.at(-1)).toEqual({ id: `http-browser:${cookie.split('=')[1].slice(0, 8)}` })
+  expect(clients.at(-1)!.id).toMatch(/^http-browser:[a-f0-9]{8}$/)
   expect(
     (await request('/api/pair', { method: 'POST', auth: false, headers, body: JSON.stringify({ code }) })).status
   ).toBe(401)
@@ -112,9 +126,11 @@ it('identifies Wao without credentials and revokes old HTTP and WebSocket tokens
   expect(dispatch).toHaveBeenCalledOnce()
 })
 it('routes list/history/send to the same renderer boundary', async () => {
-  const { request, dispatch } = await setup()
+  const { request, dispatch, clients } = await setup()
   await request('/api/chats?limit=20&cursor=2')
   expect(dispatch).toHaveBeenLastCalledWith({ action: 'list', limit: 20, cursor: '2' })
+  // A raw Bearer token records the anonymous server-derived client id.
+  expect(clients.at(-1)).toEqual({ id: 'http-token' })
   await request('/api/chats/chat-id')
   expect(dispatch).toHaveBeenLastCalledWith({ action: 'read', limit: 50, chatId: 'chat-id' })
   dispatch.mockResolvedValueOnce({ status: 202, body: { status: 'accepted' } })

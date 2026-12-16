@@ -770,6 +770,8 @@ async function setupWorkMode(options: {
   beforeService?: (store: BasicChatSessionRows) => import('@shared/basic-chat-runs').BasicChatStorage
   mcp?: BasicChatMcpHost
   ptc?: import('./ptc/main-ptc-host').MainPtcHost
+  /** Gates a provider step (index) before it yields its scripted parts. */
+  beforeStep?: (index: number) => Promise<void>
 }) {
   vi.stubGlobal('indexedDB', new IDBFactory())
   const rows = new IndexedDBSessionRowStore()
@@ -783,8 +785,10 @@ async function setupWorkMode(options: {
   const chatStream = async function* (prompt: ModelMessage[], streamOptions: ChatStreamOptions) {
     calls.push(prompt)
     optionsSeen.push(streamOptions)
-    const step = options.script[Math.min(call, options.script.length - 1)]
+    const index = call
+    const step = options.script[Math.min(index, options.script.length - 1)]
     call += 1
+    if (options.beforeStep) await options.beforeStep(index)
     for (const part of step) yield part
   }
   const resolveProvider = vi.fn(async () => ({ model: { chatStream, paint: async () => [] }, concurrency: 1 }))
@@ -985,7 +989,8 @@ describe('main-host work-mode tool loop', () => {
       approvalMode: 'smart',
       uiPayload: request.uiPayload,
     })
-    expect(calls).toHaveLength(2)
+    // The answer settles before the resumed provider turn; wait for the turn.
+    await vi.waitFor(() => expect(calls).toHaveLength(2))
     await vi.waitFor(async () => expect((await service.read(session.id))?.runs[0].status).toBe('completed'))
     const read = await store.read(session.id)
     const reply = read?.messages.find((message) => message.id === sent.reply.id)
@@ -1005,6 +1010,41 @@ describe('main-host work-mode tool loop', () => {
     })
     expect(second.status).toBe('conflict')
     expect(executeTool).toHaveBeenCalledOnce()
+  })
+
+  it('settles the answer before the resumed provider turn completes', async () => {
+    let releaseTurn!: () => void
+    const turnGate = new Promise<void>((resolve) => {
+      releaseTurn = resolve
+    })
+    const { service, session, store, calls, executeTool } = await setupWorkMode({
+      script: [
+        [toolCallPart('call-1', 'run_command', { command: 'git commit -m x' }), toolFinish()],
+        [text('Commit finished.')],
+      ],
+      beforeStep: async (index) => {
+        if (index === 1) await turnGate
+      },
+    })
+    const sent = await service.send(command(session.id))
+    if (!('user' in sent)) throw new Error('Expected admission')
+    await vi.waitFor(async () => expect(await store.readApprovalRequests!(session.id)).toHaveLength(1))
+    const request = (await store.readApprovalRequests!(session.id))[0]
+    const answer = await service.answerApproval({
+      sessionId: session.id,
+      requestId: request.requestId,
+      decision: 'approve',
+      clientId: 'http-token',
+    })
+    // The answer command returned while the resumed provider turn is still gated.
+    expect(answer.status).toBe('approved')
+    expect(executeTool).toHaveBeenCalledOnce()
+    expect(answer.request).toMatchObject({ answeredBy: 'http-token', execution: { outcome: 'completed' } })
+    expect(calls).toHaveLength(1)
+    expect((await service.read(session.id))?.runs[0].status).not.toBe('completed')
+    releaseTurn()
+    await vi.waitFor(async () => expect((await service.read(session.id))?.runs[0].status).toBe('completed'))
+    expect(calls).toHaveLength(2)
   })
 
   it('denial refuses the whole paused batch, executes nothing and resumes the turn', async () => {
@@ -1413,7 +1453,7 @@ describe('main-host work-mode MCP tool loop (7g pass 3)', () => {
     expect(executeTool).toHaveBeenCalledWith(
       expect.objectContaining({ toolCallId: 'call-1', toolName: mcpLoopToolName, args: { text: 'hello' } })
     )
-    expect(calls).toHaveLength(2)
+    await vi.waitFor(() => expect(calls).toHaveLength(2))
     await vi.waitFor(async () => expect((await service.read(session.id))?.runs[0].status).toBe('completed'))
     const read = await store.read(session.id)
     const reply = read?.messages.find((message) => message.id === sent.reply.id)

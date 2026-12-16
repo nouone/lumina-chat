@@ -4,6 +4,7 @@ import { WebSocketServer, WebSocket } from 'ws'
 import {
   normalizeTailnetOrigin,
   normalizeLanAddress,
+  type LocalApiClient,
   type LocalChatCall,
   type LocalChatResult,
 } from '../../shared/local-chat-api'
@@ -42,7 +43,7 @@ async function readJson(req: IncomingMessage, limit = 65536) {
   }
 }
 
-type Dispatch = (call: LocalChatCall) => Promise<LocalChatResult>
+type Dispatch = (call: LocalChatCall, client: LocalApiClient) => Promise<LocalChatResult>
 export async function startLocalChatApi(options: {
   port: number
   token: string
@@ -65,7 +66,19 @@ export async function startLocalChatApi(options: {
   const lanOrigin = lanAddress ? `http://${lanAddress}:${options.port}` : undefined
   const publicHost = publicOrigin ? new URL(publicOrigin).host : undefined
   const pairing = createBrowserPairing(() => currentToken)
-  const browserAuthorized = (req: IncomingMessage) => pairing.valid(readBrowserCookie(req.headers.cookie))
+  /**
+   * Server-derived client identity: the credential class the request proved.
+   * Never accepted from the request body. A browser cookie keeps a stable id
+   * per paired credential (its random id prefix); a raw Bearer token is
+   * anonymous because every bearer is the same root authority.
+   */
+  const requestClient = (req: IncomingMessage, tokenOverride?: string): LocalApiClient | undefined => {
+    const cookie = readBrowserCookie(req.headers.cookie)
+    if (pairing.valid(cookie)) return { id: `http-browser:${cookie.slice(0, 8)}` }
+    const bearer = tokenOverride ?? (req.headers.authorization?.replace(/^Bearer /i, '') || '')
+    if (bearer && authorized(bearer)) return { id: 'http-token' }
+    return undefined
+  }
   const secureCookie = (req: IncomingMessage) => Boolean(publicHost && req.headers.host === publicHost)
 
   const present = createWebChatPresentation()
@@ -161,7 +174,8 @@ export async function startLocalChatApi(options: {
         reply(res, 200, { signedOut: true })
         return
       }
-      if (!authorized(req.headers.authorization?.replace(/^Bearer /i, '') || '') && !browserAuthorized(req)) {
+      const client = requestClient(req)
+      if (!client) {
         reply(res, 401, { error: 'Bearer token required' })
         return
       }
@@ -355,7 +369,7 @@ export async function startLocalChatApi(options: {
         return
       }
       call.limit = limit
-      const result = await options.dispatch(call)
+      const result = await options.dispatch(call, client)
       if (call.action === 'attachment' && result.status === 200) {
         // Image route: serve the stored bytes themselves (not JSON), so the
         // page can point <img src> straight at it. Data-URL blob values are
@@ -429,17 +443,18 @@ export async function startLocalChatApi(options: {
     const isVoice = Boolean(voiceEngine) && route === '/api/voice/stream'
     const target = isVoice ? voiceServer : sockets
     const capacity = isVoice ? voiceServer.clients.size < 2 : route === '/api/events' && sockets.clients.size < 8
+    const client = requestClient(req, token)
     if (
       (!isVoice && route !== '/api/events') ||
       !capacity ||
       !hostAllowed(req) ||
       !originAllowed(req) ||
-      (!authorized(token) && !browserAuthorized(req))
+      !client
     ) {
       socket.end('HTTP/1.1 403 Forbidden\r\nConnection: close\r\n\r\n')
       return
     }
-    target.handleUpgrade(req, socket, head, (ws) => target.emit('connection', ws))
+    target.handleUpgrade(req, socket, head, (ws) => target.emit('connection', ws, req, client))
   })
   if (voiceEngine) {
     voiceServer.on('connection', (ws) => {
@@ -497,7 +512,7 @@ export async function startLocalChatApi(options: {
       ws.on('close', () => endpointer.reset())
     })
   }
-  sockets.on('connection', (ws) => {
+  sockets.on('connection', (ws: WebSocket, _req: IncomingMessage, client: LocalApiClient) => {
     let chatId: string | undefined
     let browserView = false
     let busy = false
@@ -550,7 +565,7 @@ export async function startLocalChatApi(options: {
       try {
         if (++listTick >= 8) {
           listTick = 0
-          const page = await options.dispatch({ action: 'list', limit: 100 })
+          const page = await options.dispatch({ action: 'list', limit: 100 }, client)
           if (page.status === 200 && page.body) {
             const body = page.body as { items?: unknown[]; folders?: unknown[] }
             const list = JSON.stringify({ type: 'chat.list', chats: body.items ?? [], folders: body.folders ?? [] })
@@ -565,7 +580,7 @@ export async function startLocalChatApi(options: {
         // keeps its last known list.
       }
       try {
-        const raw = await options.dispatch({ action: 'read', chatId, limit: 100 })
+        const raw = await options.dispatch({ action: 'read', chatId, limit: 100 }, client)
         const transient = raw.status === 409 || raw.status === 503 || raw.status === 504
         if (transient) {
           errorStreak = raw.status === errorSent ? errorStreak + 1 : 1

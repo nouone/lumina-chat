@@ -7,8 +7,6 @@ import {
   basicChatRunMirror,
   basicChatToolProgress,
 } from '@shared/basic-chat-runs'
-import { judgeAnswerIpcSchema } from './basic-chat-judge'
-import { BasicChatApprovalDecisionSchema } from '@shared/basic-chat-approvals'
 import { z } from 'zod'
 import type { KeyValueStoragePort } from '@chatbox/core/ports'
 import { resolveProviderConcurrency } from '@shared/inference/provider-concurrency'
@@ -19,6 +17,11 @@ import { BasicChatPromptPreparer, createBasicChatPromptHostRepository } from './
 import { BasicChatRunService } from './basic-chat-run-service'
 import { openBasicChatStorage } from './basic-chat-session-storage'
 import { inferenceScheduler, mainInferenceSchedulingEnabled } from './inference-scheduling'
+import {
+  createBasicChatRunGateway,
+  setMainBasicChatGateway,
+  type MainBasicChatHandle,
+} from './basic-chat-run-gateway'
 import {
   executeMainHostTool,
   mainHostCheckFileVersion,
@@ -40,16 +43,8 @@ import { loadWorkspaceInstructions } from './workspace-instructions'
  * runs never depend on renderer storage. Only the renderer's UI mirrors are
  * renderer-only; the durable values live here.
  */
-// The renderer sends only the request identity and the decision; client id,
-// command, directory and approval data stay service-owned.
-const approvalAnswerPayloadSchema = z
-  .object({
-    sessionId: z.string().min(1).max(256),
-    requestId: z.string().min(1).max(256),
-    decision: BasicChatApprovalDecisionSchema,
-  })
-  .strict()
-const approvalSessionIdSchema = z.string().min(1).max(256)
+// The desktop main frame is the one IPC client; the gateway's identity-only
+// answer payloads stay service-owned.
 const APPROVAL_CLIENT_ID = 'desktop-main-window'
 
 function basicChatMemoryStorage(): Pick<KeyValueStoragePort, 'get' | 'set'> {
@@ -89,14 +84,14 @@ export function registerBasicChatRunHandlers(
   }
   const log = getLogger('basic-chat-runs')
   let service: BasicChatRunService | undefined
-  let opening: Promise<BasicChatRunService> | undefined
+  let opened: Promise<MainBasicChatHandle> | undefined
   if (mainInferenceSchedulingEnabled) {
     const promptPreparer = new BasicChatPromptPreparer({
       repository: createBasicChatPromptHostRepository(basicChatMemoryStorage()),
       loadWorkspaceInstructions,
     })
-    function getService() {
-      opening ??= openStorage()
+    function openMain(): Promise<MainBasicChatHandle> {
+      opened ??= openStorage()
         .then(async (storage) => {
           if (mcp) {
             await mcp.sync().catch((error: unknown) => log.warn('MCP server sync failed', error))
@@ -186,18 +181,20 @@ export function registerBasicChatRunHandlers(
           )
           // A restart must re-drive whatever the durable queue still holds.
           void service.recoverQueuedWork().catch((error: unknown) => log.error('Queued work recovery failed', error))
-          return service
+          return { service, store: storage } as MainBasicChatHandle
         })
         .catch((error: unknown) => {
-          opening = undefined
+          opened = undefined
           throw error
         })
-      return opening
+      return opened
     }
 
+    const gateway = createBasicChatRunGateway(openMain)
+    setMainBasicChatGateway(gateway)
     void app
       .whenReady()
-      .then(getService)
+      .then(openMain)
       .catch(() => log.error('Could not initialize basic chat session storage'))
 
     for (const operation of [
@@ -226,36 +223,27 @@ export function registerBasicChatRunHandlers(
         if (!owner || event.sender !== owner || event.senderFrame !== owner.mainFrame) {
           throw new Error('Basic chat runs are only available to the main application window.')
         }
-        const service = await getService()
         if (operation === 'imagePaint') {
           // In-flight paint images ride a push event bound to the initiating owner.
-          return service.imagePaint(raw, (progress) => {
+          return gateway.imagePaint(raw, (progress) => {
             if (!event.sender.isDestroyed()) event.sender.send(basicChatImagePaintProgress, progress)
           })
         }
-        if (operation === 'readApprovals') {
-          return service.readApprovals({ sessionId: approvalSessionIdSchema.parse(raw) })
-        }
         if (operation === 'answerApproval') {
-          const command = approvalAnswerPayloadSchema.parse(raw)
-          return service.answerApproval({ ...command, clientId: APPROVAL_CLIENT_ID })
-        }
-        if (operation === 'judgeRead') {
-          return service.judgeRead({ sessionId: approvalSessionIdSchema.parse(raw) })
+          return gateway.answerApproval(raw, APPROVAL_CLIENT_ID)
         }
         if (operation === 'judgeAnswer') {
-          const command = judgeAnswerIpcSchema.parse(raw)
-          return service.judgeAnswer({ ...command, clientId: APPROVAL_CLIENT_ID })
+          return gateway.judgeAnswer(raw, APPROVAL_CLIENT_ID)
         }
         if (operation === 'migrateQueue') {
-          const result = await service.migrateQueue(raw)
+          const result = await gateway.migrateQueue(raw)
           // Dropped items are visible with their session and item id for follow-up.
-          for (const dropped of result.dropped) {
-            log.warn(`Queue migration dropped item ${dropped.id} for session ${result.sessionId}: ${dropped.reason}`)
+          for (const dropped of (result as { dropped: { id: string; reason: string }[] }).dropped) {
+            log.warn(`Queue migration dropped item ${dropped.id} for session: ${dropped.reason}`)
           }
           return result
         }
-        return service[operation](raw)
+        return gateway[operation](raw)
       })
     }
   }
