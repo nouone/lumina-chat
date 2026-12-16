@@ -863,3 +863,89 @@ it('keeps the voice overlay TTS element control-free and inline-playable',async(
   expect(voiceAudio.hasAttribute('playsinline')).toBe(true)
   expect(voiceAudio.getAttribute('webkit-playsinline')).toBe('')
 })
+
+it('renders pending approvals from the snapshot and answers with the decision only', async () => {
+  const pending = {
+    requestId: 'req-1',
+    status: 'pending',
+    uiPayload: { type: 'user_exec_approval', command: 'git commit -m x' },
+    expiresAt: Date.now() + 600000,
+  }
+  let approvals = [pending]
+  const { fetch } = await setup(async (url) =>
+    ({
+      id: 'existing-chat',
+      revision: 1,
+      generating: false,
+      waitingForApproval: approvals.length > 0,
+      messages: [],
+      approvals,
+      ...(url.includes('?') ? {} : {}),
+    }) as unknown as ChatSnapshot
+  )
+  const bar = document.getElementById('approvals-bar')!
+  await waitFor(() => expect(bar.hidden).toBe(false))
+  expect(bar.textContent).toContain('git commit -m x')
+  const approve = Array.from(bar.querySelectorAll('button')).find((b) => b.textContent === 'Approve')!
+  approvals = []
+  fireEvent.click(approve)
+  await waitFor(() =>
+    expect(fetch).toHaveBeenCalledWith(
+      '/api/chats/existing-chat/approvals/req-1',
+      expect.objectContaining({
+        method: 'POST',
+        body: JSON.stringify({ decision: 'approve' }),
+        headers: expect.objectContaining({ 'Content-Type': 'application/json' }),
+      })
+    )
+  )
+  await waitFor(() => expect(document.getElementById('approvals-bar')!.hidden).toBe(true))
+})
+
+it('subscribes with the last seen seq and tracks replay, resync and live events', async () => {
+  let reads = 0
+  const { sockets, timers } = await setup(async () => {
+    reads += 1
+    return { id: 'existing-chat', revision: reads, generating: false, messages: [] } as unknown as ChatSnapshot
+  })
+  const first = sockets[0]
+  first.onopen!()
+  expect(first.send).toHaveBeenCalledWith(
+    JSON.stringify({ type: 'subscribe', chatId: 'existing-chat', view: 'web' })
+  )
+  const beforeEvent = reads
+  first.onmessage!({
+    data: JSON.stringify({
+      type: 'events.event',
+      event: { sessionId: 'existing-chat', seq: 7, revision: 1, type: 'approval', payload: {} },
+    }),
+  })
+  await waitFor(() => expect(reads).toBeGreaterThan(beforeEvent))
+  // Reconnect resumes from the last seen sequence.
+  first.onclose!()
+  await timers[timers.length - 1]()
+  await waitFor(() => expect(sockets.length).toBe(2))
+  const second = sockets[1]
+  second.onopen!()
+  expect(second.send).toHaveBeenCalledWith(
+    JSON.stringify({ type: 'subscribe', chatId: 'existing-chat', view: 'web', sinceSeq: 7 })
+  )
+  // A replay replays buffered events; a resync clears the position and rereads.
+  const beforeReplay = reads
+  second.onmessage!({
+    data: JSON.stringify({
+      type: 'events.replay',
+      events: [{ sessionId: 'existing-chat', seq: 9, revision: 2, type: 'approval', payload: {} }],
+    }),
+  })
+  await waitFor(() => expect(reads).toBeGreaterThan(beforeReplay))
+  second.onopen!()
+  expect(second.send).toHaveBeenLastCalledWith(
+    JSON.stringify({ type: 'subscribe', chatId: 'existing-chat', view: 'web', sinceSeq: 9 })
+  )
+  second.onmessage!({ data: JSON.stringify({ type: 'events.resync' }) })
+  second.onopen!()
+  expect(second.send).toHaveBeenLastCalledWith(
+    JSON.stringify({ type: 'subscribe', chatId: 'existing-chat', view: 'web' })
+  )
+})

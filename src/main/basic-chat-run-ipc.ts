@@ -17,6 +17,8 @@ import { BasicChatPromptPreparer, createBasicChatPromptHostRepository } from './
 import { BasicChatRunService } from './basic-chat-run-service'
 import { openBasicChatStorage } from './basic-chat-session-storage'
 import { inferenceScheduler, mainInferenceSchedulingEnabled } from './inference-scheduling'
+import type { ApprovalNotifier } from './approval-notification'
+import { BasicChatEventHub, setMainBasicChatEventHub } from './basic-chat-event-hub'
 import {
   createBasicChatRunGateway,
   setMainBasicChatGateway,
@@ -60,7 +62,8 @@ export function registerBasicChatRunHandlers(
   getOwner: () => WebContents | undefined,
   openStorage = openBasicChatStorage,
   mcp?: MainMcpRuntime,
-  ptcSupervisor?: PtcSupervisor
+  ptcSupervisor?: PtcSupervisor,
+  approvalNotifier?: ApprovalNotifier
 ) {
   const resolvePtcSupervisor = (): PtcSupervisor | undefined => {
     if (ptcSupervisor) return ptcSupervisor
@@ -86,6 +89,8 @@ export function registerBasicChatRunHandlers(
   let service: BasicChatRunService | undefined
   let opened: Promise<MainBasicChatHandle> | undefined
   if (mainInferenceSchedulingEnabled) {
+    const hub = new BasicChatEventHub()
+    setMainBasicChatEventHub(hub)
     const promptPreparer = new BasicChatPromptPreparer({
       repository: createBasicChatPromptHostRepository(basicChatMemoryStorage()),
       loadWorkspaceInstructions,
@@ -146,10 +151,12 @@ export function registerBasicChatRunHandlers(
             // so push admission and terminal state into the renderer's ledger to
             // keep the tool-admission gate satisfied.
             (event) => {
+              hub.emit(event.sessionId, 'run', event)
               const owner = getOwner()
               if (owner && !owner.isDestroyed()) owner.send(basicChatRunMirror, event)
             },
             (event) => {
+              hub.emit(event.sessionId, 'compaction', event)
               const owner = getOwner()
               if (owner && !owner.isDestroyed()) owner.send(basicChatCompactionMirror, event)
             },
@@ -164,17 +171,23 @@ export function registerBasicChatRunHandlers(
               ...(mcp ? { mcp: mcp.service } : {}),
               ...(host ? { ptc: host } : {}),
               onToolProgress: (event) => {
+                // Ephemeral observation: live fan-out only, never replayed.
+                hub.emitEphemeral(event.sessionId, 'tool-progress', event)
                 const owner = getOwner()
                 if (owner && !owner.isDestroyed()) owner.send(basicChatToolProgress, event)
               },
             },
-            // Approval request push: created and resolved requests reach the renderer.
+            // Approval request push: created and resolved requests reach the renderer,
+            // the event hub and (for a new pending request) the desktop notifier.
             (event) => {
+              hub.emit(event.sessionId, 'approval', event)
+              approvalNotifier?.notify(event)
               const owner = getOwner()
               if (owner && !owner.isDestroyed()) owner.send(basicChatApprovalMirror, event)
             },
             // Judge review push: created and updated review records reach the renderer.
             (event) => {
+              hub.emit(event.sessionId, 'judge', event)
               const owner = getOwner()
               if (owner && !owner.isDestroyed()) owner.send(basicChatJudgeMirror, event)
             }

@@ -2,6 +2,7 @@ import { Readable } from 'node:stream'
 import { EventEmitter } from 'node:events'
 import { afterEach, expect, it, vi } from 'vitest'
 import type { IncomingMessage, ServerResponse } from 'node:http'
+import { BasicChatEventHub } from '../basic-chat-event-hub'
 import { startLocalChatApi } from './server'
 const token = 'test-only-token-'.repeat(4)
 const running: Awaited<ReturnType<typeof startLocalChatApi>>[] = []
@@ -9,7 +10,7 @@ afterEach(async () => {
   vi.useRealTimers()
   for (const server of running.splice(0)) await server.close()
 })
-async function setup(extra: { publicOrigin?: string } = {}) {
+async function setup(extra: { publicOrigin?: string; events?: BasicChatEventHub } = {}) {
   const dispatch = vi.fn().mockResolvedValue({ status: 200, body: { items: [] } })
   // Server-derived client identity is recorded beside the call, so the route
   // assertions below stay on the call shape and identity tests read `clients`.
@@ -529,6 +530,67 @@ it('pushes the live conversation list on the same subscription (~2s cadence)', a
   // Unchanged lists are not re-sent: no duplicate frames after the first.
   await vi.advanceTimersByTimeAsync(2000)
   expect(socket.send.mock.calls.map(([frame]) => JSON.parse(frame)).filter((f) => f.type === 'chat.list')).toHaveLength(1)
+  socket.emit('close')
+})
+
+it('replays buffered events for a resuming subscriber, resyncs on a gap and fans out live events', async () => {
+  const hub = new BasicChatEventHub()
+  const { server, dispatch } = await setup({ events: hub })
+  vi.useFakeTimers()
+  dispatch.mockResolvedValue({ status: 200, body: { id: 'a', messages: [] } })
+  hub.emit('a', 'approval', { step: 1 })
+  hub.emit('a', 'run', { step: 2 })
+  hub.emit('b', 'run', { other: true })
+  const socket = Object.assign(new EventEmitter(), {
+    readyState: 1,
+    bufferedAmount: 0,
+    send: vi.fn(),
+    close: vi.fn(),
+    ping: vi.fn(),
+    terminate: vi.fn(),
+  })
+  server.events.emit('connection', socket)
+  const frames = () => socket.send.mock.calls.map(([frame]) => JSON.parse(frame))
+  socket.emit('message', JSON.stringify({ type: 'subscribe', chatId: 'a', sinceSeq: 1 }))
+  expect(frames()).toEqual(
+    expect.arrayContaining([
+      { type: 'events.replay', events: [expect.objectContaining({ seq: 2, type: 'run' })] },
+    ])
+  )
+  await vi.advanceTimersByTimeAsync(250)
+  expect(frames().some((frame) => frame.type === 'chat.snapshot')).toBe(true)
+  // A live event for the subscribed session fans out and refreshes the snapshot.
+  dispatch.mockResolvedValue({ status: 200, body: { id: 'a', revision: 2, messages: [{ role: 'assistant', text: 'updated' }] } })
+  const before = socket.send.mock.calls.length
+  hub.emit('a', 'judge', { live: true })
+  expect(frames().at(-1)).toMatchObject({
+    type: 'events.event',
+    event: { seq: 4, sessionId: 'a', type: 'judge' },
+  })
+  await vi.advanceTimersByTimeAsync(250)
+  expect(frames().slice(before).some((frame) => frame.type === 'chat.snapshot')).toBe(true)
+  // An unknown position (for example from before a restart) asks for a resync.
+  socket.emit('message', JSON.stringify({ type: 'subscribe', chatId: 'a', sinceSeq: 99 }))
+  expect(frames().some((frame) => frame.type === 'events.resync')).toBe(true)
+  socket.emit('close')
+})
+
+it('resyncs a subscriber whose position was evicted from the event ring', async () => {
+  const hub = new BasicChatEventHub()
+  const { server } = await setup({ events: hub })
+  hub.emit('evicted', 'run', { n: 0 })
+  for (let i = 1; i <= 257; i++) hub.emit('evicted', 'run', { n: i })
+  const socket = Object.assign(new EventEmitter(), {
+    readyState: 1,
+    bufferedAmount: 0,
+    send: vi.fn(),
+    close: vi.fn(),
+    ping: vi.fn(),
+    terminate: vi.fn(),
+  })
+  server.events.emit('connection', socket)
+  socket.emit('message', JSON.stringify({ type: 'subscribe', chatId: 'evicted', sinceSeq: 1 }))
+  expect(JSON.parse(socket.send.mock.calls[0][0])).toEqual({ type: 'events.resync' })
   socket.emit('close')
 })
 

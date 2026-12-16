@@ -6,6 +6,7 @@ import log from 'electron-log/main'
 import { LOCAL_API_CHANNELS } from '../../shared/local-chat-api'
 import type { LocalApiClient, LocalChatCall, LocalChatResult } from '../../shared/local-chat-api'
 import type { BasicChatQueueState } from '../../shared/basic-chat-runs'
+import { getMainBasicChatEventHub } from '../basic-chat-event-hub'
 import { getMainBasicChatGateway, type BasicChatRunGateway } from '../basic-chat-run-gateway'
 import { startLocalChatApi } from './server'
 import { createLocalApiManager } from './manager'
@@ -190,6 +191,7 @@ export function registerLocalChatApi(getWindow: () => BrowserWindow | null) {
         dispatch,
         publicOrigin,
         lanAddress,
+        events: getMainBasicChatEventHub(),
         // Streaming voice (the web page's dumb-pipe mode): configured via
         // WAO_ASR_STREAM='{"binPath":"...exe","modelDir":"..."}' in the
         // launch environment (C:\ProgramData\wao-launch.cmd on this host).

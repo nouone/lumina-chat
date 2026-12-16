@@ -14,6 +14,7 @@ import type { BasicChatStorage, BasicChatQueueState } from '@shared/basic-chat-r
 import type { LocalChatResult } from '@shared/local-chat-api'
 import { getMessageText } from '@shared/utils/message'
 import { stripLegacyVoiceInstruction } from '@shared/voice-mode'
+import { getMainBasicChatEventHub } from './basic-chat-event-hub'
 import { judgeAnswerIpcSchema } from './basic-chat-judge'
 import type { BasicChatRunService } from './basic-chat-run-service'
 
@@ -67,15 +68,31 @@ export interface BasicChatRunGateway {
 
 export function createBasicChatRunGateway(open: () => Promise<MainBasicChatHandle>): BasicChatRunGateway {
   const withService = async () => (await open()).service
+  // Queue mutations publish a "hint" event carrying the projected queue so
+  // HTTP/phone subscribers refresh without polling every change.
+  const emitQueue = async (raw: unknown) => {
+    const hub = getMainBasicChatEventHub()
+    const sessionId = (raw as { sessionId?: unknown } | null)?.sessionId
+    if (!hub || typeof sessionId !== 'string' || !sessionId) return
+    try {
+      hub.emit(sessionId, 'queue', await (await withService()).readQueue(sessionId))
+    } catch {
+      // Event emission is a hint; a failed projection never fails the command.
+    }
+  }
   return {
     async create(raw) {
       return (await withService()).create(raw)
     },
     async send(raw) {
-      return (await withService()).send(raw)
+      const result = await (await withService()).send(raw)
+      await emitQueue(raw)
+      return result
     },
     async requestSteer(raw) {
-      return (await withService()).requestSteer(raw)
+      const result = await (await withService()).requestSteer(raw)
+      await emitQueue(raw)
+      return result
     },
     async read(raw) {
       return (await withService()).read(raw)
@@ -99,19 +116,29 @@ export function createBasicChatRunGateway(open: () => Promise<MainBasicChatHandl
       return (await withService()).readQueue(raw)
     },
     async removeQueued(raw) {
-      return (await withService()).removeQueued(raw)
+      const result = await (await withService()).removeQueued(raw)
+      await emitQueue(raw)
+      return result
     },
     async updateQueued(raw) {
-      return (await withService()).updateQueued(raw)
+      const result = await (await withService()).updateQueued(raw)
+      await emitQueue(raw)
+      return result
     },
     async clearQueued(raw) {
-      return (await withService()).clearQueued(raw)
+      const result = await (await withService()).clearQueued(raw)
+      await emitQueue(raw)
+      return result
     },
     async resumeQueue(raw) {
-      return (await withService()).resumeQueue(raw)
+      const result = await (await withService()).resumeQueue(raw)
+      await emitQueue(raw)
+      return result
     },
     async migrateQueue(raw) {
-      return (await withService()).migrateQueue(raw)
+      const result = await (await withService()).migrateQueue(raw)
+      await emitQueue(raw)
+      return result
     },
     async readApprovals(raw) {
       const sessionId = approvalSessionIdSchema.parse(raw)
@@ -119,7 +146,9 @@ export function createBasicChatRunGateway(open: () => Promise<MainBasicChatHandl
     },
     async answerApproval(raw, clientId) {
       const command = approvalAnswerPayloadSchema.parse(raw)
-      return (await withService()).answerApproval({ ...command, clientId })
+      const result = await (await withService()).answerApproval({ ...command, clientId })
+      await emitQueue(raw)
+      return result
     },
     async judgeStart(raw) {
       return (await withService()).judgeStart(raw)

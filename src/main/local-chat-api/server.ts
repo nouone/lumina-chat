@@ -14,6 +14,7 @@ import { createWebChatPresentation } from './presentation'
 import { EnergyEndpointer, SAMPLE_RATE } from './asr-endpoint'
 import { SherpaEngine } from './asr-sherpa'
 import { VOICE_WORKLET_CODE } from './voice-worklet'
+import type { BasicChatEventHub, BasicChatHubEvent } from '../basic-chat-event-hub'
 
 class RequestError extends Error {
   constructor(
@@ -58,6 +59,8 @@ export async function startLocalChatApi(options: {
    * page keeps its legacy whole-utterance HTTP path.
    */
   voiceStream?: { binPath: string; modelDir: string; port?: number } | null
+  /** Replayable run-event hub (Slice 7j); when present, snapshots refresh from events. */
+  events?: BasicChatEventHub
 }) {
   if (options.token.length < 32) throw new Error('The API token must have at least 32 characters.')
   let currentToken = options.token
@@ -560,14 +563,26 @@ export async function startLocalChatApi(options: {
       ws.ping()
     }, 10000)
     ws.on('error', () => undefined)
+    let eventsRefresh = false
+    let reconcileTick = 0
     ws.on('message', (data) => {
       try {
         const message = JSON.parse(data.toString())
         if (message.type !== 'subscribe' || typeof message.chatId !== 'string' || message.chatId.length > 200)
           throw new Error()
-        chatId = message.chatId
+        const id: string = message.chatId
+        const sinceSeq = message.sinceSeq
+        if (sinceSeq !== undefined && (typeof sinceSeq !== 'number' || !Number.isInteger(sinceSeq) || sinceSeq < 0))
+          throw new Error()
+        chatId = id
         browserView = message.view === 'web'
         previous = ''
+        eventsRefresh = true
+        if (options.events && sinceSeq !== undefined) {
+          const replay = options.events.replay(id, sinceSeq)
+          if (replay.kind === 'resync') ws.send(JSON.stringify({ type: 'events.resync' }))
+          else ws.send(JSON.stringify({ type: 'events.replay', events: replay.events }))
+        }
       } catch {
         ws.close(1008, 'Send a subscribe message with chatId')
       }
@@ -586,6 +601,14 @@ export async function startLocalChatApi(options: {
     // as the snapshot poll, so one IPC read at a time per connection.
     let listTick = 0
     let previousList = ''
+    // Replayable run events fan out live from the hub; each is a hint to
+    // refresh the snapshot from durable state (plus a slow reconcile).
+    const unsubscribe = options.events?.subscribe((event: BasicChatHubEvent) => {
+      if (!chatId || event.sessionId !== chatId || ws.readyState !== WebSocket.OPEN) return
+      if (ws.bufferedAmount >= 2 * 1024 * 1024) return
+      ws.send(JSON.stringify({ type: 'events.event', event }))
+      eventsRefresh = true
+    })
     const timer = setInterval(async () => {
       if (busy || !chatId || ws.readyState !== WebSocket.OPEN) return
       if (options.rendererBusy?.()) return // renderer queue saturated: skip this poll
@@ -608,6 +631,11 @@ export async function startLocalChatApi(options: {
         // keeps its last known list.
       }
       try {
+        if (options.events) {
+          const reconcile = ++reconcileTick >= 40
+          if (!eventsRefresh && !reconcile) return
+          eventsRefresh = false
+        }
         const raw = await options.dispatch({ action: 'read', chatId, limit: 100 }, client)
         const transient = raw.status === 409 || raw.status === 503 || raw.status === 504
         if (transient) {
@@ -630,7 +658,11 @@ export async function startLocalChatApi(options: {
         busy = false
       }
     }, 250)
-    ws.once('close', () => { clearInterval(timer); clearInterval(heartbeat) })
+    ws.once('close', () => {
+      unsubscribe?.()
+      clearInterval(timer)
+      clearInterval(heartbeat)
+    })
   })
   let lanServer = lanAddress
     ? createServer(server.listeners('request')[0] as import('node:http').RequestListener)

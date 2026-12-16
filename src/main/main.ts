@@ -97,6 +97,7 @@ import { mainInferenceSchedulingEnabled, registerInferenceSchedulingHandlers } f
 import { NATIVE_SESSION_ARGUMENT } from '@shared/native-sessions'
 import { registerNativeSessionStorage, usesNativeSessionStorage } from './basic-chat-session-storage'
 import { registerBasicChatRunHandlers } from './basic-chat-run-ipc'
+import { createApprovalNotifier } from './approval-notification'
 import { hasMainBasicChatGateway, mainBasicChatHasPendingWork } from './basic-chat-run-gateway'
 import { registerDesktopSettingsHandlers, registerGenericStoreHandlers } from './desktop-settings-ipc'
 import { registerRunCheckpointHandlers } from './run-checkpoints'
@@ -1553,7 +1554,41 @@ registerInferenceSchedulingHandlers(() => mainWindow?.webContents)
 registerNativeSessionStorage(() => mainWindow?.webContents)
 registerProviderDiscoveryHandler(() => mainWindow?.webContents, desktopSettings, createDiscoveryDependencies)
 registerProviderConnectionHandler(() => mainWindow?.webContents, desktopSettings, createDiscoveryDependencies, getConfig)
-const hasActiveBasicChatRuns = registerBasicChatRunHandlers(() => mainWindow?.webContents, undefined, mcpRuntime)
+// Slice 7j: a newly pending approval notifies when no desktop window is visible
+// and focused; clicking it restores the window and opens that session/request.
+const approvalNotifier = createApprovalNotifier({
+  isSupported: () => Notification.isSupported(),
+  isWindowPresentAndFocused: () =>
+    Boolean(mainWindow && !mainWindow.isDestroyed() && mainWindow.isVisible() && mainWindow.isFocused()),
+  show: ({ title, body, onClick }) => {
+    const notification = new Notification({ title, body })
+    liveRunNotifications.add(notification)
+    const release = () => liveRunNotifications.delete(notification)
+    notification.on('close', release)
+    notification.on('failed', release)
+    notification.on('click', () => {
+      release()
+      onClick()
+    })
+    notification.show()
+  },
+  openTarget: ({ sessionId, requestId }) => {
+    void restoreFromTray().then(() => {
+      const contents = mainWindow?.webContents
+      if (!contents) return
+      const open = () => contents.send('runs:open', { sessionId, requestId })
+      if (contents.isLoading()) contents.once('did-finish-load', open)
+      else open()
+    })
+  },
+})
+const hasActiveBasicChatRuns = registerBasicChatRunHandlers(
+  () => mainWindow?.webContents,
+  undefined,
+  mcpRuntime,
+  undefined,
+  approvalNotifier
+)
 if (!IS_HARMONY_BUILD) {
   registerSubscriptionHandlers(() => mainWindow?.webContents)
   registerDesktopDirectRequestHandlers(undefined, () => mainWindow?.webContents)
