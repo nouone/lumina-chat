@@ -27,10 +27,10 @@ Shipped:
 | 7f (passes 1-2 of 5) | Work-mode tools and approval UI, main-host side: shared policy module, persisted approval requests with expiry/binding revalidation |
 | 7f (passes 3-5) | Main-host work-mode tool execution (real dispatcher behind the persisted approvals), desktop IPC + approval UI, isolated Electron rehearsal |
 | 7g (complete; OAuth challenge deferred) | PTC `run_program` bridge on the main-host service (serialized bridge calls, nested persisted approval binding, cancel-on-deny/expiry, no replay after restart, progress events) and MCP stdio/HTTP servers with main-only secrets and per-call persisted approval. Interactive OAuth is left as `authorization-required`; the persisted client authorization challenge (pass 6) is deferred to a follow-up. |
+| 7h (complete) | Judge orchestration and review lifecycle on the main-host service: host-safe Judge core, durable review records, main-host read-only Judge toolset over the PTC bridge, read-only Judge `run_command` local-only tier enforced in main, main-side `read_file` boundary (realpath + junction walk), service-owned auto-review admission, verdict projection, desktop IPC/UI cutover. |
 
 In progress / next, in order:
 
-- **7h**: Judge orchestration and review lifecycle onto the service. Scoping: `docs/Slice-7h-scoping.md` (planning only; verified against `74559cfa`).
 - **7g OAuth follow-up (deferred)**: persisted client authorization challenge (pass 6 of `docs/Slice-7g-scoping.md`): main-owned callback/token exchange with no renderer window.
 - **7i**: built-in browser / page DOM onto the service (flagged as the riskiest, most Electron-specific slice — last of the capability moves).
 - **7j**: desktop/HTTP/phone client-boundary integration — the slice that ties 7a-7i together and carries Slice 7's own acceptance test (destroy/reopen the desktop window mid-run, verify HTTP/phone access with the window absent, verify event replay and single ownership). This is also where two gaps already found during 7e/7f get resolved: `local-chat-api/desktop.ts`'s dispatch still requiring a live renderer window, and flag-on parity for image/voice sends and the desktop composer's own send/steer path.
