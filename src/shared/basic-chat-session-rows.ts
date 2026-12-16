@@ -103,8 +103,16 @@ export class BasicChatSessionRows implements BasicChatStorage {
     const snapshot = await this.rows.readSnapshot(sessionId)
     if (snapshot && snapshot.revision !== context.revision) throw new Error('Session changed while reading')
     const stored = new Map(snapshot?.rows.messages.map((row) => [row.messageId, row.message]))
+    // The snapshot carries message rows in IndexedDB primary-key (UUID) order, so
+    // `stored` iteration is not chronological. Order the runs by the session's
+    // causal path instead, which is the conversation order readers expect.
+    const pathRank = new Map((context.pathMessageIds ?? []).map((id, index) => [id, index]))
+    const orderedReplies = [...stored.entries()].sort(
+      ([left], [right]) =>
+        (pathRank.get(left) ?? Number.MAX_SAFE_INTEGER) - (pathRank.get(right) ?? Number.MAX_SAFE_INTEGER)
+    )
     const runs: BasicChatRun[] = []
-    for (const reply of stored.values()) {
+    for (const [, reply] of orderedReplies) {
       const run = reply.basicChatRun
       if (!run) continue
       const user = stored.get(run.userId)

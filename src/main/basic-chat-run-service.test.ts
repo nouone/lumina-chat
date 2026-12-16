@@ -1604,8 +1604,7 @@ describe('main-host work-mode tool loop', () => {
 })
 
 describe('approval resume hardening', () => {
-  // Skipped: the queued message is ordered ahead of the resumed turn (runs[0] gets 'Second reply.'), reproduced 5/5.
-  it.skip('keeps a message queued during approval execution behind the resumed turn', async () => {
+  it('keeps a message queued during approval execution behind the resumed turn', async () => {
     const executing = gate()
     const { service, session, store, calls, executeTool } = await setupWorkMode({
       executeTool: async () => {
