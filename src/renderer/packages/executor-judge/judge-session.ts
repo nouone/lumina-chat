@@ -45,8 +45,8 @@ import { settingsStore } from '@/stores/settingsStore'
 import { classifyJudgeRunCommand } from './command-policy'
 import { buildRunCommandTool } from '@/packages/model-calls/toolsets/run-command'
 import { buildJudgeToolset } from './judge-tools'
+import { convertToModelMessages as rendererConvertToModelMessages } from '@/packages/model-calls/message-utils'
 import {
-  EJ_MAX_CYCLES_DEFAULT,
   type EjPorts,
   type EjRoleTiming,
   type EjRunRecord,
@@ -54,6 +54,14 @@ import {
   normalizeMaxCycles,
   runExecutorJudge,
 } from './orchestrator'
+import { buildJudgeSystemPrompt } from '@shared/executor-judge/prompt'
+import {
+  buildRunLabel,
+  resolveJudgeSelection,
+  resolveSessionMaxCycles,
+} from '@shared/executor-judge/selection'
+
+export { buildJudgeSystemPrompt, resolveJudgeSelection, resolveSessionMaxCycles }
 
 export type { ExecutorJudgeMode }
 
@@ -144,32 +152,6 @@ export interface JudgeRuntimeDeps {
  * Uniqueness: a time fragment plus the per-controller run counter, so a new run
  * never resumes a previous run's parked snapshot under the same identity.
  */
-export function buildRunLabel(runCounter: number): string {
-  const time = Date.now().toString(36).slice(-4)
-  const seq = (runCounter % 1296).toString(36).padStart(2, '0')
-  return `ej${time}${seq}`
-}
-
-/**
- * Judge system prompt. Verdict summary/issue strings are user-facing UI text,
- * so they must be written in the language the user selected in Settings
- * (native name), defaulting to English, regardless of the conversation or
- * task language.
- */
-export function buildJudgeSystemPrompt(languageName?: string): string {
-  const language = languageName?.trim() || 'English'
-  return `You are a strict, read-only code reviewer (the "Judge") in an Executor-Judge review loop.
-Verify the Executor's claims against the repository using your read-only tools where possible.
-Check correctness, completeness, and that every requirement of the task is actually satisfied.
-Report findings, not retellings: never restate the Executor's implementation report as your own findings; every issue must be a concrete defect, gap or risk you identified, or explicitly attributed to the Executor's claims.
-Classify every finding by severity: Critical (security vulnerabilities, data loss, crashes), Major (functional defects, resource leaks, unmet requirements, regressions), Minor (maintainability issues and noncritical inconsistencies), Informational (inaccurate line numbers, documentation discrepancies, test-count differences). Only Critical and Major findings block approval or trigger a correction cycle; report Minor and Informational findings in the verdict's "notes" without blocking.
-Prioritize executable tests, the actual implementation behavior, and the acceptance criteria over report formatting: do not repeatedly audit the Executor's report wording or reconstruct test counts from source declarations; run or inspect the tests themselves.
-Distinguish a failed verification (a tool ran and its result contradicts a claim) from an unavailable verification (no tool, or every retrieval fails or is denied); only the latter forces the unverified verdict.
-Keep what you verified yourself separate from claims that rest only on the Executor's report, and lead with a verdict summary of at most 50 words.
-A pass requires successful independent evidence retrieval: at least one of your tool calls must have retrieved evidence that supports the verdict, and the verdict's evidence must cite it. Tool availability alone does not qualify; when verification tools are unavailable or every retrieval fails or is denied, answer the unverified verdict instead of pass.
-Write every user-facing string in your verdict (the pass summary and each issue) in ${language}, the user's selected interface language, regardless of the language of the task or the Executor's output.
-You cannot modify anything. Respond with ONLY the JSON verdict described in the task.`
-}
 
 /** The user's selected interface language for Judge verdict text; defaults to English. */
 function resolveUiLanguageName(): string {
@@ -181,21 +163,6 @@ function resolveUiLanguageName(): string {
 }
 
 const DEFAULT_MODE: ExecutorJudgeMode = 'supervised'
-
-export function resolveJudgeSelection(settings: SessionSettings | undefined): {
-  provider: string | undefined
-  modelId: string | undefined
-} {
-  const judge = settings?.executorJudge
-  return {
-    provider: judge?.judgeProvider || settings?.provider,
-    modelId: judge?.judgeModelId || settings?.modelId,
-  }
-}
-
-export function resolveSessionMaxCycles(settings: SessionSettings | undefined): number {
-  return normalizeMaxCycles(settings?.executorJudge?.maxCycles ?? EJ_MAX_CYCLES_DEFAULT)
-}
 
 /**
  * The Judge model's registry entry, from the same sources buildJudgeLabel
@@ -495,6 +462,7 @@ export class JudgeSessionController {
       // own empty options, so the roles' reasoning settings stay independent.
       ...(judge.providerOptions ? { judgeProviderOptions: judge.providerOptions } : {}),
       systemPrompt: { executor: '', judge: buildJudgeSystemPrompt(languageName) },
+      convertMessages: (messages, options) => rendererConvertToModelMessages(messages, options),
       languageName,
       maxCycles,
       signal: controller.signal,

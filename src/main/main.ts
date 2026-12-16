@@ -100,7 +100,7 @@ import { registerBasicChatRunHandlers } from './basic-chat-run-ipc'
 import { registerDesktopSettingsHandlers, registerGenericStoreHandlers } from './desktop-settings-ipc'
 import { registerRunCheckpointHandlers } from './run-checkpoints'
 import { assertDesktopToolPathAllowed } from './desktop-tool-protected-paths'
-import { checkFsSearchBoundary } from './fs-search-boundary'
+import { checkFsReadBoundary, checkFsSearchBoundary } from './fs-search-boundary'
 import { runRipgrepSearch } from './ripgrep-search'
 import { cleanupSandboxResources, registerSandboxHandlers } from './sandbox'
 import { registerTerminalHandlers } from './terminal'
@@ -1280,9 +1280,17 @@ function truncateFsLine(line: string) {
   return line.length > FS_MAX_LINE_LENGTH ? `${line.slice(0, FS_MAX_LINE_LENGTH - 3)}...` : line
 }
 
-ipcMain.handle('fs:read', async (_event, params: { filePath: string; offset?: number; limit?: number }) => {
+ipcMain.handle(
+  'fs:read',
+  async (_event, params: { filePath: string; offset?: number; limit?: number; boundaryRoots?: string[] }) => {
   try {
-    const resolved = path.resolve(params.filePath)
+    let resolved = path.resolve(params.filePath)
+    if (params.boundaryRoots !== undefined) {
+      // Judge reviews pass boundaryRoots (possibly empty: empty denies everything).
+      const boundary = checkFsReadBoundary(resolved, params.boundaryRoots)
+      if (!boundary.ok) return { success: false, error: boundary.error }
+      resolved = boundary.canonicalDir
+    }
     assertDesktopToolPathAllowed(resolved, () => app.getPath('userData'))
     const stat = await fs.promises.stat(resolved)
     if (!stat.isFile()) {
@@ -1309,7 +1317,8 @@ ipcMain.handle('fs:read', async (_event, params: { filePath: string; offset?: nu
   } catch (error) {
     return { success: false, error: error instanceof Error ? error.message : String(error) }
   }
-})
+  }
+)
 
 // Same read-only trust level as fs:read; the renderer downscales before anything is
 // stored or sent, so the cap only guards against reading a huge file into memory.

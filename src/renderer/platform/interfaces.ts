@@ -197,7 +197,7 @@ export interface Platform extends Storage {
   parseFileLocally(file: File): Promise<{ key?: string; isSupported: boolean; errorCode?: string }>
   getLocalFilePath(file: File): string
   readLocalFileContent?(filePath: string): Promise<string | null>
-  fsRead?(params: { filePath: string; offset?: number; limit?: number }): Promise<{
+  fsRead?(params: { filePath: string; offset?: number; limit?: number; boundaryRoots?: string[] }): Promise<{
     success: boolean
     content?: string
     startLine?: number

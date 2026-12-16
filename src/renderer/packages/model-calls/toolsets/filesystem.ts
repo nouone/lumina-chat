@@ -242,6 +242,7 @@ function buildBoundedFilesystemReadTool(context: FilesystemContext): ToolSet[str
         filePath,
         ...(readInput?.offset ? { offset: readInput.offset } : {}),
         ...(readInput?.limit ? { limit: readInput.limit } : {}),
+        ...(context.boundary ? { boundaryRoots: context.boundary.roots } : {}),
       })
     },
     toModelOutput: toTextModelOutput(contentOrErrorText),

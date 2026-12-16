@@ -103,7 +103,7 @@ const VERIFICATION_EXECUTABLES = new Set([
   'eslint',
 ])
 
-const PACKAGE_MANAGER_SUBCOMMANDS = new Set(['test', 'run', 'install', 'ci'])
+const PACKAGE_MANAGER_SUBCOMMANDS = new Set(['test', 'run'])
 
 const NPX_VERIFICATION_TOOLS = new Set(['tsc', 'vitest', 'jest', 'eslint', 'mocha'])
 
@@ -307,7 +307,8 @@ export function classifyRunCommandReadOnly(command: string, _workdir?: string): 
  * command are allowed (`pnpm test; npx tsc --noEmit`).
  */
 export function classifyJudgeRunCommand(command: string, _workdir?: string): CommandClassification {
-  return classifyVerificationCommand(command, false)
+  // Local-only verification shape: no install/ci, no local git writes.
+  return classifyVerificationCommand(command, true, false)
 }
 
 /**
@@ -318,7 +319,7 @@ export function classifyJudgeRunCommand(command: string, _workdir?: string): Com
  * Never `push`, `fetch`, `pull`, `remote`, `clone` or `config`-writes.
  */
 export function classifyLocalRunCommand(command: string, _workdir?: string): CommandClassification {
-  return classifyVerificationCommand(command, true)
+  return classifyVerificationCommand(command, true, true)
 }
 
 /**
@@ -346,7 +347,7 @@ export function classifyVitestRunCommand(command: string): CommandClassification
   return { allowed: true }
 }
 
-function classifyVerificationCommand(command: string, local: boolean): CommandClassification {
+function classifyVerificationCommand(command: string, local: boolean, localGitWrites = true): CommandClassification {
   const denied = assertNoDeniedSyntax(command)
   if (denied) return { allowed: false, reason: `Denied syntax: ${denied}.` }
 
@@ -368,7 +369,7 @@ function classifyVerificationCommand(command: string, local: boolean): CommandCl
       if (READ_ONLY_CMDLETS.has(analysis.commandName)) {
         if (analysis.commandName === 'git') {
           const sub = analysis.arguments[0]?.toLowerCase()
-          const localWrite = local && (sub === 'add' || sub === 'commit')
+          const localWrite = local && localGitWrites && (sub === 'add' || sub === 'commit')
           const gitDenied = localWrite ? null : classifyGit(analysis.arguments)
           if (gitDenied) return { allowed: false, reason: `Denied: ${gitDenied}.` }
         }
@@ -379,7 +380,7 @@ function classifyVerificationCommand(command: string, local: boolean): CommandCl
         if (!isVerificationUsage(analysis.commandName, analysis.arguments, local)) {
           return {
             allowed: false,
-            reason: `"${analysis.commandName}" is only allowed for verification usage (test, run, install, ci, or a test/typecheck/lint tool); watcher flags are denied.`,
+            reason: `"${analysis.commandName}" is only allowed for verification usage (test, run, exec, or a test/typecheck/lint tool); install/ci and watcher flags are denied.`,
           }
         }
         first = false

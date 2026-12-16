@@ -2,28 +2,23 @@ import { lstatSync, realpathSync } from 'node:fs'
 import path from 'node:path'
 
 /**
- * Authoritative workspace boundary for Judge file searches, enforced in the main
- * process right before ripgrep runs (renderer-side lexical checks are advisory).
+ * Authoritative workspace boundary for Judge file reads and searches,
+ * enforced in the main process right before the filesystem access.
  *
- * The renderer cannot resolve symlinks/junctions, so a Judge search root could
- * textually sit inside the workspace while actually addressing (or descending
- * through) a reparse point that escapes it: OneDrive folders, cloud-only
- * placeholder trees, recycle-bin junctions, unrelated profile directories. This
- * check therefore:
- *
- * 1. resolves the requested directory with `realpathSync.native` (so `..`,
- *    symlinks and junctions are all collapsed to where they really point),
- * 2. requires containment in a realpath'd authorized root, rejecting filesystem
- *    roots as roots,
- * 3. walks the components between root and target with `lstatSync` and refuses
- *    any reparse point (libuv reports junctions as links on Windows).
- *
- * Cloud-only OneDrive placeholders are reparse points too; a workspace granted
- * OUTSIDE them never reaches them, and a root granted INSIDE OneDrive is the
- * user's explicit choice.
+ * 1. realpathSync.native collapses `..`, symlinks and junctions to the real
+ *    target;
+ * 2. containment in a realpath'd authorized root is required (filesystem
+ *    roots never authorize anything);
+ * 3. every component between root and target is lstat'd and reparse points
+ *    (symlinks/Windows junctions) are refused.
  */
 
 export type FsSearchBoundaryResult = { ok: true; canonicalDir: string } | { ok: false; error: string }
+
+interface BoundaryLabels {
+  kind: 'search' | 'read'
+  targetName: string
+}
 
 function isFilesystemRoot(candidate: string): boolean {
   const root = path.parse(candidate).root
@@ -46,18 +41,20 @@ function canonicalize(value: string): string | null {
   }
 }
 
-export function checkFsSearchBoundary(dirPath: string, roots: readonly string[]): FsSearchBoundaryResult {
+function checkBoundary(targetPath: string, roots: readonly string[], labels: BoundaryLabels): FsSearchBoundaryResult {
+  const noun = labels.kind === 'search' ? 'file search' : 'file read'
   if (!roots.length)
-    return { ok: false, error: 'No workspace is authorized for Judge review; file search is disabled.' }
-  if (typeof dirPath !== 'string' || !dirPath.trim()) return { ok: false, error: 'A filesystem path is required.' }
-  if (!path.isAbsolute(dirPath)) return { ok: false, error: `Search path must be absolute: ${dirPath}` }
-  if (isFilesystemRoot(path.resolve(dirPath))) return { ok: false, error: 'Refusing to search a filesystem root.' }
+    return { ok: false, error: `No workspace is authorized for Judge review; ${noun} is disabled.` }
+  if (typeof targetPath !== 'string' || !targetPath.trim()) return { ok: false, error: 'A filesystem path is required.' }
+  if (!path.isAbsolute(targetPath))
+    return { ok: false, error: `${labels.targetName} path must be absolute: ${targetPath}` }
+  if (isFilesystemRoot(path.resolve(targetPath)))
+    return { ok: false, error: `Refusing to ${labels.kind} a filesystem root.` }
 
-  const canonicalDir = canonicalize(dirPath)
+  const canonicalDir = canonicalize(targetPath)
   if (!canonicalDir)
-    return { ok: false, error: `Search path does not exist or cannot be resolved: ${dirPath}` }
+    return { ok: false, error: `${labels.targetName} path does not exist or cannot be resolved: ${targetPath}` }
 
-  // Longest matching canonical root wins when roots nest.
   let bestRoot: string | null = null
   for (const root of roots) {
     const canonicalRoot = canonicalize(root)
@@ -66,11 +63,9 @@ export function checkFsSearchBoundary(dirPath: string, roots: readonly string[])
       bestRoot = canonicalRoot
     }
   }
-  if (!bestRoot) return { ok: false, error: `Search path is outside the authorized workspace: ${dirPath}` }
+  if (!bestRoot)
+    return { ok: false, error: `${labels.targetName} path is outside the authorized workspace: ${targetPath}` }
 
-  // Component walk: refuse reparse points (symlinks or Windows junctions) between
-  // the authorized root and the target. realpath already resolved them above, so
-  // this guards any resolution the platform did not fully apply.
   const relative = path.relative(bestRoot, canonicalDir)
   if (relative !== '') {
     let current = bestRoot
@@ -80,7 +75,7 @@ export function checkFsSearchBoundary(dirPath: string, roots: readonly string[])
       try {
         stats = lstatSync(current)
       } catch {
-        return { ok: false, error: `Search path component is not accessible: ${current}` }
+        return { ok: false, error: `${labels.targetName} path component is not accessible: ${current}` }
       }
       if (stats.isSymbolicLink())
         return { ok: false, error: `Refusing traversal through a symlink or junction: ${current}` }
@@ -88,4 +83,13 @@ export function checkFsSearchBoundary(dirPath: string, roots: readonly string[])
   }
 
   return { ok: true, canonicalDir }
+}
+
+export function checkFsSearchBoundary(dirPath: string, roots: readonly string[]): FsSearchBoundaryResult {
+  return checkBoundary(dirPath, roots, { kind: 'search', targetName: 'Search' })
+}
+
+/** Realpath + junction-walk boundary for main-side Judge file reads. */
+export function checkFsReadBoundary(filePath: string, roots: readonly string[]): FsSearchBoundaryResult {
+  return checkBoundary(filePath, roots, { kind: 'read', targetName: 'Read' })
 }

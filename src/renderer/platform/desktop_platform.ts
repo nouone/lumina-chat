@@ -385,7 +385,7 @@ export default class DesktopPlatform implements Platform {
     return result.text || null
   }
 
-  async fsRead(params: { filePath: string; offset?: number; limit?: number }) {
+  async fsRead(params: { filePath: string; offset?: number; limit?: number; boundaryRoots?: string[] }) {
     return this.ipc.invoke('fs:read', params)
   }
 

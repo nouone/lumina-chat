@@ -94,7 +94,10 @@ describe('classifyJudgeRunCommand (two-tier, fail-closed)', () => {
     expect(classifyJudgeRunCommand('yarn test').allowed).toBe(true)
     expect(classifyJudgeRunCommand('npm run typecheck').allowed).toBe(true)
     expect(classifyJudgeRunCommand('pnpm run build').allowed).toBe(true)
-    expect(classifyJudgeRunCommand('npm install').allowed).toBe(true)
+    // 7h decision: Judge verification is local-only in main (no install/ci).
+    expect(classifyJudgeRunCommand('npm install').allowed).toBe(false)
+    expect(classifyJudgeRunCommand('npm ci').allowed).toBe(false)
+    expect(classifyJudgeRunCommand('pnpm install').allowed).toBe(false)
     expect(classifyJudgeRunCommand('npx tsc --noEmit').allowed).toBe(true)
     expect(classifyJudgeRunCommand('npx vitest run').allowed).toBe(true)
     expect(classifyJudgeRunCommand('vitest run src').allowed).toBe(true)
