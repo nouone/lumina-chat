@@ -29,6 +29,9 @@ import {
 } from './sandbox/manager'
 import { executeUserExecCommand } from './skills/user-exec-runner'
 import { assertToolPathAllowed } from './tool-protected-paths'
+import { checkFsReadBoundary, checkFsSearchBoundary } from './fs-search-boundary'
+import { evaluateJudgeMainHostToolPolicy } from './tool-policy'
+import type { SafetyLists } from '@shared/safety-lists'
 
 const READ_MAX_LINES = 2000
 const READ_DEFAULT_LINES = 500
@@ -82,7 +85,7 @@ function editToolResult(result: FileEditResult, filePath: string) {
   return { ...compactFileEditSummary(summary), file_path: filePath }
 }
 
-async function readHostFile(
+export async function readHostFile(
   filePath: string,
   offset: number | undefined,
   limit: number | undefined
@@ -134,7 +137,7 @@ async function listHostDirectory(dirPath: string): Promise<unknown> {
   }
 }
 
-async function searchHostFiles(input: {
+export async function searchHostFiles(input: {
   dirPath: string
   pattern: string
   regex?: boolean
@@ -431,6 +434,84 @@ async function executeFileTool(input: BasicChatToolExecutionInput): Promise<unkn
     default:
       throw new Error(`Tool "${input.toolName}" is not available`)
   }
+}
+
+export type JudgeHostToolResult =
+  | { status: 'allowed'; result: unknown }
+  | { status: 'denied'; error: string }
+
+function resolveJudgePath(roots: readonly string[], target: string): string {
+  if (path.isAbsolute(target) || target.startsWith('/')) return path.resolve(target)
+  return path.resolve(roots[0], target)
+}
+
+/**
+ * Slice 7h: read-only Judge inner call. Boundary, classification and policy
+ * are enforced here against durable roots; there is no approval route and the
+ * result is either an allowed read result or a denial string for the program.
+ */
+export async function executeJudgeHostTool(
+  input: BasicChatToolExecutionInput,
+  judge: { roots: string[]; safety: SafetyLists }
+): Promise<JudgeHostToolResult> {
+  if (input.toolName !== 'read_file' && input.toolName !== 'search_files' && input.toolName !== 'run_command') {
+    return { status: 'denied', error: `Tool "${input.toolName}" is not available to the Judge.` }
+  }
+  const policy = evaluateJudgeMainHostToolPolicy({
+    toolName: input.toolName,
+    args: input.args,
+    safety: judge.safety,
+  })
+  if (policy.outcome === 'denied') {
+    return { status: 'denied', error: policy.reason ?? 'The Judge call was denied by policy.' }
+  }
+  if (input.toolName === 'run_command') {
+    const command = typeof input.args.command === 'string' ? input.args.command : ''
+    if (!command.trim()) return { status: 'denied', error: 'command must not be empty' }
+    const roots = judge.roots.filter((root) => typeof root === 'string' && root.trim().length > 0)
+    if (!roots.length) {
+      return { status: 'denied', error: 'No workspace is authorized for Judge review; run_command is disabled.' }
+    }
+    const requested = typeof input.args.workdir === 'string' && input.args.workdir.trim() ? input.args.workdir : undefined
+    const target = requested ? resolveJudgePath(roots, requested) : roots[0]
+    const boundary = checkFsSearchBoundary(target, roots)
+    if (!boundary.ok) return { status: 'denied', error: boundary.error }
+    const result = await executeRunCommand({
+      ...input,
+      args: { ...input.args, command, workdir: boundary.canonicalDir },
+      workingDirectory: boundary.canonicalDir,
+      workingDirectories: [boundary.canonicalDir],
+      approvalMode: 'full_access',
+    })
+    return { status: 'allowed', result }
+  }
+  if (!judge.roots.some((root) => typeof root === 'string' && root.trim().length > 0)) {
+    return {
+      status: 'denied',
+      error: `No workspace is authorized for Judge review; ${input.toolName === 'read_file' ? 'file read' : 'file search'} is disabled.`,
+    }
+  }
+  if (input.toolName === 'read_file') {
+    const filePath = typeof input.args.file_path === 'string' ? input.args.file_path : ''
+    if (!filePath.trim()) return { status: 'denied', error: 'file_path must be a non-empty string.' }
+    const resolved = resolveJudgePath(judge.roots, filePath)
+    const boundary = checkFsReadBoundary(resolved, judge.roots)
+    if (!boundary.ok) return { status: 'denied', error: boundary.error }
+    const offset = typeof input.args.offset === 'number' ? input.args.offset : undefined
+    const limit = typeof input.args.limit === 'number' ? input.args.limit : undefined
+    const result = await readHostFile(boundary.canonicalDir, offset, limit)
+    return { status: 'allowed', result }
+  }
+  const dirPath = typeof input.args.path === 'string' ? input.args.path : ''
+  const query = typeof input.args.query === 'string' ? input.args.query : ''
+  if (!dirPath.trim()) return { status: 'denied', error: 'path must be a non-empty string.' }
+  const resolved = resolveJudgePath(judge.roots, dirPath)
+  const boundary = checkFsSearchBoundary(resolved, judge.roots)
+  if (!boundary.ok) return { status: 'denied', error: boundary.error }
+  const regex = typeof input.args.regex === 'boolean' ? input.args.regex : undefined
+  const include = typeof input.args.include === 'string' ? input.args.include : undefined
+  const result = await searchHostFiles({ dirPath: boundary.canonicalDir, pattern: query, regex, include })
+  return { status: 'allowed', result }
 }
 
 export interface MainHostToolExecutorOptions {

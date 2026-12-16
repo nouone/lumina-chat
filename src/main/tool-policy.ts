@@ -2,6 +2,7 @@ import { isMcpToolName } from '@shared/main-host-tools'
 import type { SafetyLists } from '@shared/safety-lists'
 import type { ToolActionClass } from '@shared/tool-admission'
 import {
+  classifyJudgeRunCommand,
   classifyRunCommandReadOnly,
   evaluateToolCallPolicy,
   mentionsProtectedToolResource,
@@ -76,6 +77,30 @@ export function evaluateMainHostToolPolicy(input: {
  * approval mode. The protected-resource, forbidden-effect, blocked-site and
  * taint checks apply in every mode.
  */
+export function evaluateJudgeMainHostToolPolicy(input: {
+  toolName: string
+  args: Record<string, unknown>
+  safety: SafetyLists
+}): ToolPolicyDecision {
+  const judgeAction =
+    input.toolName === 'run_command'
+      ? typeof input.args.command === 'string' && classifyJudgeRunCommand(input.args.command).allowed
+        ? ('read' as const)
+        : ('unverifiable' as const)
+      : classifyMainHostToolAction(input.toolName, input.args)
+  return evaluateToolCallPolicy({
+    toolName: input.toolName,
+    args: input.args,
+    ...(judgeAction === undefined ? {} : { actionClass: judgeAction }),
+    ...(isMcpToolName(input.toolName) ? { unclassified: true } : {}),
+    safety: input.safety,
+    tainted: false,
+    unattended: false,
+    judge: true,
+    approved: true,
+  })
+}
+
 export function evaluateMainHostToolAdmission(input: {
   toolName: string
   args: Record<string, unknown>
