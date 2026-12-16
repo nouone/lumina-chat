@@ -1471,6 +1471,140 @@ describe('main-host work-mode tool loop', () => {
   })
 })
 
+describe('approval resume hardening', () => {
+  it('keeps a message queued during approval execution behind the resumed turn', async () => {
+    const executing = gate()
+    const { service, session, store, calls, executeTool } = await setupWorkMode({
+      executeTool: async () => {
+        await executing.promise
+        return { success: true, exitCode: 0, stdout: 'ok', stderr: '' }
+      },
+      script: [
+        [toolCallPart('call-1', 'run_command', { command: 'git commit -m x' }), toolFinish()],
+        [text('Resumed reply.')],
+        [text('Second reply.')],
+      ],
+    })
+    await service.send(command(session.id))
+    await vi.waitFor(async () => expect(await store.readApprovalRequests!(session.id)).toHaveLength(1))
+    const request = (await store.readApprovalRequests!(session.id))[0]
+    const answering = service.answerApproval({
+      sessionId: session.id,
+      requestId: request.requestId,
+      decision: 'approve',
+      clientId: 'client-a',
+    })
+    await vi.waitFor(() => expect(executeTool).toHaveBeenCalledOnce())
+    const queued = await service.send({ ...command(session.id), text: 'Next message' })
+    expect(queued).toMatchObject({ status: 'queued' })
+    executing.resolve()
+    expect((await answering).status).toBe('approved')
+    await vi.waitFor(async () => {
+      const runs = (await service.read(session.id))?.runs ?? []
+      expect(runs).toHaveLength(2)
+      expect(runs.every((run) => run.status === 'completed')).toBe(true)
+    })
+    const runs = (await service.read(session.id))?.runs ?? []
+    const replyText = (run: (typeof runs)[number]) =>
+      run.reply.contentParts.filter((part) => part.type === 'text').map((part) => part.text).join('')
+    expect(replyText(runs[0])).toContain('Resumed reply.')
+    expect(replyText(runs[1])).toContain('Second reply.')
+    expect(calls).toHaveLength(3)
+    // The resumed prompt (with the tool result) is the first after the answer, not the new message.
+    expect(calls[1]).toEqual(expect.arrayContaining([expect.objectContaining({ role: 'tool' })]))
+  })
+
+  it('resumes once when two paused calls of one batch are answered concurrently', async () => {
+    const { service, session, store, calls } = await setupWorkMode({
+      executeTool: async () => ({ success: true, exitCode: 0, stdout: 'ok', stderr: '' }),
+      script: [
+        [
+          toolCallPart('call-1', 'run_command', { command: 'git commit -m a' }),
+          toolCallPart('call-2', 'run_command', { command: 'git commit -m b' }),
+          toolFinish(),
+        ],
+        [text('Done.')],
+      ],
+    })
+    const sent = await service.send(command(session.id))
+    if (!('user' in sent)) throw new Error('Expected admission')
+    await vi.waitFor(async () => expect(await store.readApprovalRequests!(session.id)).toHaveLength(2))
+    const requests = await store.readApprovalRequests!(session.id)
+    const answers = await Promise.all(
+      requests.map((request) =>
+        service.answerApproval({ sessionId: session.id, requestId: request.requestId, decision: 'approve', clientId: 'client-a' })
+      )
+    )
+    expect(answers.map((answer) => answer.status)).toEqual(['approved', 'approved'])
+    await vi.waitFor(async () => expect((await service.read(session.id))?.runs[0].status).toBe('completed'))
+    await new Promise((resolveWait) => setTimeout(resolveWait, 50))
+    expect(calls).toHaveLength(2)
+    const read = await store.read(session.id)
+    const reply = read?.messages.find((message) => message.id === sent.reply.id)
+    expect(reply?.contentParts.filter((part) => part.type === 'text')).toEqual([
+      expect.objectContaining({ text: 'Done.' }),
+    ])
+    expect(reply?.generating).toBe(false)
+  })
+
+  it('projects a visible error and reports it when the resumed turn cannot start', async () => {
+    const { service, session, store, resolveProvider, report } = await setupWorkMode({
+      script: [
+        [toolCallPart('call-1', 'run_command', { command: 'git commit -m x' }), toolFinish()],
+        [text('Done.')],
+      ],
+    })
+    const sent = await service.send(command(session.id))
+    if (!('user' in sent)) throw new Error('Expected admission')
+    await vi.waitFor(async () => expect(await store.readApprovalRequests!(session.id)).toHaveLength(1))
+    const request = (await store.readApprovalRequests!(session.id))[0]
+    resolveProvider.mockRejectedValueOnce(new Error('Model unavailable'))
+    const answer = await service.answerApproval({
+      sessionId: session.id,
+      requestId: request.requestId,
+      decision: 'approve',
+      clientId: 'client-a',
+    })
+    expect(answer.status).toBe('approved')
+    await vi.waitFor(async () => {
+      const reply = (await service.read(session.id))?.runs.find((run) => run.id === sent.id)?.reply
+      expect(reply?.error).toBe('The reply could not be resumed. Send a message to continue.')
+      expect(reply?.generating).toBe(false)
+      expect(reply?.basicChatRun?.status).toBe('failed')
+    })
+    expect(report).toHaveBeenCalledWith(expect.objectContaining({ message: 'Model unavailable' }))
+  })
+
+  it('projects a visible error when the only paused part has no pending approval left', async () => {
+    const { service, session, store, report } = await setupWorkMode({
+      script: [
+        [toolCallPart('call-1', 'run_command', { command: 'git commit -m x' }), toolFinish()],
+        [text('Done.')],
+      ],
+    })
+    const sent = await service.send(command(session.id))
+    if (!('user' in sent)) throw new Error('Expected admission')
+    await vi.waitFor(async () => expect(await store.readApprovalRequests!(session.id)).toHaveLength(1))
+    // An orphan paused part with no durable request must not turn into a silent wait.
+    await store.updateMessage!(session.id, sent.reply.id, (current) => ({
+      ...current!,
+      contentParts: [
+        ...current!.contentParts,
+        { type: 'tool-call', state: 'paused', toolCallId: 'ghost', toolName: 'run_command', args: {}, stepIndex: 9 } as never,
+      ],
+    }))
+    const request = (await store.readApprovalRequests!(session.id))[0]
+    await service.answerApproval({ sessionId: session.id, requestId: request.requestId, decision: 'approve', clientId: 'client-a' })
+    await vi.waitFor(async () => {
+      const reply = (await service.read(session.id))?.runs.find((run) => run.id === sent.id)?.reply
+      expect(reply?.error).toBe('The paused tool call has no pending approval. Send a message to continue.')
+      expect(reply?.generating).toBe(false)
+      expect(reply?.basicChatRun?.status).toBe('failed')
+    })
+    expect(report).toHaveBeenCalledWith(expect.objectContaining({ message: 'The paused tool call has no pending approval.' }))
+  })
+})
+
 function gate() {
   let resolve!: () => void
   const promise = new Promise<void>((done) => {

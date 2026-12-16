@@ -1239,6 +1239,9 @@ export class BasicChatRunService {
     const settled = await this.findApprovalRequest(command.sessionId, command.requestId)
     if (settled && settled.status !== 'pending') return { status: 'conflict', request: settled }
     return withSessionGenerationLock(command.sessionId, async () => {
+      // Reserve the resumed turn's queue slot immediately: any delivery that
+      // queues while the reviewed tool executes must land behind the resume.
+      this.scheduleResume(command.sessionId)
       const now = this.approvalNow()
       const read = await this.readSession(command.sessionId)
       if (!read) throw new Error('Chat session does not exist')
@@ -2482,28 +2485,132 @@ export class BasicChatRunService {
     return [{ type: 'text', text }, ...images]
   }
 
+  /**
+   * Reserves the resumed turn's place in the session lock queue while the
+   * approval answer still holds the lock, before any other waiter (a queue
+   * drain for a message sent during a slow approved command) can queue. The
+   * reserved task only runs after the answer task finishes (result projected),
+   * and `mark` must be called before the answer returns or the task is a no-op.
+   */
+  private readonly resumePlans = new Map<string, { replyMessageId?: string }>()
+
+  /** Starts an approval answer's lock hold; the answer marks the plan to resume. */
+  private scheduleResume(sessionId: string): void {
+    const plan: { replyMessageId?: string } = {}
+    this.resumePlans.set(sessionId, plan)
+    void withSessionGenerationLock(sessionId, async () => {
+      if (this.resumePlans.get(sessionId) === plan) this.resumePlans.delete(sessionId)
+      const replyMessageId = plan.replyMessageId
+      if (!replyMessageId) return
+      try {
+        await this.runResumedTurn(sessionId, replyMessageId)
+      } catch (error) {
+        await this.projectResumeFailure(sessionId, replyMessageId, error)
+      }
+    })
+  }
+
+  /** Marks the answer's reserved resume; a no-op when the answer does not resume. */
   private resumeAfterApproval(sessionId: string, replyMessageId: string): void {
-    // Queued behind the answer's own lock hold: the answer command returns as
-    // soon as the decision/execution is settled, and the resumed provider turn
-    // continues in a fresh lock acquisition that keeps queued deliveries behind it.
-    void withSessionGenerationLock(sessionId, () => this.runResumedTurn(sessionId, replyMessageId)).catch(
-      (error: unknown) => this.reportError(error)
-    )
+    const plan = this.resumePlans.get(sessionId)
+    if (plan) {
+      plan.replyMessageId = replyMessageId
+      return
+    }
+    // No answer lock hold owns a reserved task (not reachable from the approval paths).
+    this.scheduleResume(sessionId)
+    this.resumePlans.get(sessionId)!.replyMessageId = replyMessageId
+  }
+
+  /**
+   * Visible terminal state for a paused reply whose continuation could not
+   * run: the reply stops generating with an error and the failure is reported.
+   */
+  private async projectResumeFailure(
+    sessionId: string,
+    replyMessageId: string,
+    error: unknown,
+    message?: string
+  ): Promise<void> {
+    const reason = message ?? 'The reply could not be resumed. Send a message to continue.'
+    this.reportError(error instanceof Error ? error : new Error(reason))
+    try {
+      await this.updateReplyMessage(sessionId, replyMessageId, (current) => ({
+        ...current,
+        generating: false,
+        finishReason: 'error',
+        error: reason,
+        status: [],
+        ...(current.basicChatRun ? { basicChatRun: { ...current.basicChatRun, status: 'failed' as const } } : {}),
+      }))
+    } catch (projectionError) {
+      this.reportError(projectionError)
+    }
   }
 
   private async runResumedTurn(sessionId: string, replyMessageId: string): Promise<void> {
     const read = await this.readSession(sessionId)
-    if (!read) return
+    if (!read) {
+      await this.projectResumeFailure(
+        sessionId,
+        replyMessageId,
+        new Error('Chat session no longer exists.'),
+        'The chat session no longer exists.'
+      )
+      return
+    }
     const reply = read.messages.find((candidate) => candidate.id === replyMessageId)
-    if (!reply) return
+    if (!reply) {
+      await this.projectResumeFailure(
+        sessionId,
+        replyMessageId,
+        new Error('Paused reply no longer exists.'),
+        'The paused reply no longer exists.'
+      )
+      return
+    }
     if (reply.contentParts.some((part) => part.type === 'tool-call' && part.state === 'paused')) {
+      // A sibling call of the same step is still awaiting its answer: keep waiting.
+      // Without a pending request the paused part is orphaned and must not stall silently.
+      const pending = (await this.store.readApprovalRequests?.(sessionId))?.some(
+        (request) => request.status === 'pending' && request.replyMessageId === replyMessageId
+      )
+      if (!pending) {
+        await this.projectResumeFailure(
+          sessionId,
+          replyMessageId,
+          new Error('The paused tool call has no pending approval.'),
+          'The paused tool call has no pending approval. Send a message to continue.'
+        )
+        return
+      }
       await this.updateReplyMessage(sessionId, replyMessageId, (current) => this.withWaitingProjection(current))
       return
     }
+    // A duplicate or late resume (for example two answered calls of one paused
+    // batch) must not run the provider again over an already settled reply.
+    const durableStatus = reply.basicChatRun?.status
+    if (durableStatus === 'completed' || durableStatus === 'canceled' || durableStatus === 'failed') return
     const settings = read.settings ?? {}
-    if (!this.mainHostToolsFor(settings)) return
+    if (!this.mainHostToolsFor(settings)) {
+      await this.projectResumeFailure(
+        sessionId,
+        replyMessageId,
+        new Error('Work mode is no longer enabled for this session.'),
+        'Work mode is no longer enabled. Send a message to continue.'
+      )
+      return
+    }
     const run = read.session.runs.find((candidate) => candidate.reply.id === replyMessageId)
-    if (!run) return
+    if (!run) {
+      await this.projectResumeFailure(
+        sessionId,
+        replyMessageId,
+        new Error('The paused run no longer exists.'),
+        'The paused run no longer exists. Send a message to continue.'
+      )
+      return
+    }
     const history = read.messages.filter((message) => message.id !== replyMessageId)
     const provider = await this.resolveProvider(read.session.selection)
     const prompt: ModelMessage[] = this.historyPrompt(history, provider.model.isSupportVision?.() ?? false)
