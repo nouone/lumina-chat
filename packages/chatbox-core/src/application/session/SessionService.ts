@@ -738,8 +738,13 @@ export class SessionService {
     ).delta.header
   }
 
-  async updateMessage(sessionId: string, messageId: string, updater: Updater<Message>): Promise<void> {
-    await this.persistCommand(sessionId, { type: 'update', messageId, updater })
+  async updateMessage(
+    sessionId: string,
+    messageId: string,
+    updater: Updater<Message>,
+    options?: UpdateSessionOptions
+  ): Promise<void> {
+    await this.persistCommand(sessionId, { type: 'update', messageId, updater }, options)
   }
 
   async removeMessage(

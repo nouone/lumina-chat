@@ -29,6 +29,10 @@ function replyRow(run: BasicChatRun): Message {
 }
 
 /** Operates on the same revision-checked rows the regular transcript reads. */
+// Main host owns the generating reply: the renderer's cached copy is not live,
+// so its query bridge must apply these updates instead of preserving the cache.
+const HOST_OWNED_WRITE = { preserveCachedGeneratingMessages: false } as const
+
 export class BasicChatSessionRows implements BasicChatStorage {
   private readonly service: SessionService
 
@@ -152,7 +156,7 @@ export class BasicChatSessionRows implements BasicChatStorage {
         error: run.reply.error,
         ...(run.reply.status !== undefined ? { status: run.reply.status } : {}),
       }
-    })
+    }, HOST_OWNED_WRITE)
   }
 
   /** Fenced settings patch: resolves false when the revision moved since the read. */
@@ -547,7 +551,7 @@ export class BasicChatSessionRows implements BasicChatStorage {
     const bridge = ((current: unknown) => updater(current as Message | undefined)) as Parameters<
       SessionService['updateMessage']
     >[2]
-    await this.service.updateMessage(sessionId, messageId, bridge)
+    await this.service.updateMessage(sessionId, messageId, bridge, HOST_OWNED_WRITE)
   }
 
   async readSessionIds(): Promise<string[]> {
