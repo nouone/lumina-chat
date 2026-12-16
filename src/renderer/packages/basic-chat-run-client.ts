@@ -19,6 +19,13 @@ import {
   type BasicChatSession,
 } from '@shared/basic-chat-runs'
 import type { BasicChatApprovalRequest } from '@shared/basic-chat-approvals'
+import type {
+  BasicChatJudgeAnswerCommand,
+  BasicChatJudgeAnswerOutcome,
+  BasicChatJudgeReview,
+  BasicChatJudgeStartCommand,
+  BasicChatJudgeStartOutcome,
+} from '@shared/basic-chat-judge'
 
 /** The caller owns its draft and presentation. Read returns the current host snapshot after reconnect. */
 export function createBasicChatRunClient(invoke: (channel: string, payload: unknown) => Promise<unknown>) {
@@ -76,6 +83,18 @@ export function createBasicChatRunClient(invoke: (channel: string, payload: unkn
     /** Answers a persisted request; only the request identity and the decision cross the wire. */
     answerApproval(command: BasicChatApprovalAnswerCommand): Promise<BasicChatApprovalAnswerOutcome> {
       return invoke(BASIC_CHAT_RUNS.answerApproval, command) as Promise<BasicChatApprovalAnswerOutcome>
+    },
+    /** Starts a main-host Judge review over a settled reply. */
+    judgeStart(command: BasicChatJudgeStartCommand): Promise<BasicChatJudgeStartOutcome> {
+      return invoke(BASIC_CHAT_RUNS.judgeStart, command) as Promise<BasicChatJudgeStartOutcome>
+    },
+    /** Judge review command (gate answer, pause, resume, cancel, steer). */
+    judgeAnswer(command: BasicChatJudgeAnswerCommand): Promise<BasicChatJudgeAnswerOutcome> {
+      return invoke(BASIC_CHAT_RUNS.judgeAnswer, command) as Promise<BasicChatJudgeAnswerOutcome>
+    },
+    /** Durable Judge review records for a session. */
+    judgeRead(sessionId: string): Promise<BasicChatJudgeReview[]> {
+      return invoke(BASIC_CHAT_RUNS.judgeRead, sessionId) as Promise<BasicChatJudgeReview[]>
     },
   }
 }

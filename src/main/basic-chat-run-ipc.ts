@@ -7,7 +7,7 @@ import {
   basicChatRunMirror,
   basicChatToolProgress,
 } from '@shared/basic-chat-runs'
-import { judgeAnswerIpcSchema, judgeReadSchema } from './basic-chat-judge'
+import { judgeAnswerIpcSchema } from './basic-chat-judge'
 import { BasicChatApprovalDecisionSchema } from '@shared/basic-chat-approvals'
 import { z } from 'zod'
 import type { KeyValueStoragePort } from '@chatbox/core/ports'
@@ -241,7 +241,7 @@ export function registerBasicChatRunHandlers(
           return service.answerApproval({ ...command, clientId: APPROVAL_CLIENT_ID })
         }
         if (operation === 'judgeRead') {
-          return service.judgeRead(judgeReadSchema.parse(raw))
+          return service.judgeRead({ sessionId: approvalSessionIdSchema.parse(raw) })
         }
         if (operation === 'judgeAnswer') {
           const command = judgeAnswerIpcSchema.parse(raw)

@@ -4,6 +4,8 @@ import { IconAlertTriangle, IconCheck, IconChevronDown, IconGavel, IconLoader2 }
 import { type FC, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { getJudgeSessionController } from '@/packages/executor-judge/judge-session'
+import { mainBasicChatClient } from '@/packages/basic-chat-run-client'
+import type { BasicChatJudgeAnswerAction } from '@shared/basic-chat-judge'
 import { ScalableIcon } from '../common/ScalableIcon'
 
 export type MessageExecutorJudgePart = Extract<MessageContentParts[number], { type: 'executor-judge' }>
@@ -124,7 +126,39 @@ export const ExecutorJudgePartUI: FC<ExecutorJudgePartUIProps> = ({ part, sessio
   const { t } = useTranslation()
   const meta = STATUS_META[part.status] ?? STATUS_META.running
   const controller = getJudgeSessionController(sessionId)
+  // Flag on (main-host service): controls send identifiers only to the service.
+  const service = mainBasicChatClient()
+  const [servicePaused, setServicePaused] = useState(false)
   const isActive = part.status === 'running' || part.status === 'awaiting_approval'
+  const sendCommand = (action: BasicChatJudgeAnswerAction) => {
+    if (service && part.reviewId) {
+      if (action === 'pause') setServicePaused(true)
+      if (action === 'resume') setServicePaused(false)
+      void service
+        .judgeAnswer({ sessionId, reviewId: part.reviewId, action })
+        .catch(() => setServicePaused(false))
+      return
+    }
+    switch (action) {
+      case 'approve':
+        controller.approve()
+        break
+      case 'reject':
+        controller.reject()
+        break
+      case 'pause':
+        controller.pause()
+        break
+      case 'resume':
+        controller.resume()
+        break
+      case 'cancel':
+        controller.cancel()
+        break
+      default:
+        break
+    }
+  }
   const findings = part.issues ?? []
   // Detailed findings stay collapsed behind a concise verdict line, except
   // while the run waits for an approval decision: the user needs to see WHY
@@ -283,7 +317,7 @@ export const ExecutorJudgePartUI: FC<ExecutorJudgePartUIProps> = ({ part, sessio
                     size="compact-xs"
                     variant="light"
                     data-testid={`judge-approve-${part.runId}`}
-                    onClick={() => controller.approve()}
+                    onClick={() => sendCommand('approve')}
                   >
                     {t('Approve corrections')}
                   </Button>
@@ -292,7 +326,7 @@ export const ExecutorJudgePartUI: FC<ExecutorJudgePartUIProps> = ({ part, sessio
                     variant="subtle"
                     color="gray"
                     data-testid={`judge-reject-${part.runId}`}
-                    onClick={() => controller.reject()}
+                    onClick={() => sendCommand('reject')}
                   >
                     {t('Stop review')}
                   </Button>
@@ -300,12 +334,12 @@ export const ExecutorJudgePartUI: FC<ExecutorJudgePartUIProps> = ({ part, sessio
               )}
               {part.status === 'running' && (
                 <>
-                  {controller.isPaused ? (
-                    <Button size="compact-xs" variant="subtle" onClick={() => controller.resume()}>
+                  {(service && part.reviewId ? servicePaused : controller.isPaused) ? (
+                    <Button size="compact-xs" variant="subtle" onClick={() => sendCommand('resume')}>
                       {t('Resume')}
                     </Button>
                   ) : (
-                    <Button size="compact-xs" variant="subtle" onClick={() => controller.pause()}>
+                    <Button size="compact-xs" variant="subtle" onClick={() => sendCommand('pause')}>
                       {t('Pause')}
                     </Button>
                   )}
@@ -314,7 +348,7 @@ export const ExecutorJudgePartUI: FC<ExecutorJudgePartUIProps> = ({ part, sessio
                     variant="subtle"
                     color="red"
                     data-testid={`judge-cancel-${part.runId}`}
-                    onClick={() => controller.cancel()}
+                    onClick={() => sendCommand('cancel')}
                   >
                     {t('Cancel')}
                   </Button>

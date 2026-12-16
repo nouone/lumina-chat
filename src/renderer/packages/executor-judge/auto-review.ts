@@ -12,6 +12,7 @@ import { readQueuedWork } from '../queue-projection'
 import { getSessionSettings } from '@/stores/session/session-settings'
 import { isSessionGenerating } from '@/stores/sessionActivityStore'
 import { getJudgeSessionController, type ExecutorJudgeMode } from './judge-session'
+import { mainBasicChatClient } from '@/packages/basic-chat-run-client'
 import { upsertExecutorJudgePart } from './judge-parts'
 import {
   decideAutoReview,
@@ -72,6 +73,15 @@ export async function maybeAutoReviewAfterGeneration(sessionId: string): Promise
     if (inFlightSessions.has(sessionId)) return { triggered: false, reason: 'busy' }
 
     const mode: ExecutorJudgeMode = settings?.executorJudge?.mode === 'autonomous' ? 'autonomous' : 'supervised'
+    // Flag on: the main-host service owns the review lifecycle (durable record,
+    // tools and projection); the renderer only requests the start.
+    const client = mainBasicChatClient()
+    if (client) {
+      const started = await client.judgeStart({ sessionId, replyMessageId: target.reply.id, mode })
+      return started.status === 'started'
+        ? { triggered: true, messageId: target.reply.id, mode }
+        : { triggered: false, reason: 'busy' }
+    }
     reviewedMessages.add(key)
     inFlightSessions.add(sessionId)
     controller.setSessionSettings(settings ?? {})

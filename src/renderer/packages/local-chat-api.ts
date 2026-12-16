@@ -455,6 +455,61 @@ export async function handleLocalChatCall(call: LocalChatCall): Promise<LocalCha
       // carries (text projection keeps them out of the plain text).
       const judge = call.judge!
       const chatId = call.chatId
+      // Flag on: the main-host service owns the review lifecycle and durable
+      // record; the renderer forwards identifiers and actions only.
+      const judgeClient = mainBasicChatClient()
+      if (judgeClient) {
+        const reviews = (await judgeClient.judgeRead(chatId)).filter((review) => review.status !== 'interrupted')
+        const active = [...reviews].reverse().find((review) => review.status === 'running' || review.status === 'awaiting_approval')
+        if (judge.action === 'status') {
+          return {
+            status: 200,
+            body: { running: active?.status === 'running' || active?.status === 'awaiting_approval', paused: active?.paused === true },
+          }
+        }
+        if (judge.action === 'review' || judge.action === 'correct') {
+          if (active) return { status: 409, body: { error: 'A review run is already active.' } }
+          if (judge.action === 'review' && source.header.settings?.executorJudge?.enabled !== true)
+            return { status: 409, body: { error: 'Judge is disabled for this conversation.' } }
+          const page = await sessions.readSessionTranscriptWindow({
+            sessionId: chatId,
+            expectedRevision: source.revision,
+            limit: 50,
+            maxBytes: 2 * 1024 * 1024,
+            origin: 'tail',
+          })
+          const rows = (page?.messages ?? []).map((row) => row.message)
+          const targetIx = call.messageId
+            ? rows.findIndex((row) => row.id === call.messageId && row.role === 'assistant')
+            : rows.findLastIndex((row) => row.role === 'assistant' && !row.generating && !row.error)
+          const target = targetIx >= 0 ? rows[targetIx] : undefined
+          if (!target) return { status: 404, body: { error: 'No assistant reply to review was found.' } }
+          const started = await judgeClient.judgeStart({
+            sessionId: chatId,
+            replyMessageId: target.id,
+            ...(judge.action === 'correct'
+              ? { mode: 'manual', issues: judge.issues ?? [] }
+              : judge.mode
+                ? { mode: judge.mode }
+                : {}),
+          })
+          return started.status === 'started'
+            ? { status: 200, body: { ok: true, reviewId: started.review.reviewId } }
+            : { status: 409, body: { error: started.reason } }
+        }
+        if (!active) return { status: 409, body: { error: 'No review run is active.' } }
+        if (judge.action === 'steer' && !(judge.note ?? '').trim())
+          return { status: 409, body: { error: 'A steering note is required while a review is running.' } }
+        const answered = await judgeClient.judgeAnswer({
+          sessionId: chatId,
+          reviewId: active.reviewId,
+          action: judge.action,
+          ...(judge.note !== undefined ? { note: judge.note } : {}),
+        })
+        return answered.status === 'ok'
+          ? { status: 200, body: { ok: true } }
+          : { status: 409, body: { error: answered.status === 'conflict' ? answered.reason ?? 'Not applicable right now.' : 'Review not found.' } }
+      }
       const { getJudgeSessionController } = await import('@/packages/executor-judge/judge-session')
       const { getSessionSettings } = await import('@/stores/session/session-settings')
       const controller = getJudgeSessionController(chatId)

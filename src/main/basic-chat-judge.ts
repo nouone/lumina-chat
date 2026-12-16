@@ -99,6 +99,7 @@ export function executorJudgePartFromReview(review: BasicChatJudgeReview): Execu
   return {
     type: 'executor-judge',
     runId: review.runId,
+    reviewId: review.reviewId,
     mode: review.mode,
     status,
     cycle: review.cycle,

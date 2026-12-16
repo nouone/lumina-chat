@@ -7,6 +7,7 @@ import {
   basicChatRunMirror,
   basicChatCompactionMirror,
   basicChatApprovalMirror,
+  basicChatJudgeMirror,
   basicChatToolProgress,
   basicChatStorageArgument,
   basicChatStorageReady,
@@ -66,6 +67,7 @@ const electronHandler: ElectronIPC = {
   onBasicChatCompactionMirror: createListener(basicChatCompactionMirror),
   onBasicChatRunMirror: createListener(basicChatRunMirror),
   onBasicChatApprovalMirror: createListener(basicChatApprovalMirror),
+  onBasicChatJudgeMirror: createListener(basicChatJudgeMirror),
   onBasicChatToolProgress: createListener(basicChatToolProgress),
   getPathForFile: (file: File) => webUtils.getPathForFile(file),
   onSystemThemeChange: (callback: () => void) => {

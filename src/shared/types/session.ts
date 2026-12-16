@@ -355,6 +355,8 @@ export const MessageExecutorJudgeTimingSchema = z.object({
 export const MessageExecutorJudgePartSchema = z.object({
   type: z.literal('executor-judge'),
   runId: z.string(),
+  /** Main-host durable review identity, when the part is a service projection. */
+  reviewId: z.string().optional(),
   mode: z.enum(['manual', 'supervised', 'autonomous']),
   status: z.enum([
     'running',

@@ -35,6 +35,10 @@ export interface ElectronIPC {
   onBasicChatRunMirror?: (
     callback: (event: import('./basic-chat-runs').BasicChatRunMirrorEvent) => void
   ) => () => void
+  /** Judge review record created or updated on the main host. */
+  onBasicChatJudgeMirror?: (
+    callback: (event: import('./basic-chat-judge').BasicChatJudgeMirrorEvent) => void
+  ) => () => void
   /** Persisted approval request created or resolved on the main host. */
   onBasicChatApprovalMirror?: (
     callback: (event: import('./basic-chat-runs').BasicChatApprovalMirrorEvent) => void
