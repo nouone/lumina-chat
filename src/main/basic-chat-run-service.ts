@@ -4116,7 +4116,9 @@ export class BasicChatRunService {
           }
           if (!result.skipUpdate || (toolLoopEnabled && result.statusChunk)) {
             run.reply.contentParts = state.contentParts
-            run.reply.usage = state.usage
+            // Each step starts with a fresh state that has no usage yet; keep the
+            // previous step's measurement (lastStepInputTokens) until this one lands.
+            run.reply.usage = state.usage ?? run.reply.usage
             replyStream.push()
             unsaved = true
             // Every save re-sends the whole reply to the window; keep it modest on long runs.
@@ -4201,6 +4203,13 @@ export class BasicChatRunService {
           continue
         }
         idleRetried = false
+        // Persist the step's usage now: the composer's context badge anchors on
+        // usage.lastStepInputTokens, and mid-stream saves are throttled.
+        if (toolLoopEnabled && state.usage?.lastStepInputTokens !== undefined && !signal.aborted) {
+          run.reply.usage = state.usage
+          await this.store.checkpoint(session.id, run)
+          lastCheckpoint = Date.now()
+        }
         if (steer) {
         const lastSteered = steer.consumed[steer.consumed.length - 1]
         if (steer.hasOutput) {
