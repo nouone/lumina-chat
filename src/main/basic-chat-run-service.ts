@@ -69,6 +69,7 @@ import {
   isMcpToolName,
   MAIN_HOST_ATTACHMENT_RAG_READ_TOOLS,
   MAIN_HOST_ATTACHMENT_RAG_TOOLS,
+  MAIN_HOST_DOWNLOAD_TOOLS,
   MAIN_HOST_FILE_READ_TOOLS,
   MAIN_HOST_NETWORK_READ_TOOLS,
   MAIN_HOST_SKILL_READ_TOOLS,
@@ -2264,6 +2265,11 @@ export class BasicChatRunService {
       // RAG service and the session references indexed retrieval-mode attachments.
       if ((MAIN_HOST_ATTACHMENT_RAG_TOOLS as readonly string[]).includes(definition.name)) {
         if (!this.approvals?.attachmentRag || retrievalAttachmentIds.length === 0) continue
+      }
+      // File delivery follows the renderer's code-execution gate: main owns an available
+      // session sandbox. Work mode (agent mode on) is already required above.
+      if ((MAIN_HOST_DOWNLOAD_TOOLS as readonly string[]).includes(definition.name)) {
+        if (!this.approvals?.sandboxCode) continue
       }
       tools[definition.name] = {
         description: definition.description,

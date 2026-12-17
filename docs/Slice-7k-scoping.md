@@ -80,8 +80,45 @@ Tests: `src/main/basic-chat-run-service.test.ts` 73 green — offered when the s
 
 **Dead names confirmed:** `search_uploaded_files` and `read_uploaded_file` exist only as strings in `src/renderer/packages/model-calls/tool-admission.ts:23` (`READ_TOOLS`) and `src/main/tool-policy.ts` (`MAIN_HOST_READ_TOOLS`). No description, schema, builder or executor anywhere in `src`/`packages` (the live file-reading tools are `read_file` and the `@shared/uploaded-file-tools.ts` `readFileSchema`). Nothing to port; they remain harmless policy allow-list entries.
 
+## Pass 4 result — knowledge_base BLOCKED, view_image BLOCKED, create_download DONE
+
+**Tool name correction (open item 1 resolved):** the knowledge-base tool's real name is `knowledge_base`, defined in `src/renderer/packages/model-calls/toolsets/knowledge-base.ts` (name/constants in `src/shared/tools/knowledge-base.ts`). `query_knowledge_base` is only a display label (`src/renderer/packages/tools/index.ts:66`, `ToolCallPartUI.tsx:246`, `shared/work-activity.ts:40`) — never a tool name, so there was nothing to search for under that string.
+
+### knowledge_base: BLOCKED (session binding is renderer-local storage)
+
+The data plane is already main-owned (`src/main/knowledge-base/file-loaders.ts` `searchKnowledgeBase`/`readChunks`, `db.ts`, and the same functions the `kb:*` IPC handlers call), so the executor was portable. The **gate** is not:
+
+- The renderer offers the tool only for the knowledge base attached to the session: `src/renderer/adapters/CurrentGenerationService.ts:227` reads `uiStore.getState().sessionKnowledgeBaseMap[session.id]`, and the same map feeds `tools-builder.ts:358-366` (`knowledgeBase && model.isSupportToolUse('knowledge-base')`).
+- That map lives in the persisted renderer ui-store: `src/renderer/stores/uiStore.ts:112` (state), `:375-392` (add/remove), `:523` (`partialize` includes `sessionKnowledgeBaseMap`), `:531` (`storage: safeStorage`), and `src/renderer/stores/safeStorage.ts:14-49` is `window.localStorage`. It is never mirrored to main: `rg -n "sessionKnowledgeBase|knowledgeBase" -i src/main src/preload` finds only sqlite/kb-service code, no store, no IPC; and `rg -n "knowledgeBase" src/shared/types.ts src/shared/basic-chat-runs.ts` shows no `SessionSettings` field, so durable session settings do not carry it either.
+- The tool description is also per-KB (`describeTool` lists the base's ready file names), so the binding is needed at definition time, not just at execution time.
+- Secondary gap (verified, not the deciding one): the main-host provider view is `Pick<ModelInterface, 'chatStream' | 'paint'> & { isSupportVision?: () => boolean }` (`src/main/basic-chat-run-service.ts:501`), so `isSupportToolUse('knowledge-base')` is unavailable on main.
+- Consequence: porting needs a renderer→main bridge for the per-session knowledge-base binding, which the work rules forbid. Not ported.
+
+### view_image: BLOCKED (no main-side pixel path)
+
+Three independent blockers, all verified:
+
+1. **Delivery.** The renderer's result is `{file_path, image_storage_key, media_type}` and the *pixels* reach the model either inside the tool result (`toModelOutput` → `buildViewImageToolResultContent`, only when `supportsToolResultImages(apiStyle)`) or as a follow-up user message (`injectImagesIntoStepMessages`, wired into `prepareStep`). Main-host results go to the model as JSON only — `toolResultOutput` (`src/main/basic-chat-run-service.ts:471-483`) yields `{type:'json'}` and `mainHostStepMessages` has no image-part or injected-user-message path — so a naive port would hand the model a storage key and no image. `apiStyle` (the media-capability input, `src/shared/tools/view-image.ts:81-88`) is not on main's provider view either.
+2. **Normalization.** The renderer downscales with `getImageBase64AndResize` / `svgToPngBase64` (`src/renderer/packages/pic_utils.ts`, canvas + `fetch`/`File`/`Blob` — DOM only) and always stores `image/webp` under `MODEL_IMAGE_MAX_DIMENSION`/`VIEW_IMAGE_MAX_NORMALIZED_LENGTH`. Main has no canvas; `nativeImage` (used in `src/main/esrgan-upscaler.ts:118,196` and `built-in-browser/controller.ts:258`) encodes only PNG/JPEG and does not rasterize SVG, and `sharp` appears in `package.json` only under `pnpm.onlyBuiltDependencies` (line 373), not as a declared dependency — so it cannot be imported from main. Media type and size parity are therefore unattainable on main.
+3. **Batch/replay bounds.** `createViewImageBatchBudget` (max 8 per step) and `boundToolResultImages` / `injectImagesIntoStepMessages` (`src/shared/tools/view-image-batch.ts`, `view-image-replay.ts`) run through the renderer's per-step `prepareStep`; the main loop has no equivalent hook.
+
+Byte reading itself is not the blocker: `fs:read-image` (`src/main/main.ts:1336`) and `sandbox:read-file-bytes` (`src/main/sandbox/ipc-handlers.ts:345`) are main-side, and the blob store is main-owned (`setStoreBlob`/`getStoreBlob` → `desktopBlobStore`, `src/main/store-node.ts:318-330`), so a future port would need items 1–3 designed, not bridged.
+
+### create_download: DONE
+
+- Shared definition: `src/shared/tools/create-download.ts` — `CREATE_DOWNLOAD_TOOL_NAME`, `CREATE_DOWNLOAD_TOOL_DESCRIPTION`, `createDownloadInputSchema`. `src/renderer/packages/model-calls/toolsets/code-execution.ts` now imports them instead of its inline copies (description/schema text unchanged; `code-execution.test.ts` still green).
+- `src/shared/main-host-tools.ts` — `create_download` added to `MAIN_HOST_TOOL_NAMES` and `mainHostToolDefinitions`; `MAIN_HOST_DOWNLOAD_TOOLS` is the offer-gate set (a write, so it is deliberately absent from every read/taint set).
+- `src/main/main-host-tool-executor.ts` — `MainHostSandboxCodeOptions` seam (`persist?`) plus `executeCreateDownloadTool`: rejects `/__chatbox__/files/` virtual paths with the renderer's exact message, remaps phantom-home paths (`/home/user/x` → `x`, `linuxHost` from `process.platform`) so the copy is always scoped into the sandbox, requires an initialized session sandbox like the renderer, then persists and returns `{downloadable, file_path, display_name, provider_type:'local'}` — the same shape the download card reads. Default `persist` is `persistSandboxArtifact` (`src/main/sandbox/persist-artifact.ts`), the very function behind the renderer provider's `persistArtifact` IPC (`src/main/sandbox/ipc-handlers.ts:302`), so both hosts write the same artifact store. Desktop main is always the local sandbox, so the renderer's cloud branch (resolve via `provider.exec`, then persist) has no main-side counterpart to port.
+- `src/main/basic-chat-run-ipc.ts` — `mainHostSandboxCode()` wires the seam (default artifact store) into both `mainHostToolsFor`/`executeTool`.
+- Gate: offered only when `approvals.sandboxCode` is wired — the main-side equivalent of the renderer's code-execution gate (`canExecuteCode && sandboxProvider`, `CurrentGenerationService.ts:206-233`), on top of the existing work-mode requirement.
+- Policy: unchanged. `src/main/tool-policy.ts` already classifies `create_download` as `reversible-write`, matching `tool-admission.ts` `WRITE_TOOLS`; the shared rule was untouched, so `tool-policy-parity` only gained cases: 4 added (`src/shared/tool-policy-parity.test.ts`, 87 green) — allowed, allowed after taint (a write is not an untrusted read), allowed unattended, denied for the Judge.
+- Taint: none, like the renderer. A successful `create_download` does not taint (verified by test).
+
+Tests: `src/main/basic-chat-run-service.test.ts` 76 green — offered when the seam is wired / hidden when it is not; one executed call needs no approval row and leaves `basicChatRun.tainted` unset. `src/main/main-host-tool-executor.test.ts` 10 green — the seam receives the remapped sandbox path and the result carries the artifact path; a virtual upload path errors without touching the store. `basic-chat-approval.test.ts` 44 green, `tsc --noEmit` 0 errors.
+
 ## Open items carried into step 1
 
-1. `forget_memory`, `knowledge_base` have no located renderer implementation in the two searched directories — locate before designing. (`search_uploaded_files` / `read_uploaded_file` resolved in pass 3: dead names.)
+1. `knowledge_base` resolved in pass 4: the tool exists as `knowledge_base` (not `query_knowledge_base`) in `toolsets/knowledge-base.ts`, and is blocked on the renderer-local session binding. `forget_memory` is dead; `search_uploaded_files` / `read_uploaded_file` are dead names.
+2. `view_image` and `knowledge_base` need main-side design work (image delivery in the main tool loop; a main-readable per-session knowledge-base binding) before they can be ported without a renderer bridge. `load_skill` / `install_skill` / the three attachment tools / `create_download` are ported.
 2. Main-side "equivalent" entries marked INF need confirmation against `src/main/tool-policy.ts` and the named files.
 3. `load_skill` / `install_skill` resolved in pass 2: shared definitions moved to `src/shared/skills/skill-tools.ts`, main catalog in `src/main/skills/skill-catalog.ts`, seam wired in `basic-chat-run-ipc.ts`.

@@ -50,6 +50,7 @@ type PolicyCase = {
     | 'list_session_attachments'
     | 'query_session_attachment'
     | 'read_session_attachment_parents'
+    | 'create_download'
     | `mcp__${string}`
   args: Record<string, unknown>
   path?: string
@@ -150,6 +151,10 @@ const policyTable: PolicyCase[] = [
   { name: 'attachment rag: query after taint', tool: 'query_session_attachment', args: { query: 'renewal terms' }, tainted: true, expected: 'allowed' },
   { name: 'attachment rag: query judged', tool: 'query_session_attachment', args: { query: 'renewal terms' }, judge: true, expected: 'allowed' },
   { name: 'attachment rag: read parents after taint', tool: 'read_session_attachment_parents', args: { parentIds: [3] }, tainted: true, expected: 'allowed' },
+  { name: 'download: create is a write', tool: 'create_download', args: { file_path: 'report.html', display_name: 'Report' }, expected: 'allowed' },
+  { name: 'download: create after taint', tool: 'create_download', args: { file_path: 'report.html', display_name: 'Report' }, tainted: true, expected: 'allowed' },
+  { name: 'download: create unattended', tool: 'create_download', args: { file_path: 'report.html', display_name: 'Report' }, unattended: true, expected: 'allowed' },
+  { name: 'download: create judged', tool: 'create_download', args: { file_path: 'report.html', display_name: 'Report' }, judge: true, expected: 'denied', reason: 'The Judge has read-only tool access.' },
   ...approvalCases,
   ...fullAccessDenials,
 ]

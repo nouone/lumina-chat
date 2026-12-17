@@ -7,6 +7,10 @@ import {
   readCommandOutputFilterSummary,
 } from '@shared/command-output-filter'
 import { WHOLE_DOCUMENT_READ_GUIDANCE } from '@shared/context/attachment-guidance'
+import {
+  CREATE_DOWNLOAD_TOOL_DESCRIPTION,
+  createDownloadInputSchema,
+} from '@shared/tools/create-download'
 import { isTextFilePath } from '@shared/file-extensions'
 import { readFileToolDescription } from '@shared/main-host-tools'
 import {
@@ -451,26 +455,8 @@ export function buildCodeExecutionTools(context: CodeExecutionContext): {
   }
 
   const create_download: ToolSet[string] = {
-    description:
-      'Deliver a sandbox file to the user: copies it to durable storage and shows a download card in the chat. ' +
-      'This is the only way to deliver a file. The file must be in the working directory (relative paths) or, on ' +
-      'macOS/Linux, a sandbox-writable temp dir such as /tmp. On error, write the file inside the sandbox and try again. ' +
-      'Never present sandbox paths as download links in your reply.',
-    inputSchema: validatedToolSchema({
-      type: 'object',
-      properties: {
-        file_path: {
-          type: 'string',
-          description: 'Relative path in the working directory, or a sandbox-writable temp dir such as /tmp',
-        },
-        display_name: {
-          type: 'string',
-          description: 'Display name for the download button',
-        },
-      },
-      required: ['file_path', 'display_name'],
-      additionalProperties: false,
-    }),
+    description: CREATE_DOWNLOAD_TOOL_DESCRIPTION,
+    inputSchema: validatedToolSchema(createDownloadInputSchema),
     execute: async (input) => {
       const downloadInput = input as { file_path: string; display_name: string }
       if (isUploadedFilePath(downloadInput.file_path))

@@ -35,6 +35,7 @@ import {
   mainHostResolveCommandRetry,
   type MainHostAttachmentRagOptions,
   type MainHostSkillsOptions,
+  type MainHostSandboxCodeOptions,
 } from './main-host-tool-executor'
 import type { MainMcpRuntime } from './mcp/mcp-runtime'
 import { MainPtcHost } from './ptc/main-ptc-host'
@@ -133,6 +134,15 @@ function mainHostAttachmentRag(
     // HTTP call, so a main-owned run falls back to no rerank instead.
     rerankModel: () => getDefaultRerankModelString(desktopSettings.readForOperation().settings),
   }
+}
+
+/**
+ * Main-owned session sandbox (Slice 7k pass 4): desktop main always uses the local
+ * sandbox, so create_download persists through the same main-side artifact store the
+ * renderer's provider reaches over IPC.
+ */
+function mainHostSandboxCode(): MainHostSandboxCodeOptions {
+  return {}
 }
 
 function basicChatMemoryStorage(): Pick<KeyValueStoragePort, 'get' | 'set'> {
@@ -254,12 +264,14 @@ export function registerBasicChatRunHandlers(
               webTools: mainHostWebTools,
               skills: mainHostSkills,
               attachmentRag: () => mainHostAttachmentRag(storage),
+              sandboxCode: mainHostSandboxCode,
               executeTool: (input) =>
                 executeMainHostTool(input, {
                   ...(mcp ? { mcp: mcp.service } : {}),
                   webTools: mainHostWebTools,
                   skills: mainHostSkills,
                   attachmentRag: () => mainHostAttachmentRag(storage),
+                  sandboxCode: mainHostSandboxCode,
                 }),
               resolveCommandRetry: mainHostResolveCommandRetry,
               fileMutationAdmission: mainHostFileMutationAdmission,

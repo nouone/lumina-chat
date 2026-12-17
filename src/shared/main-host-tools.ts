@@ -5,6 +5,11 @@
  */
 import type { JSONSchema7 } from '@ai-sdk/provider'
 import { commandOutputFilterSchema } from './command-output-filter'
+import {
+  CREATE_DOWNLOAD_TOOL_DESCRIPTION,
+  CREATE_DOWNLOAD_TOOL_NAME,
+  createDownloadInputSchema,
+} from './tools/create-download'
 import { RUN_PROGRAM_INPUT_SCHEMA, RUN_PROGRAM_TOOL_DESCRIPTION } from './ptc/contract'
 import {
   INSTALL_SKILL_TOOL_DESCRIPTION,
@@ -51,6 +56,11 @@ export const MAIN_HOST_ATTACHMENT_RAG_READ_TOOLS = [
  * session references retrieval-mode attachments — the same gate the renderer applies.
  */
 export const MAIN_HOST_ATTACHMENT_RAG_TOOLS = MAIN_HOST_ATTACHMENT_RAG_READ_TOOLS
+/**
+ * File delivery. Offered only when main owns the session sandbox, the renderer's
+ * code-execution gate; a durable write, so it never taints the run.
+ */
+export const MAIN_HOST_DOWNLOAD_TOOLS = [CREATE_DOWNLOAD_TOOL_NAME] as const
 
 export const MAIN_HOST_TOOL_NAMES = [
   'read_file',
@@ -65,6 +75,7 @@ export const MAIN_HOST_TOOL_NAMES = [
   'load_skill',
   'install_skill',
   ...MAIN_HOST_ATTACHMENT_RAG_TOOLS,
+  ...MAIN_HOST_DOWNLOAD_TOOLS,
 ] as const
 
 export type MainHostToolName = (typeof MAIN_HOST_TOOL_NAMES)[number]
@@ -337,6 +348,11 @@ export function mainHostToolDefinitions(options: {
       name: 'read_session_attachment_parents',
       description: READ_SESSION_ATTACHMENT_PARENTS_TOOL_DESCRIPTION,
       inputSchema: readSessionAttachmentParentsInputSchema,
+    },
+    {
+      name: CREATE_DOWNLOAD_TOOL_NAME,
+      description: CREATE_DOWNLOAD_TOOL_DESCRIPTION,
+      inputSchema: createDownloadInputSchema,
     },
   ]
 }

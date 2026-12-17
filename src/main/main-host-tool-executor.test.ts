@@ -262,4 +262,34 @@ describe('main-host tool executor', () => {
     )
     expect(result).toMatchObject({ error: expect.stringContaining('No large uploaded attachments') })
   })
+
+  test('delivers a sandbox file through the artifact-store seam', async () => {
+    const persist = vi.fn(async () => ({ success: true, artifactPath: path.join(granted, 'report.html') }))
+    const result = await executeMainHostTool(
+      baseInput('create_download', { file_path: '/home/user/report.html', display_name: 'Report' }),
+      { sandboxCode: () => ({ persist }) }
+    )
+    expect(result).toMatchObject({
+      downloadable: true,
+      file_path: path.join(granted, 'report.html'),
+      display_name: 'Report',
+      provider_type: 'local',
+    })
+    // Phantom-home paths map into the sandbox working directory before persisting.
+    expect(persist).toHaveBeenCalledWith({
+      sandboxPath: 'report.html',
+      sessionId,
+      displayName: 'Report',
+    })
+  })
+
+  test('rejects an uploaded-file virtual path for a download', async () => {
+    const persist = vi.fn(async () => ({ success: true, artifactPath: 'x' }))
+    const result = await executeMainHostTool(
+      baseInput('create_download', { file_path: '/__chatbox__/files/abc', display_name: 'Copy' }),
+      { sandboxCode: () => ({ persist }) }
+    )
+    expect(result).toMatchObject({ error: expect.stringContaining('uploaded-file read_file tool') })
+    expect(persist).not.toHaveBeenCalled()
+  })
 })

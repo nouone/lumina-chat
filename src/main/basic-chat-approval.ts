@@ -123,6 +123,11 @@ export interface BasicChatApprovalOptions {
    * calls over IPC); absent leaves the three attachment tools unoffered.
    */
   attachmentRag?: import('./main-host-tool-executor').MainHostToolExecutorOptions['attachmentRag']
+  /**
+   * Main-owned session sandbox for create_download (and sandbox code execution once
+   * ported); absent leaves those tools unoffered — the renderer's code-execution gate.
+   */
+  sandboxCode?: import('./main-host-tool-executor').MainHostToolExecutorOptions['sandboxCode']
   /** Display-only push of the in-progress reply while a model step streams. */
   onReplyStream?: (event: import('@shared/basic-chat-runs').BasicChatReplyStreamEvent) => void
   /** Pushes run_program progress events (basic-chat:tool-progress). */

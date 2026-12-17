@@ -780,6 +780,7 @@ async function setupWorkMode(options: {
   webTools?: import('./main-host-tool-executor').MainHostToolExecutorOptions['webTools']
   skills?: import('./main-host-tool-executor').MainHostToolExecutorOptions['skills']
   attachmentRag?: import('./main-host-tool-executor').MainHostToolExecutorOptions['attachmentRag']
+  sandboxCode?: import('./main-host-tool-executor').MainHostToolExecutorOptions['sandboxCode']
   /** Gates a provider step (index) before it yields its scripted parts. */
   beforeStep?: (index: number) => Promise<void>
   /** Whether the fake model advertises vision (image parts reach the prompt). */
@@ -831,6 +832,7 @@ async function setupWorkMode(options: {
       ...(options.webTools ? { webTools: options.webTools } : {}),
       ...(options.skills ? { skills: options.skills } : {}),
       ...(options.attachmentRag ? { attachmentRag: options.attachmentRag } : {}),
+      ...(options.sandboxCode ? { sandboxCode: options.sandboxCode } : {}),
     }
   )
   const session = await service.create(selection)
@@ -2202,5 +2204,64 @@ describe('main-host work-mode session attachment retrieval tools', () => {
       expect.arrayContaining([expect.objectContaining({ type: 'tool-call', toolCallId: 'call-1', state: 'result' })])
     )
     expect(reply?.basicChatRun?.tainted).toBe(true)
+  })
+})
+
+const sandboxCodeSeam: NonNullable<
+  import('./main-host-tool-executor').MainHostToolExecutorOptions['sandboxCode']
+> = () => ({
+  persist: async () => ({ success: true, artifactPath: '/userData/chatbox-artifacts/s-1/ab12cd34ef56/report.html' }),
+})
+
+describe('main-host work-mode file delivery tools', () => {
+  it('offers create_download when main owns the session sandbox', async () => {
+    const { service, session, optionsSeen } = await setupWorkMode({
+      sandboxCode: sandboxCodeSeam,
+      script: [[text('Ready.')]],
+    })
+    await service.send(command(session.id))
+    await vi.waitFor(async () => expect((await service.read(session.id))?.runs[0].status).toBe('completed'))
+    expect(Object.keys(optionsSeen[0].tools ?? {})).toContain('create_download')
+    expect(optionsSeen[0].tools?.create_download.description).toContain('download card')
+  })
+
+  it('hides create_download when the session sandbox is not wired', async () => {
+    const { service, session, optionsSeen } = await setupWorkMode({ script: [[text('Ready.')]] })
+    await service.send(command(session.id))
+    await vi.waitFor(async () => expect((await service.read(session.id))?.runs[0].status).toBe('completed'))
+    expect(Object.keys(optionsSeen[0].tools ?? {})).not.toContain('create_download')
+  })
+
+  it('executes a create_download call with no approval and leaves the run untainted', async () => {
+    const { service, session, store, executeTool } = await setupWorkMode({
+      sandboxCode: sandboxCodeSeam,
+      executeTool: async () => ({
+        downloadable: true,
+        file_path: '/userData/chatbox-artifacts/s-1/ab12cd34ef56/report.html',
+        display_name: 'Report',
+        provider_type: 'local',
+      }),
+      script: [
+        [toolCallPart('call-1', 'create_download', { file_path: 'report.html', display_name: 'Report' }), toolFinish()],
+        [text('Delivered.')],
+      ],
+    })
+    const sent = await service.send(command(session.id))
+    if (!('user' in sent)) throw new Error('Expected admission')
+    await vi.waitFor(async () => expect((await service.read(session.id))?.runs[0].status).toBe('completed'))
+    expect(executeTool).toHaveBeenCalledWith(
+      expect.objectContaining({
+        toolCallId: 'call-1',
+        toolName: 'create_download',
+        args: { file_path: 'report.html', display_name: 'Report' },
+      })
+    )
+    expect(await store.readApprovalRequests!(session.id)).toEqual([])
+    const reply = (await store.read(session.id))?.messages.find((message) => message.id === sent.reply.id)
+    expect(reply?.contentParts).toEqual(
+      expect.arrayContaining([expect.objectContaining({ type: 'tool-call', toolCallId: 'call-1', state: 'result' })])
+    )
+    // A durable local write is not an untrusted read: unlike the read tools it never taints.
+    expect(reply?.basicChatRun?.tainted).toBeUndefined()
   })
 })

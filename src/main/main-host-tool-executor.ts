@@ -21,6 +21,7 @@ import { buildSessionAttachmentQueryPlan } from '@shared/session-attachment-rag/
 import { remapPhantomHomePath } from '@shared/sandbox/phantom-home-path'
 import type { SessionAttachmentQueryPlan } from '@shared/types'
 import type { CommandApprovalMode } from '@shared/types/command-execution'
+import { isUploadedFilePath } from '@shared/uploaded-file-tools'
 import { resolveFailedCommandRetry } from './command-execution-policy'
 import { editTextFile, writeTextFile } from './file-mutations'
 import { runRipgrepSearch } from './ripgrep-search'
@@ -37,6 +38,7 @@ import {
   writeFile,
 } from './sandbox/manager'
 import { executeUserExecCommand } from './skills/user-exec-runner'
+import { persistSandboxArtifact } from './sandbox/persist-artifact'
 import { assertToolPathAllowed } from './tool-protected-paths'
 import { checkFsReadBoundary, checkFsSearchBoundary } from './fs-search-boundary'
 import { evaluateJudgeMainHostToolPolicy } from './tool-policy'
@@ -553,6 +555,23 @@ export interface MainHostToolExecutorOptions {
    * session having indexed retrieval-mode attachments).
    */
   attachmentRag?: () => MainHostAttachmentRagOptions
+  /**
+   * Main-owned session sandbox for file delivery (`create_download`) and sandbox code
+   * execution; absent leaves them unoffered, mirroring the renderer's code-execution gate
+   * (an available sandbox provider inside agent mode).
+   */
+  sandboxCode?: () => MainHostSandboxCodeOptions
+}
+
+/**
+ * Main-side sandbox file delivery the create_download tool runs against. Desktop hosts
+ * always use the local sandbox, so the only host-specific piece is the artifact store.
+ */
+export interface MainHostSandboxCodeOptions {
+  /** Copy a sandbox file to durable storage; defaults to the main sandbox artifact store. */
+  persist?: (
+    input: { sandboxPath: string; sessionId: string; displayName: string }
+  ) => Promise<{ success: boolean; artifactPath?: string; error?: string }>
 }
 
 /** Main-side skill catalog view the skill executors run against. */
@@ -615,6 +634,47 @@ async function executeAttachmentRagTool(
   return await rag.readParents({ parentIds, attachmentIds })
 }
 
+async function executeCreateDownloadTool(
+  input: BasicChatToolExecutionInput,
+  options: MainHostToolExecutorOptions
+): Promise<unknown> {
+  const sandboxCode = options.sandboxCode?.()
+  if (!sandboxCode) throw new Error('Sandbox file delivery is unavailable.')
+  const filePath = typeof input.args.file_path === 'string' ? input.args.file_path : ''
+  const displayName = typeof input.args.display_name === 'string' ? input.args.display_name : ''
+  if (isUploadedFilePath(filePath)) {
+    return {
+      error:
+        'This virtual path requires the uploaded-file read_file tool. Use a filesystem path for this operation.',
+    }
+  }
+  // Downloads must originate inside the sandbox, so phantom-home paths always map there
+  // even when the host's real home happens to be /home/user — as on the renderer path.
+  const sandboxPath = remapPhantomHomePath(filePath, { linuxHost: process.platform === 'linux' })
+  const sandbox = await ensureSandbox(input.sessionId, input.workingDirectories ?? [])
+  if (!sandbox.workingDirectory) return { error: sandbox.error ?? 'Sandbox setup failed' }
+  const persist =
+    sandboxCode.persist ??
+    ((params) => persistSandboxArtifact(params.sandboxPath, params.sessionId, params.displayName))
+  const persisted = await persist({ sandboxPath, sessionId: input.sessionId, displayName }).catch((error: unknown) => ({
+    success: false as const,
+    error: error instanceof Error ? error.message : String(error),
+  }))
+  if (!persisted.success || !persisted.artifactPath) {
+    return {
+      error:
+        persisted.error ||
+        'Failed to prepare file for download. Make sure the file was written inside the sandbox working directory.',
+    }
+  }
+  return {
+    downloadable: true,
+    file_path: persisted.artifactPath,
+    display_name: displayName,
+    provider_type: 'local',
+  }
+}
+
 async function executeSkillTool(input: BasicChatToolExecutionInput, options: MainHostToolExecutorOptions): Promise<unknown> {
   const skills = options.skills?.()
   if (!skills) throw new Error('Skill tools are unavailable.')
@@ -674,6 +734,7 @@ export async function executeMainHostTool(
     return await executeMainHostParseLink({ url, ...(maxLength !== undefined ? { maxLength } : {}) }, webTools)
   }
   if (input.toolName === 'run_command') return await executeRunCommand(input)
+  if (input.toolName === 'create_download') return await executeCreateDownloadTool(input, options)
   if ((MAIN_HOST_ATTACHMENT_RAG_TOOLS as readonly string[]).includes(input.toolName)) {
     return await executeAttachmentRagTool(input, options)
   }
