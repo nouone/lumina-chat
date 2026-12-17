@@ -35,8 +35,29 @@ Persistence chain verified end to end:
 
 `forget_memory` is **dead**: `rg -n forget_memory src packages` hits only `src/renderer/packages/model-calls/tool-admission.ts:29` (`EXTERNAL_TOOLS`). No definition, no builder, no executor, and no persona-prompt occurrence (the scoping table's "persona prompt text" claim did not reproduce).
 
+## Pass 2 result — skill tools: DONE (both ported)
+
+Shared definitions (previously unused by both hosts) are now the single source of truth:
+
+- `src/shared/skills/skill-tools.ts` — `LOAD_SKILL_TOOL_DESCRIPTION`/`loadSkillInputSchema`, `INSTALL_SKILL_TOOL_DESCRIPTION`/`installSkillInputSchema`, `formatInstallSkillOutput`. The renderer builders in `src/renderer/stores/session/tools-builder.ts` now import these instead of their own inline copies, and the duplicate local `formatInstallSkillOutput` was deleted.
+- `src/shared/sandbox/phantom-home-path.ts` — the pure prefix rules of `remapPhantomHomePath`, with `linuxHost`/`realHomeDirectory` as inputs. The renderer `sandbox-paths.ts` keeps its `navigator`-based host detection and provider lookup and delegates; the main executor calls the shared function with `process.platform === 'linux'`. `sandbox-paths.test.ts` (15 cases) still passes unchanged.
+
+Main-host port:
+
+- `src/shared/main-host-tools.ts` — `load_skill` and `install_skill` added to `MAIN_HOST_TOOL_NAMES` and `mainHostToolDefinitions`, plus `MAIN_HOST_SKILL_TOOLS` (offer gate) and `MAIN_HOST_SKILL_READ_TOOLS` (taint set, mirrors the renderer's READ_TOOLS entry for `load_skill`).
+- `src/main/skills/skill-catalog.ts` (new) — skill discovery/loading extracted from `src/main/skills/ipc-handlers.ts` so the IPC handlers and the executor share one catalog and one name→path cache; `notifySkillsChanged()` moved here too. `ipc-handlers.ts` now imports it (no behavior change to the IPC surface).
+- `src/main/main-host-tool-executor.ts` — `MainHostSkillsOptions` seam (`enabledSkillNames`, `load`, `install`, `onInstalled`) and `executeSkillTool`. `load_skill` returns `{ instructions, skillRoot, files }` exactly as the renderer does, with the same not-enabled / not-found error strings. `install_skill` requires an initialized session sandbox (same requirement as the renderer's codeExecution gate), remaps phantom-home paths, then reports the identical success message.
+- `src/main/basic-chat-run-ipc.ts` — `mainHostSkills()` wires the seam to `loadSkillByName`/`installSkillFromSandbox` and performs the renderer's auto-enable step by committing `skills.enabledSkillNames` through `desktopSettings`; the existing `desktop-settings:changed` push reloads the renderer mirror (`src/renderer/app/renderer-application.ts:120-125`), so no renderer bridge was built.
+- Gate: offered in `mainHostToolsFor` only when `approvals.skills` is wired, the main-side equivalent of the renderer's skills-feature gate; `install_skill` also needs `codeExecution` there, which on main is the session sandbox checked inside the executor.
+- Policy: `src/main/tool-policy.ts` classifies `load_skill` as `read` and `install_skill` as `irreversible-external`, matching `src/renderer/packages/model-calls/tool-admission.ts`. Because the shared rule denies every external action without a verified destination, `install_skill` is denied on both hosts — six parity cases added to `src/shared/tool-policy-parity.test.ts` (78 tests green), including the taint and judge cases for `load_skill`.
+- Taint: a successful `load_skill` taints the run through `MAIN_HOST_SKILL_READ_TOOLS` in both the direct and approval-resumed paths.
+
+Tests (`src/main/basic-chat-run-service.test.ts`, 69 green): offered when the seam is wired / hidden when it is not; `load_skill` executes once and sets `basicChatRun.tainted`; `install_skill` is denied without executing and without an approval row.
+
+Note on model-output formatting: main-host tool results are handed to the model as JSON (`toolResultOutput`), as for every other main-host tool; only the result *shape* needs parity, and it matches.
+
 ## Open items carried into step 1
 
 1. `forget_memory`, `search_uploaded_files`, `read_uploaded_file`, `knowledge_base` have no located renderer implementation in the two searched directories — locate before designing.
 2. Main-side "equivalent" entries marked INF need confirmation against `src/main/tool-policy.ts` and the named files.
-3. `load_skill` / `install_skill` live in the renderer session store, not the toolsets dir; their boundary with main skill files needs a decision.
+3. `load_skill` / `install_skill` resolved in pass 2: shared definitions moved to `src/shared/skills/skill-tools.ts`, main catalog in `src/main/skills/skill-catalog.ts`, seam wired in `basic-chat-run-ipc.ts`.

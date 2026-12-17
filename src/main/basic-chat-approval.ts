@@ -113,6 +113,11 @@ export interface BasicChatApprovalOptions {
    * blocked sites); absent leaves web_search and parse_link unoffered.
    */
   webTools?: import('./main-host-tool-executor').MainHostToolExecutorOptions['webTools']
+  /**
+   * Main-owned skills service (discovered-skill catalog, sandbox installer);
+   * absent leaves load_skill and install_skill unoffered.
+   */
+  skills?: import('./main-host-tool-executor').MainHostToolExecutorOptions['skills']
   /** Display-only push of the in-progress reply while a model step streams. */
   onReplyStream?: (event: import('@shared/basic-chat-runs').BasicChatReplyStreamEvent) => void
   /** Pushes run_program progress events (basic-chat:tool-progress). */

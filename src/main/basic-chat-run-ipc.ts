@@ -30,12 +30,15 @@ import {
   mainHostCheckFileVersion,
   mainHostFileMutationAdmission,
   mainHostResolveCommandRetry,
+  type MainHostSkillsOptions,
 } from './main-host-tool-executor'
 import type { MainMcpRuntime } from './mcp/mcp-runtime'
 import { MainPtcHost } from './ptc/main-ptc-host'
 import { createPtcSupervisor } from './sandbox/ptc-ipc'
 import type { PtcSupervisor } from './sandbox/ptc-supervisor'
 import { effectiveSafetyLists } from './safety-list-settings'
+import { installSkillFromSandbox } from './skills/installer'
+import { invalidateSkillCache, loadSkillByName, notifySkillsChanged } from './skills/skill-catalog'
 import { desktopSettings, store } from './store-node'
 import { getLogger } from './util'
 import { loadWorkspaceInstructions } from './workspace-instructions'
@@ -66,6 +69,40 @@ function mainHostWebTools() {
     blockedSites: effectiveSafetyLists().blockedSites,
     managedPageFetch: process.env.VITE_RUN_HISTORY === '1',
   }
+}
+
+/**
+ * Main-owned skills service (Slice 7k pass 2): the same catalog and sandbox installer the
+ * skills IPC handlers use, plus the renderer tool's auto-enable step committed through the
+ * desktop settings authority so the renderer reloads its mirror on the change push.
+ */
+function mainHostSkills(): MainHostSkillsOptions {
+  return {
+    enabledSkillNames: () => desktopSettings.readForOperation().settings.skills?.enabledSkillNames ?? [],
+    load: (name) => loadSkillByName(name),
+    install: ({ sandboxPath, sessionId, sourceInfo }) =>
+      installSkillFromSandbox(sandboxPath, sessionId, sourceInfo),
+    onInstalled: (skillName) => {
+      invalidateSkillCache()
+      notifySkillsChanged()
+      try {
+        const { epoch, revision, settings } = desktopSettings.read()
+        const skills = settings.skills ?? { enabledSkillNames: [], translationEnabled: true, builtinDefaultsInitialized: false, appliedDefaultBuiltinSkillNames: [] }
+        if (skills.enabledSkillNames.includes(skillName)) return
+        desktopSettings.commit({
+          operation: 'replace',
+          expected: { epoch, revision },
+          settings: { ...settings, skills: { ...skills, enabledSkillNames: [...skills.enabledSkillNames, skillName] } },
+        })
+      } catch (error) {
+        logSkillsInstall(error)
+      }
+    },
+  }
+}
+
+function logSkillsInstall(error: unknown): void {
+  getLogger('basic-chat-runs').error('Could not auto-enable the installed skill', error)
 }
 
 function basicChatMemoryStorage(): Pick<KeyValueStoragePort, 'get' | 'set'> {
@@ -185,10 +222,12 @@ export function registerBasicChatRunHandlers(
             {
               readSafetyLists: effectiveSafetyLists,
               webTools: mainHostWebTools,
+              skills: mainHostSkills,
               executeTool: (input) =>
                 executeMainHostTool(input, {
                   ...(mcp ? { mcp: mcp.service } : {}),
                   webTools: mainHostWebTools,
+                  skills: mainHostSkills,
                 }),
               resolveCommandRetry: mainHostResolveCommandRetry,
               fileMutationAdmission: mainHostFileMutationAdmission,

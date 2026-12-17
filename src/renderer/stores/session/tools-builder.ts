@@ -3,6 +3,13 @@ import type { ModelInterface } from '@shared/models/types'
 import type { SandboxSeedAttachment } from '@shared/sandbox/attachment-path'
 import type { SandboxProvider } from '@shared/sandbox-provider'
 import { formatLoadSkillOutput, type LoadedSkill } from '@shared/skills/catalog'
+import {
+  INSTALL_SKILL_TOOL_DESCRIPTION,
+  LOAD_SKILL_TOOL_DESCRIPTION,
+  formatInstallSkillOutput,
+  installSkillInputSchema,
+  loadSkillInputSchema,
+} from '@shared/skills/skill-tools'
 import { supportsToolResultImages } from '@shared/tools/view-image'
 import type { KnowledgeBase, Message, SessionSettings, Settings } from '@shared/types'
 import type { MemoryScope } from '@shared/types/agent-persona'
@@ -288,16 +295,6 @@ You can install skills from any source:
 The skill will be auto-enabled after installation.
 `
   return instruction
-}
-
-function formatInstallSkillOutput(output: unknown): string {
-  const record = asRecord(output)
-  const error = stringField(record, 'error')
-  if (error) return `Error: ${error}`
-  const message = stringField(record, 'message')
-  if (message) return `Status: success\nMessage: ${message}`
-  if (stringField(record, 'message') === '') return 'Skill installation completed.'
-  return JSON.stringify(output) ?? String(output)
 }
 
 function formatUserExecOutput(output: unknown): string {
@@ -719,20 +716,8 @@ function buildLoadSkillTool(
   toolsetSkills: ReadonlyArray<{ name: string; body: string }>
 ): ToolSet[string] {
   return {
-    description:
-      "Load a skill by name to get its full instructions. Call this when the user's request " +
-      'matches an available skill. Available skills are listed in the system instructions.',
-    inputSchema: validatedToolSchema({
-      type: 'object',
-      properties: {
-        name: {
-          type: 'string',
-          description: 'The name of the skill to load',
-        },
-      },
-      required: ['name'],
-      additionalProperties: false,
-    }),
+    description: LOAD_SKILL_TOOL_DESCRIPTION,
+    inputSchema: validatedToolSchema(loadSkillInputSchema),
     execute: async (input) => {
       const skillInput = input as { name: string }
       const toolsetSkill = toolsetSkills.find((skill) => skill.name === skillInput.name)
@@ -768,24 +753,8 @@ function buildLoadSkillTool(
 
 function buildInstallSkillTool(options: BuildToolsOptions): ToolSet[string] {
   return {
-    description:
-      'Install a skill from a prepared sandbox directory containing a valid SKILL.md with name and description fields. ' +
-      'Prepare it as described under Installing Skills. The skill is auto-enabled after installation.',
-    inputSchema: validatedToolSchema({
-      type: 'object',
-      properties: {
-        sandboxPath: {
-          type: 'string',
-          description: 'Path to the skill directory (must contain SKILL.md)',
-        },
-        sourceInfo: {
-          type: 'string',
-          description: 'Where the skill came from (URL, repo, etc.) for tracking',
-        },
-      },
-      required: ['sandboxPath'],
-      additionalProperties: false,
-    }),
+    description: INSTALL_SKILL_TOOL_DESCRIPTION,
+    inputSchema: validatedToolSchema(installSkillInputSchema),
     execute: async (input) => {
       const installInput = input as { sandboxPath: string; sourceInfo?: string }
       if (!options.codeExecution) {

@@ -69,6 +69,8 @@ import {
   isMcpToolName,
   MAIN_HOST_FILE_READ_TOOLS,
   MAIN_HOST_NETWORK_READ_TOOLS,
+  MAIN_HOST_SKILL_READ_TOOLS,
+  MAIN_HOST_SKILL_TOOLS,
   mainHostToolDefinitions,
   runCommandShell,
 } from '@shared/main-host-tools'
@@ -2245,6 +2247,10 @@ export class BasicChatRunService {
       // Web tools are offered only when main owns search-provider settings.
       if ((MAIN_HOST_NETWORK_READ_TOOLS as readonly string[]).includes(definition.name) && !this.approvals?.webTools)
         continue
+      // Skill tools are offered only when main owns the skills service, the same
+      // feature availability gate the renderer applies to load_skill/install_skill.
+      if ((MAIN_HOST_SKILL_TOOLS as readonly string[]).includes(definition.name) && !this.approvals?.skills)
+        continue
       tools[definition.name] = {
         description: definition.description,
         inputSchema: validatedToolSchema(
@@ -2371,7 +2377,8 @@ export class BasicChatRunService {
       })
       if (
         (MAIN_HOST_FILE_READ_TOOLS as readonly string[]).includes(request.tool) ||
-        (MAIN_HOST_NETWORK_READ_TOOLS as readonly string[]).includes(request.tool)
+        (MAIN_HOST_NETWORK_READ_TOOLS as readonly string[]).includes(request.tool) ||
+        (MAIN_HOST_SKILL_READ_TOOLS as readonly string[]).includes(request.tool)
       ) {
         // Same taint rule as direct main-host reads: a successful read taints the run.
         context.tainted = true
@@ -4453,7 +4460,8 @@ export class BasicChatRunService {
                 succeeded &&
                 ((toolName !== 'run_command' &&
                   ((MAIN_HOST_FILE_READ_TOOLS as readonly string[]).includes(toolName) ||
-                    (MAIN_HOST_NETWORK_READ_TOOLS as readonly string[]).includes(toolName))) ||
+                    (MAIN_HOST_NETWORK_READ_TOOLS as readonly string[]).includes(toolName) ||
+                    (MAIN_HOST_SKILL_READ_TOOLS as readonly string[]).includes(toolName))) ||
                   (isMcpToolName(toolName) && mcpResultSucceeded(result)))
               ) {
                 tainted = true

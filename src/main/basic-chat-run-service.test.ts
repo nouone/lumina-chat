@@ -778,6 +778,7 @@ async function setupWorkMode(options: {
   mcp?: BasicChatMcpHost
   ptc?: import('./ptc/main-ptc-host').MainPtcHost
   webTools?: import('./main-host-tool-executor').MainHostToolExecutorOptions['webTools']
+  skills?: import('./main-host-tool-executor').MainHostToolExecutorOptions['skills']
   /** Gates a provider step (index) before it yields its scripted parts. */
   beforeStep?: (index: number) => Promise<void>
   /** Whether the fake model advertises vision (image parts reach the prompt). */
@@ -827,6 +828,7 @@ async function setupWorkMode(options: {
       ...(options.mcp ? { mcp: options.mcp } : {}),
       ...(options.ptc ? { ptc: options.ptc } : {}),
       ...(options.webTools ? { webTools: options.webTools } : {}),
+      ...(options.skills ? { skills: options.skills } : {}),
     }
   )
   const session = await service.create(selection)
@@ -2044,5 +2046,83 @@ describe('main-host work-mode MCP tool loop (7g pass 3)', () => {
       (candidate) => candidate.type === 'tool-call' && candidate.toolCallId === 'call-1'
     )
     expect(part).toMatchObject({ state: 'error', result: { stderr: expect.stringContaining('blocked site') } })
+  })
+})
+
+const skillsSeam: NonNullable<
+  import('./main-host-tool-executor').MainHostToolExecutorOptions['skills']
+> = () => ({
+  enabledSkillNames: () => ['pdf-tools'],
+  load: (name) => (name === 'pdf-tools' ? { body: '# PDF tools', skillRoot: '/skills/pdf-tools', files: ['a.md'] } : null),
+  install: async () => ({ success: true, skillName: 'new-skill' }),
+})
+
+describe('main-host work-mode skill tools', () => {
+  it('offers load_skill and install_skill when main owns the skills service', async () => {
+    const { service, session, optionsSeen } = await setupWorkMode({
+      skills: skillsSeam,
+      script: [[text('Ready.')]],
+    })
+    await service.send(command(session.id))
+    await vi.waitFor(async () => expect((await service.read(session.id))?.runs[0].status).toBe('completed'))
+    expect(Object.keys(optionsSeen[0].tools ?? {})).toEqual(expect.arrayContaining(['load_skill', 'install_skill']))
+    expect(optionsSeen[0].tools?.load_skill.description).toContain('Load a skill by name')
+    expect(optionsSeen[0].tools?.install_skill.description).toContain('SKILL.md')
+  })
+
+  it('hides both skill tools when the skills service is not wired', async () => {
+    const { service, session, optionsSeen } = await setupWorkMode({ script: [[text('Ready.')]] })
+    await service.send(command(session.id))
+    await vi.waitFor(async () => expect((await service.read(session.id))?.runs[0].status).toBe('completed'))
+    expect(Object.keys(optionsSeen[0].tools ?? {})).not.toContain('load_skill')
+    expect(Object.keys(optionsSeen[0].tools ?? {})).not.toContain('install_skill')
+  })
+
+  it('executes a load_skill call and taints the run like a read', async () => {
+    const { service, session, store, executeTool } = await setupWorkMode({
+      skills: skillsSeam,
+      executeTool: async () => ({ instructions: '# PDF tools', skillRoot: '/skills/pdf-tools', files: ['a.md'] }),
+      script: [
+        [toolCallPart('call-1', 'load_skill', { name: 'pdf-tools' }), toolFinish()],
+        [text('Loaded.')],
+      ],
+    })
+    const sent = await service.send(command(session.id))
+    if (!('user' in sent)) throw new Error('Expected admission')
+    await vi.waitFor(async () => expect((await service.read(session.id))?.runs[0].status).toBe('completed'))
+    expect(executeTool).toHaveBeenCalledWith(
+      expect.objectContaining({ toolCallId: 'call-1', toolName: 'load_skill', args: { name: 'pdf-tools' } })
+    )
+    expect(await store.readApprovalRequests!(session.id)).toEqual([])
+    const reply = (await store.read(session.id))?.messages.find((message) => message.id === sent.reply.id)
+    expect(reply?.contentParts).toEqual(
+      expect.arrayContaining([expect.objectContaining({ type: 'tool-call', toolCallId: 'call-1', state: 'result' })])
+    )
+    expect(reply?.basicChatRun?.tainted).toBe(true)
+  })
+
+  it('denies install_skill as an unverified external action without executing it', async () => {
+    const { service, session, store, executeTool } = await setupWorkMode({
+      skills: skillsSeam,
+      script: [
+        [toolCallPart('call-1', 'install_skill', { sandboxPath: 'prepared-skill' }), toolFinish()],
+        [text('Denied.')],
+      ],
+    })
+    const sent = await service.send(command(session.id))
+    if (!('user' in sent)) throw new Error('Expected admission')
+    await vi.waitFor(async () => expect((await service.read(session.id))?.runs[0].status).toBe('completed'))
+    expect(executeTool).not.toHaveBeenCalled()
+    expect(await store.readApprovalRequests!(session.id)).toEqual([])
+    const reply = (await store.read(session.id))?.messages.find((message) => message.id === sent.reply.id)
+    const part = reply?.contentParts.find(
+      (candidate) => candidate.type === 'tool-call' && candidate.toolCallId === 'call-1'
+    )
+    expect(part).toMatchObject({
+      state: 'error',
+      result: expect.objectContaining({
+        error: expect.stringContaining('no deterministically verified destination'),
+      }),
+    })
   })
 })

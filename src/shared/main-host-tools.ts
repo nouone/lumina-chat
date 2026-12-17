@@ -6,6 +6,12 @@
 import type { JSONSchema7 } from '@ai-sdk/provider'
 import { commandOutputFilterSchema } from './command-output-filter'
 import { RUN_PROGRAM_INPUT_SCHEMA, RUN_PROGRAM_TOOL_DESCRIPTION } from './ptc/contract'
+import {
+  INSTALL_SKILL_TOOL_DESCRIPTION,
+  LOAD_SKILL_TOOL_DESCRIPTION,
+  installSkillInputSchema,
+  loadSkillInputSchema,
+} from './skills/skill-tools'
 import type { RunCommandShell } from './types/command-execution'
 import { readFileSchema } from './uploaded-file-tools'
 import {
@@ -22,6 +28,10 @@ export const MAIN_HOST_FILE_READ_TOOLS = ['read_file', 'list_files', 'search_fil
 export const MAIN_HOST_FILE_WRITE_TOOLS = ['write_file', 'edit_file'] as const
 /** Network reads offered to a work-mode run; they taint the run like any other read. */
 export const MAIN_HOST_NETWORK_READ_TOOLS = ['web_search', 'parse_link'] as const
+/** Skill instructions are read from disk; loading taints the run like any other read. */
+export const MAIN_HOST_SKILL_READ_TOOLS = ['load_skill'] as const
+/** Skill tools offered only when main owns the skills service (the renderer's skill gate). */
+export const MAIN_HOST_SKILL_TOOLS = ['load_skill', 'install_skill'] as const
 
 export const MAIN_HOST_TOOL_NAMES = [
   'read_file',
@@ -33,6 +43,8 @@ export const MAIN_HOST_TOOL_NAMES = [
   'run_program',
   'web_search',
   'parse_link',
+  'load_skill',
+  'install_skill',
 ] as const
 
 export type MainHostToolName = (typeof MAIN_HOST_TOOL_NAMES)[number]
@@ -280,6 +292,16 @@ export function mainHostToolDefinitions(options: {
       name: 'parse_link',
       description: PARSE_LINK_TOOL_DESCRIPTION,
       inputSchema: parseLinkInputSchema,
+    },
+    {
+      name: 'load_skill',
+      description: LOAD_SKILL_TOOL_DESCRIPTION,
+      inputSchema: loadSkillInputSchema,
+    },
+    {
+      name: 'install_skill',
+      description: INSTALL_SKILL_TOOL_DESCRIPTION,
+      inputSchema: installSkillInputSchema,
     },
   ]
 }

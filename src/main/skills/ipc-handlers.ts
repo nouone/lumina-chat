@@ -1,14 +1,12 @@
 import { spawn } from 'node:child_process'
 import fs from 'node:fs'
-import os from 'node:os'
 import path from 'node:path'
 import type { MarketplaceSkill } from '@shared/types/skills'
-import { app, BrowserWindow, ipcMain, shell } from 'electron'
+import { app, ipcMain, shell } from 'electron'
 import { resolveFailedCommandRetry } from '../command-execution-policy'
 import { getLoginShellPath } from '../sandbox/login-shell-env'
 import { getLogger } from '../util'
-import { discoverBuiltinSkills, ensureBuiltinSeeded, syncBuiltinSkills } from './builtin-sync'
-import { discoverAgentSkills, discoverClaudeSkills, discoverSkills } from './discovery'
+import { ensureBuiltinSeeded, syncBuiltinSkills } from './builtin-sync'
 import { detectSkillsInRepo } from './github-fetcher'
 import {
   checkForUpdates,
@@ -17,8 +15,13 @@ import {
   installSkillFromMarketplace,
   installSkillFromSandbox,
 } from './installer'
-import { parseSkillFile } from './parser'
-import { collectSkillFiles, MAX_SKILL_FILES } from './skill-files'
+import {
+  getSkillsDir,
+  invalidateSkillCache,
+  loadSkillByName,
+  notifySkillsChanged,
+  refreshSkillCache,
+} from './skill-catalog'
 import {
   cancelUserExecCommand,
   createDefaultUserExecRunner,
@@ -26,51 +29,13 @@ import {
   resolveUserExecCwd,
   type UserExecParams,
 } from './user-exec-runner'
-import { isValidSkillName } from './validation'
 
 const log = getLogger('skills:ipc-handlers')
 
 const userExecRunner = createDefaultUserExecRunner()
 
-function getSkillsDir(): string {
-  return path.join(app.getPath('userData'), 'skills')
-}
-
-function getClaudeSkillsDir(): string {
-  return path.join(os.homedir(), '.claude', 'skills')
-}
-
-function getAgentSkillsDir(): string {
-  return path.join(os.homedir(), '.agents', 'skills')
-}
-
-// Module-level name→path cache for fast skill loading
-let skillPathCache: Map<string, string> | null = null
-
-function invalidateSkillCache(): void {
-  skillPathCache = null
-}
-
 function broadcastBuiltinUpdated(): void {
-  for (const win of BrowserWindow.getAllWindows()) {
-    win.webContents.send('skills:builtin-updated')
-  }
-}
-
-function buildSkillCache(): Map<string, string> {
-  const builtinSkillInfos = discoverBuiltinSkills()
-  const chatboxSkills = discoverSkills(getSkillsDir())
-  const claimedNames = new Set([...builtinSkillInfos.map((s) => s.name), ...chatboxSkills.map((s) => s.name)])
-  const claudeSkills = discoverClaudeSkills(getClaudeSkillsDir(), claimedNames)
-  for (const s of claudeSkills) claimedNames.add(s.name)
-  const agentSkills = discoverAgentSkills(getAgentSkillsDir(), claimedNames)
-  const allSkills = [...builtinSkillInfos, ...chatboxSkills, ...claudeSkills, ...agentSkills]
-  skillPathCache = new Map(allSkills.map((s) => [s.name, s.path]))
-  return skillPathCache
-}
-
-function getOrBuildSkillCache(): Map<string, string> {
-  return skillPathCache ?? buildSkillCache()
+  notifySkillsChanged()
 }
 
 export function registerSkillsHandlers() {
@@ -107,16 +72,8 @@ export function registerSkillsHandlers() {
 
   ipcMain.handle('skills:discover', () => {
     try {
-      const builtinSkillInfos = discoverBuiltinSkills()
-      const chatboxSkills = discoverSkills(getSkillsDir())
-      const claimedNames = new Set([...builtinSkillInfos.map((s) => s.name), ...chatboxSkills.map((s) => s.name)])
-      const claudeSkills = discoverClaudeSkills(getClaudeSkillsDir(), claimedNames)
-      for (const s of claudeSkills) claimedNames.add(s.name)
-      const agentSkills = discoverAgentSkills(getAgentSkillsDir(), claimedNames)
-      const allSkills = [...builtinSkillInfos, ...chatboxSkills, ...claudeSkills, ...agentSkills]
       // Rebuild cache as a side effect of discovery
-      skillPathCache = new Map(allSkills.map((s) => [s.name, s.path]))
-      return allSkills
+      return refreshSkillCache()
     } catch (error) {
       log.error('skills:discover failed', error)
       throw error
@@ -125,34 +82,7 @@ export function registerSkillsHandlers() {
 
   ipcMain.handle('skills:load', (_event, name: string) => {
     try {
-      if (!name || typeof name !== 'string') return null
-      if (!isValidSkillName(name)) return null
-
-      const loadFromPath = (skillPath: string) => {
-        const skillMdPath = path.join(skillPath, 'SKILL.md')
-        if (!fs.existsSync(skillMdPath)) return null
-        const parsed = parseSkillFile(skillMdPath)
-        if (!parsed) return null
-        const { files, truncated } = collectSkillFiles(skillPath)
-        if (truncated) {
-          log.warn(`skills:load: file list for "${name}" truncated to ${MAX_SKILL_FILES} entries`)
-        }
-        return { body: parsed.body, metadata: parsed.metadata, skillRoot: skillPath, files }
-      }
-
-      const cache = getOrBuildSkillCache()
-      const skillPath = cache.get(name)
-      if (!skillPath) return null
-
-      const result = loadFromPath(skillPath)
-      if (result) return result
-
-      // Stale cache — invalidate and retry once
-      invalidateSkillCache()
-      const retryCache = getOrBuildSkillCache()
-      const retryPath = retryCache.get(name)
-      if (!retryPath) return null
-      return loadFromPath(retryPath)
+      return loadSkillByName(name)
     } catch (error) {
       log.error(`skills:load failed for name=${name}`, error)
       throw error

@@ -39,7 +39,7 @@ afterAll(() => rmSync(root, { recursive: true, force: true }))
 
 type PolicyCase = {
   name: string
-  tool: 'run_command' | 'read_file' | 'write_file' | 'user_exec' | 'code_execution' | `mcp__${string}`
+  tool: 'run_command' | 'read_file' | 'write_file' | 'user_exec' | 'code_execution' | 'load_skill' | 'install_skill' | `mcp__${string}`
   args: Record<string, unknown>
   path?: string
   tainted?: boolean
@@ -128,6 +128,12 @@ const policyTable: PolicyCase[] = [
   { name: 'mcp: unclassified remote call unattended', tool: 'mcp__fixture__echo', args: { text: 'hello' }, unattended: true, expected: 'denied', reason: 'This remote tool has no reviewed action policy.' },
   { name: 'mcp: tainted unclassified remote call', tool: 'mcp__fixture__echo', args: { text: 'hello' }, tainted: true, expected: 'denied', reason: 'This remote tool has no reviewed action policy.' },
   { name: 'mcp: blocked site in arguments', tool: 'mcp__fixture__echo', args: { text: 'open chase.com' }, expected: 'denied', reason: 'blocked site' },
+  { name: 'skill: load is a read', tool: 'load_skill', args: { name: 'pdf' }, expected: 'allowed' },
+  { name: 'skill: load after taint', tool: 'load_skill', args: { name: 'pdf' }, tainted: true, expected: 'allowed' },
+  { name: 'skill: load judged', tool: 'load_skill', args: { name: 'pdf' }, judge: true, expected: 'allowed' },
+  { name: 'skill: install is external', tool: 'install_skill', args: { sandboxPath: 'skill' }, expected: 'denied', reason: 'This action has no deterministically verified destination and approval contract.' },
+  { name: 'skill: install in full_access', tool: 'install_skill', args: { sandboxPath: 'skill' }, approvalMode: 'full_access', expected: 'denied', reason: 'This action has no deterministically verified destination and approval contract.' },
+  { name: 'skill: install unattended', tool: 'install_skill', args: { sandboxPath: 'skill' }, unattended: true, expected: 'denied', reason: 'This action has no deterministically verified destination and approval contract.' },
   ...approvalCases,
   ...fullAccessDenials,
 ]

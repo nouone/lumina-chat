@@ -11,6 +11,7 @@ import { compactFileEditSummary } from '@shared/file-edit-summary'
 import { type FileEditResult, type TextEdit } from '@shared/file-edits'
 import { buildEditStats, buildWriteStats } from '@shared/file-mutation-stats'
 import { isMcpToolName, normalizeEditArguments, RUN_COMMAND_MAX_TIMEOUT_MS, runCommandShell } from '@shared/main-host-tools'
+import { remapPhantomHomePath } from '@shared/sandbox/phantom-home-path'
 import type { CommandApprovalMode } from '@shared/types/command-execution'
 import { resolveFailedCommandRetry } from './command-execution-policy'
 import { editTextFile, writeTextFile } from './file-mutations'
@@ -533,6 +534,61 @@ export interface MainHostToolExecutorOptions {
    * network read tools; absent leaves web_search and parse_link unavailable.
    */
   webTools?: () => MainHostWebToolsOptions & { managedPageFetch: boolean }
+  /**
+   * Main-owned skills service for load_skill / install_skill; absent leaves both
+   * unoffered, mirroring the renderer gate on the skills feature being available.
+   */
+  skills?: () => MainHostSkillsOptions
+}
+
+/** Main-side skill catalog view the skill executors run against. */
+export interface MainHostSkillsOptions {
+  /** The committed settings' enabled skill names, read at call time like the renderer does. */
+  enabledSkillNames: () => readonly string[]
+  /** Load one discovered skill by name; null when it cannot be read. */
+  load: (name: string) => { body: string; skillRoot?: string; files?: string[] } | null
+  /** Install a prepared skill directory staged in the session sandbox. */
+  install: (
+    input: { sandboxPath: string; sessionId: string; sourceInfo?: string }
+  ) => Promise<{ success: boolean; skillName: string; error?: string }>
+  /** Called after a successful install so the host can auto-enable the skill and drop caches. */
+  onInstalled?: (skillName: string) => void
+}
+
+async function executeSkillTool(input: BasicChatToolExecutionInput, options: MainHostToolExecutorOptions): Promise<unknown> {
+  const skills = options.skills?.()
+  if (!skills) throw new Error('Skill tools are unavailable.')
+  if (input.toolName === 'load_skill') {
+    const name = typeof input.args.name === 'string' ? input.args.name : ''
+    if (!name.trim()) throw new Error('name must be a non-empty string.')
+    if (!skills.enabledSkillNames().includes(name)) {
+      return { error: `Skill "${name}" is not enabled. Check available skills in the system instructions.` }
+    }
+    const loaded = skills.load(name)
+    if (!loaded) return { error: `Skill "${name}" not found or could not be loaded.` }
+    return {
+      instructions: loaded.body,
+      ...(loaded.skillRoot ? { skillRoot: loaded.skillRoot } : {}),
+      files: loaded.files ?? [],
+    } satisfies import('@shared/skills/catalog').LoadedSkill
+  }
+  const sandboxPath = typeof input.args.sandboxPath === 'string' ? input.args.sandboxPath : ''
+  if (!sandboxPath.trim()) throw new Error('sandboxPath must be a non-empty string.')
+  const sourceInfo = typeof input.args.sourceInfo === 'string' ? input.args.sourceInfo : undefined
+  // Same sandbox requirement as the renderer path (install needs the staged directory).
+  const sandbox = await ensureSandbox(input.sessionId, input.workingDirectories ?? [])
+  if (!sandbox.workingDirectory) return { error: sandbox.error ?? 'Sandbox setup failed' }
+  // Tolerate phantom home paths (e.g. /home/user/skill) the model may emit; the installer
+  // resolves relative paths against the sandbox working directory, as on the renderer path.
+  const remapped = remapPhantomHomePath(sandboxPath, { linuxHost: process.platform === 'linux' })
+  const result = await skills.install({ sandboxPath: remapped, sessionId: input.sessionId, ...(sourceInfo ? { sourceInfo } : {}) })
+  if (!result.success) return { error: result.error || 'Installation failed.' }
+  skills.onInstalled?.(result.skillName)
+  return {
+    success: true,
+    skillName: result.skillName,
+    message: `Skill "${result.skillName}" installed and enabled. You can now use load_skill("${result.skillName}") to load it.`,
+  }
 }
 
 /** Real main-host executors behind the pass 2 `executeTool` seam; no preload IPC. */
@@ -558,6 +614,9 @@ export async function executeMainHostTool(
     return await executeMainHostParseLink({ url, ...(maxLength !== undefined ? { maxLength } : {}) }, webTools)
   }
   if (input.toolName === 'run_command') return await executeRunCommand(input)
+  if (input.toolName === 'load_skill' || input.toolName === 'install_skill') {
+    return await executeSkillTool(input, options)
+  }
   if (input.toolName === 'run_program') {
     if (!options.ptc) throw new Error('Programmatic tool calling is unavailable.')
     const code = typeof input.args.code === 'string' ? input.args.code : ''

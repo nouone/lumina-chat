@@ -21,7 +21,11 @@ const MAIN_HOST_READ_TOOLS = new Set([
   'run_program',
   'web_search',
   'parse_link',
+  'load_skill',
 ])
+
+/** Mirrors the renderer's EXTERNAL_TOOLS class: local writes with no verified destination. */
+const MAIN_HOST_EXTERNAL_TOOLS = new Set(['install_skill'])
 
 const MAIN_HOST_WRITE_TOOLS = new Set(['write_file', 'edit_file', 'save_memory', 'create_download'])
 
@@ -30,6 +34,7 @@ export function classifyMainHostToolAction(toolName: string, args: Record<string
     return typeof args.command === 'string' && classifyRunCommandReadOnly(args.command).allowed ? 'read' : 'unverifiable'
   }
   if (toolName === 'user_exec' || toolName === 'code_execution') return 'unverifiable'
+  if (MAIN_HOST_EXTERNAL_TOOLS.has(toolName)) return 'irreversible-external'
   if (MAIN_HOST_WRITE_TOOLS.has(toolName)) return 'reversible-write'
   if (MAIN_HOST_READ_TOOLS.has(toolName)) return 'read'
   return undefined
