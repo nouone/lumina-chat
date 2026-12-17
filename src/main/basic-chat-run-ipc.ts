@@ -6,6 +6,7 @@ import {
   basicChatJudgeMirror,
   basicChatRunMirror,
   basicChatToolProgress,
+  basicChatReplyStream,
 } from '@shared/basic-chat-runs'
 import { z } from 'zod'
 import type { KeyValueStoragePort } from '@chatbox/core/ports'
@@ -194,6 +195,10 @@ export function registerBasicChatRunHandlers(
               checkFileVersion: mainHostCheckFileVersion,
               ...(mcp ? { mcp: mcp.service } : {}),
               ...(host ? { ptc: host } : {}),
+              onReplyStream: (event) => {
+                const owner = getOwner()
+                if (owner && !owner.isDestroyed()) owner.send(basicChatReplyStream, event)
+              },
               onToolProgress: (event) => {
                 // Ephemeral observation: live fan-out only, never replayed.
                 hub.emitEphemeral(event.sessionId, 'tool-progress', event)

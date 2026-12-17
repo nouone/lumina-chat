@@ -14,6 +14,47 @@ export function wrapInSystemReminder(text: string): string {
   return `<${SYSTEM_REMINDER_TAG}>\n${text}\n</${SYSTEM_REMINDER_TAG}>`
 }
 
+const OPEN_TAG = `<${SYSTEM_REMINDER_TAG}>`
+const CLOSE_TAG = `</${SYSTEM_REMINDER_TAG}>`
+
+/** True when a text block already sits inside a single `<system-reminder>` fence. */
+function isFenced(text: string): boolean {
+  return text.startsWith(OPEN_TAG) && text.endsWith(CLOSE_TAG)
+}
+
+/**
+ * Copy a `role:'system'` message into a fenced `role:'user'` message for models
+ * that cannot carry a system message. `sequenceMessages` then merges the copy
+ * into the first user turn, so the standing instructions still precede the
+ * request — only their envelope changes.
+ *
+ * The fence is what keeps that merge from being read as the conversation's
+ * opening: engines that title a chat from its first user message (Lamina's
+ * titler) strip `<system-reminder>` blocks, so they see the user's own words
+ * instead of `# System Instructions`. Wrapping is deterministic and applied to
+ * prompt bytes that are already frozen for the session, so the cached prefix
+ * stays byte-identical across turns; already-fenced text is left alone so a
+ * second pass through this helper cannot nest fences.
+ */
+export function fenceSystemMessageAsUserMessage(message: Message): Message {
+  return {
+    ...message,
+    role: 'user',
+    contentParts: (message.contentParts ?? []).map((part) =>
+      part.type === 'text' && part.text.trim() && !isFenced(part.text)
+        ? { ...part, text: wrapInSystemReminder(part.text) }
+        : part
+    ),
+  }
+}
+
+/** Coerce every `role:'system'` message in a request to a fenced user message. */
+export function coerceSystemMessagesToFencedUserMessages(messages: Message[]): Message[] {
+  return messages.map((message) =>
+    message.role === 'system' ? fenceSystemMessageAsUserMessage(message) : message
+  )
+}
+
 /**
  * Semantics contract for `<system-reminder>` blocks, carried in the system
  * prompt so models treat them as runtime metadata instead of user input.

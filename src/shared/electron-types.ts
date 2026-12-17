@@ -47,6 +47,10 @@ export interface ElectronIPC {
   onBasicChatToolProgress?: (
     callback: (event: import('./basic-chat-runs').BasicChatToolProgressEvent) => void
   ) => () => void
+  /** Main-host in-progress reply text, pushed while a model step streams. */
+  onBasicChatReplyStream?: (
+    callback: (event: import('./basic-chat-runs').BasicChatReplyStreamEvent) => void
+  ) => () => void
   onLocalChatApiRequest: (handler: (call: LocalChatCall) => Promise<LocalChatResult>) => () => void
   invoke: (channel: string, ...args: any[]) => Promise<any>
   getPathForFile: (file: File) => string

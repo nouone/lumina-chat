@@ -86,6 +86,7 @@ import MessageErrTips from './MessageErrTips'
 import MessageStatuses, { PreparingToolCallStatus } from './MessageLoading'
 import { getMessageActionVisibilityClass, type MessageButtonGroup } from './message-action-state'
 import { useReplySpeechActive } from '@/packages/text-to-speech'
+import { useLiveReplyMessage } from '@/stores/main-host-live-reply'
 import { shouldRightAlignMessage } from './message-layout'
 import { getMessagePreviewText } from './message-navigation-utils'
 import { getMessageRoleClass } from './message-role-class'
@@ -177,7 +178,7 @@ const BackgroundTaskNotificationUI: FC<{ task: MessageBackgroundTask; className?
 const _Message: FC<Props> = (props) => {
   const {
     sessionId,
-    msg,
+    msg: storedMsg,
     className,
     collapseThreshold,
     buttonGroup = 'auto',
@@ -190,6 +191,7 @@ const _Message: FC<Props> = (props) => {
     assistantAvatarKey,
     sessionPicUrl,
   } = props
+  const msg = useLiveReplyMessage(sessionId, storedMsg)
 
   const { t } = useTranslation()
   const theme = useTheme()

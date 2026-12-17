@@ -100,15 +100,22 @@ describe('BasicGenerationPreparation', () => {
   })
 
   it('coerces system messages for models that do not accept a system role', async () => {
+    const request = createRequest(createModel({ system: false }))
     const prepared = await new BasicGenerationPreparation<TestContext>({
       prepareTools: async () => ({ tools: {}, instructions: 'Saved memory' }),
-    }).prepare(createRequest(createModel({ system: false })))
+    }).prepare(request)
 
     expect(prepared.promptMessages[0].role).toBe('user')
     expect(prepared.coreMessages[0].role).toBe('user')
     const text = JSON.stringify(prepared.coreMessages[0])
     expect(text.indexOf('Original system prompt')).toBeLessThan(text.indexOf('Saved memory'))
     expect(text.indexOf('Saved memory')).toBeLessThan(text.indexOf('Read both inputs'))
+    // Fenced, not just re-roled: the standing prompt stays ahead of the request
+    // while an engine that titles from the first user turn strips it and reads
+    // "Read both inputs" as the opening. The persisted message stays unfenced.
+    const fenced = prepared.promptMessages[0].contentParts[0]
+    expect(fenced.type === 'text' && fenced.text.startsWith('<system-reminder>\n')).toBe(true)
+    expect(request.messages[0].contentParts[0]).toEqual({ type: 'text', text: 'Original system prompt' })
   })
 
   it.each([false, true])('preserves tool history only when some tools are available (%s)', async (hasTools) => {

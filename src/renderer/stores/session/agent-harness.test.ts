@@ -218,6 +218,27 @@ async function toUpstreamMessages(coreMessages: ModelMessage[]) {
   return convertToOpenAICompatibleChatMessages(prompt)
 }
 
+/** Flattens a wire message's text parts, the way a provider joins them. */
+function wireText(message: ModelMessage): string {
+  return wireTextParts(message).join('\n')
+}
+
+/** The text parts of a wire message, in order. */
+function wireTextParts(message: ModelMessage): string[] {
+  const content = (message as { content?: unknown }).content
+  if (typeof content === 'string') return [content]
+  if (Array.isArray(content)) {
+    return content
+      .filter((part) => part && typeof part === 'object' && (part as { type?: string }).type === 'text')
+      .map((part) => (part as { text: string }).text)
+  }
+  return []
+}
+
+function isFencedBlock(text: string): boolean {
+  return text.startsWith('<system-reminder>') && text.endsWith('</system-reminder>')
+}
+
 describe('computeEffectiveAgentMode', () => {
   test('off when the platform does not support agent mode', () => {
     expect(computeEffectiveAgentMode('on', false)).toBe('off')
@@ -663,6 +684,116 @@ describe('prepareAgentGenerationHarness', () => {
     expect(serialized.indexOf('HOUSE_RULES_PROMPT')).toBeGreaterThanOrEqual(0)
     expect(serialized.indexOf('HOUSE_RULES_PROMPT')).toBeLessThan(serialized.indexOf('## Runtime'))
     expect(serialized.indexOf('## Runtime')).toBeLessThan(serialized.indexOf('USER_QUESTION_TEXT'))
+
+    // The coerced block is fenced, so the injected standing prompt stops being
+    // the conversation's opening on the wire: Lamina's titler strips
+    // <system-reminder> blocks and titles from the user's own words instead of
+    // "Rigorous AI Assistant System Instructions". Asserted per part rather than
+    // on the flattened turn: the fenced body quotes the tag pair itself (the
+    // contract line), so a regex strip cannot tell the outer fence from that
+    // inner example.
+    const parts = wireTextParts(prepared.coreMessages[0])
+    expect(isFencedBlock(parts[0])).toBe(true)
+    expect(parts[0]).toContain('HOUSE_RULES_PROMPT')
+    // What is left once the fenced, out-of-band blocks are dropped is the user's
+    // own turn, in front.
+    expect(parts.filter((part) => !isFencedBlock(part))[0]).toBe('USER_QUESTION_TEXT')
+    // The stored session prompt is untouched: the fence is request-only.
+    expect(getMessageText(systemMessage, false, false)).toBe('HOUSE_RULES_PROMPT')
+  })
+
+  test('keeps the fenced prompt prefix byte-identical across turns of one session', async () => {
+    const now = Date.now()
+    const systemMessage: Message = {
+      id: 'msg-sys',
+      role: MessageRoleEnum.System,
+      timestamp: now,
+      contentParts: [{ type: 'text', text: 'HOUSE_RULES_PROMPT' }],
+    }
+    const firstTurn: Message = {
+      id: 'msg-1',
+      role: MessageRoleEnum.User,
+      timestamp: now,
+      contentParts: [{ type: 'text', text: 'FIRST_QUESTION' }],
+    }
+    const model = () => createMockModel({ isSupportSystemMessage: vi.fn().mockReturnValue(false) } as Partial<ModelInterface>)
+    const run = (messages: Message[], targetMsgIx: number) =>
+      prepareAgentGenerationHarness({
+        session: createSession(),
+        settings: {
+          provider: ModelProviderEnum.ChatboxAI,
+          modelId: 'test-model',
+        } as SessionSettings,
+        globalSettings: {} as Settings,
+        configs: { uuid: 'config-1' } as Config,
+        messages,
+        targetMsgIx,
+        model: model(),
+        dependencies: createModelDependencies(),
+        webBrowsing: false,
+        agentModeValue: 'off',
+        agentModeLocked: false,
+        agentModeSupported: true,
+        signal: new AbortController().signal,
+        sandboxProviderFactory: () => sandboxProviderMock as unknown as SandboxProvider,
+        isPro: () => true,
+      })
+
+    const first = await run([systemMessage, firstTurn], 2)
+    const second = await run(
+      [
+        systemMessage,
+        firstTurn,
+        { id: 'reply-1', role: MessageRoleEnum.Assistant, timestamp: now + 1000, contentParts: [{ type: 'text', text: 'FIRST_ANSWER' }] },
+        { id: 'msg-2', role: MessageRoleEnum.User, timestamp: now + 2000, contentParts: [{ type: 'text', text: 'SECOND_QUESTION' }] },
+      ],
+      4
+    )
+
+    // Prompt-cache stability: the fenced prefix is rebuilt from frozen prompt
+    // bytes, so the outgoing prefix of turn two is identical to turn one.
+    expect(wireText(second.coreMessages[0])).toBe(wireText(first.coreMessages[0]))
+    expect(wireText(second.coreMessages[0]).startsWith('<system-reminder>\nHOUSE_RULES_PROMPT')).toBe(true)
+  })
+
+  test('fences the agent-mode standing prompt for models without system support', async () => {
+    // Agent mode builds its own injected prompt and used to pick `user` at
+    // construction time for these models, which bypassed the coercion branch
+    // entirely. It now rides the system slot so the single fenced coercion covers
+    // both modes.
+    const now = Date.now()
+    const prepared = await prepareAgentGenerationHarness({
+      session: createSession(),
+      settings: {
+        provider: ModelProviderEnum.ChatboxAI,
+        modelId: 'test-model',
+      } as SessionSettings,
+      globalSettings: {} as Settings,
+      configs: { uuid: 'config-1' } as Config,
+      messages: [
+        { id: 'msg-1', role: MessageRoleEnum.User, timestamp: now, contentParts: [{ type: 'text', text: 'AGENT_MODE_QUESTION' }] },
+      ],
+      targetMsgIx: 1,
+      model: createMockModel({ isSupportSystemMessage: vi.fn().mockReturnValue(false) } as Partial<ModelInterface>),
+      dependencies: createModelDependencies(),
+      webBrowsing: false,
+      agentModeValue: 'on',
+      agentModeLocked: true,
+      agentModeSupported: true,
+      signal: new AbortController().signal,
+      sandboxProviderFactory: () => sandboxProviderMock as unknown as SandboxProvider,
+      isPro: () => true,
+    })
+
+    expect(prepared.debug.effectiveAgentMode).toBe('on')
+    expect(prepared.coreMessages.map((message) => message.role)).not.toContain('system')
+
+    const parts = wireTextParts(prepared.coreMessages[0])
+    // The agent-mode persona block is the fenced one (its runtime line is the
+    // agent-mode marker), and the user's own text is the first unfenced part.
+    expect(isFencedBlock(parts[0])).toBe(true)
+    expect(parts[0]).toContain('Session context captured:')
+    expect(parts.filter((part) => !isFencedBlock(part))[0]).toBe('AGENT_MODE_QUESTION')
   })
 
   test('injects no time reminder during a rapid exchange', async () => {

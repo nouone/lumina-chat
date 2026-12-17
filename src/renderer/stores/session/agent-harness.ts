@@ -32,6 +32,7 @@ import {
   shouldDisableClaudeThinkingForUnsignedResume,
 } from '@shared/utils/reasoning-control'
 import {
+  coerceSystemMessagesToFencedUserMessages,
   formatTimestampWithZone,
   insertTimeGapReminders,
   SYSTEM_REMINDER_PROMPT_INSTRUCTION,
@@ -416,7 +417,10 @@ export async function prepareAgentGenerationHarness(
     injectedMessages = [
       {
         id: `agent-system-prompt-${promptContextSnapshot.capturedAt}`,
-        role: model.isSupportSystemMessage() ? 'system' : 'user',
+        // Always the system slot, even when the model cannot carry one: the
+        // coercion branch below fences and flips it to `user`, so both modes
+        // share a single fence site instead of duplicating the rule.
+        role: 'system',
         timestamp: promptContextSnapshot.capturedAt,
         contentParts: [{ type: 'text', text: systemText }],
       },
@@ -458,10 +462,15 @@ export async function prepareAgentGenerationHarness(
   injectedMessages = insertVoiceReminder(injectedMessages)
 
   if (!model.isSupportSystemMessage()) {
-    injectedMessages = injectedMessages.map((message) => ({
-      ...message,
-      role: message.role === 'system' ? 'user' : message.role,
-    }))
+    // Fenced copy instead of a bare role flip. `sequenceMessages` merges the
+    // result into the first user turn, so a bare flip makes the standing
+    // prompt's own opening line (`# System Instructions`) the conversation's
+    // opening on the wire — which is how Lamina's titler came to name chats
+    // after the injected prompt. The fence is what that derivation strips, so
+    // the user's own text reads as the opening while the instructions still
+    // precede the request. Applied to frozen prompt bytes, so the cached prefix
+    // stays byte-identical across turns of a session.
+    injectedMessages = coerceSystemMessagesToFencedUserMessages(injectedMessages)
   }
 
   injectedMessages = sequenceMessages(injectedMessages)

@@ -56,6 +56,7 @@ import type {
   BasicChatRead,
   BasicChatRun,
   BasicChatRunMirrorEvent,
+  BasicChatReplyStreamEvent,
   BasicChatRunToolCounts,
   BasicChatSelection,
   BasicChatSession,
@@ -339,6 +340,36 @@ const MAIN_HOST_MAX_TOOL_STEPS = 500
 const STEP_FIRST_CHUNK_TIMEOUT_MS = 90_000
 // How often a generating reply is saved (and re-sent to the window) mid-step.
 const CHECKPOINT_INTERVAL_MS = 2_000
+/** How often the in-progress reply is pushed to the window (display only). */
+const REPLY_STREAM_INTERVAL_MS = 50
+
+function createReplyStream(
+  send: ((event: BasicChatReplyStreamEvent) => void) | undefined,
+  sessionId: string,
+  messageId: string,
+  from: number,
+  read: () => { parts: MessageContentParts; status: Message['status'] }
+) {
+  let timer: ReturnType<typeof setTimeout> | undefined
+  let last = 0
+  const emit = () => {
+    timer = undefined
+    last = Date.now()
+    const { parts, status } = read()
+    send?.({ sessionId, messageId, from, parts: parts.slice(from), status })
+  }
+  return {
+    push() {
+      if (!send || timer) return
+      timer = setTimeout(emit, Math.max(0, REPLY_STREAM_INTERVAL_MS - (Date.now() - last)))
+    },
+    close() {
+      if (timer) clearTimeout(timer)
+      timer = undefined
+      send?.({ sessionId, messageId, done: true })
+    },
+  }
+}
 const STEP_IDLE_TIMEOUT_MS = 60_000
 // Consecutive steps that produced only failed/unparsed tool calls before giving up.
 const MAX_TOOL_RECOVERY_STEPS = 3
@@ -4035,6 +4066,15 @@ export class BasicChatRunService {
             }
           | undefined
         let idleTimedOut: StepIdleTimeout | undefined
+        let unsaved = false
+        const replyStream = createReplyStream(
+          this.approvals?.onReplyStream,
+          session.id,
+          run.reply.id,
+          // One part earlier: a continued step can append to the previous text part.
+          Math.max(0, stepStart - 1),
+          () => ({ parts: state.contentParts, status: run.reply.status })
+        )
         try {
         for await (const part of stream) {
           signal.throwIfAborted()
@@ -4050,13 +4090,13 @@ export class BasicChatRunService {
             // Unparseable/invalid tool calls arrive as tool-error (often with no tool-call);
             // dropping them turned a failed call into a silent "Completed" turn.
             !(part.type === 'tool-error' && toolLoopEnabled) &&
-            // Work mode shows thinking and "preparing tool call" progress like the renderer path did.
+            part.type !== 'reasoning-start' &&
+            part.type !== 'reasoning-delta' &&
+            part.type !== 'reasoning-end' &&
+            // Work mode shows "preparing tool call" progress like the renderer path did.
             !(
               toolLoopEnabled &&
-              (part.type === 'reasoning-start' ||
-                part.type === 'reasoning-delta' ||
-                part.type === 'reasoning-end' ||
-                part.type === 'tool-input-start' ||
+              (part.type === 'tool-input-start' ||
                 part.type === 'tool-input-delta' ||
                 part.type === 'tool-input-end' ||
                 part.type === 'status')
@@ -4074,10 +4114,13 @@ export class BasicChatRunService {
           if (!result.skipUpdate || (toolLoopEnabled && result.statusChunk)) {
             run.reply.contentParts = state.contentParts
             run.reply.usage = state.usage
+            replyStream.push()
+            unsaved = true
             // Every save re-sends the whole reply to the window; keep it modest on long runs.
             if (Date.now() - lastCheckpoint >= CHECKPOINT_INTERVAL_MS) {
               await this.store.checkpoint(session.id, run)
               lastCheckpoint = Date.now()
+              unsaved = false
             }
           }
           // Steering boundary: the chunk was fully applied to `state`, the
@@ -4123,10 +4166,14 @@ export class BasicChatRunService {
             }
           }
         }
+        // Save what was streamed before the live copy is dropped, so the window
+        // does not fall back to a 2s-old row while tools run.
+        if (unsaved && !steer && this.approvals?.onReplyStream) await this.store.checkpoint(session.id, run)
         } catch (error) {
           if (!(error instanceof StepIdleTimeout) || signal.aborted) throw error
           idleTimedOut = error
         } finally {
+          replyStream.close()
           signal.removeEventListener('abort', forwardAbort)
         }
         if (idleTimedOut)

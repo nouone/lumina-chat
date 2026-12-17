@@ -1173,13 +1173,17 @@ export function evaluateToolCallPolicy(input: ToolPolicyEvaluationInput): ToolPo
     }
   }
   if (input.judge && actionClass !== 'read') return decision('denied', 'The Judge has read-only tool access.')
-  if (actionClass === 'unverifiable' && input.unattended) {
-    return decision('denied', 'Unverifiable tools are unavailable to unattended runs.')
-  }
   // Local test, typecheck, lint and git add/commit commands never reach the network, so reading
   // untrusted content does not make them unverifiable. Commands on the user's always-ask list do not qualify.
+  // Computed before the unattended check below: an unattended run has no one to answer an
+  // approval prompt, so a command that cannot reach the network is let through outright rather
+  // than treated the same as any other unverifiable command.
   const localOnly = toolName === 'run_command' && typeof command === 'string' && !!safety &&
     isLocalOnlyRunCommand(command, safety.alwaysAskCommands)
+  if (actionClass === 'unverifiable' && input.unattended) {
+    if (localOnly) return decision('allowed', undefined, localOnly)
+    return decision('denied', 'Unverifiable tools are unavailable to unattended runs.')
+  }
   if (isTaintDenied({ tainted: input.tainted, actionClass, toolName, localOnly })) {
     return decision('denied', 'This command cannot verify outbound destinations after reading untrusted content.', localOnly)
   }

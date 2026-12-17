@@ -9,6 +9,7 @@ import {
   basicChatApprovalMirror,
   basicChatJudgeMirror,
   basicChatToolProgress,
+  basicChatReplyStream,
   basicChatStorageArgument,
   basicChatStorageReady,
   basicChatStorageRequest,
@@ -69,6 +70,7 @@ const electronHandler: ElectronIPC = {
   onBasicChatApprovalMirror: createListener(basicChatApprovalMirror),
   onBasicChatJudgeMirror: createListener(basicChatJudgeMirror),
   onBasicChatToolProgress: createListener(basicChatToolProgress),
+  onBasicChatReplyStream: createListener(basicChatReplyStream),
   getPathForFile: (file: File) => webUtils.getPathForFile(file),
   onSystemThemeChange: (callback: () => void) => {
     ipcRenderer.on('system-theme-updated', callback)

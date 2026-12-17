@@ -113,6 +113,8 @@ export interface BasicChatApprovalOptions {
    * blocked sites); absent leaves web_search and parse_link unoffered.
    */
   webTools?: import('./main-host-tool-executor').MainHostToolExecutorOptions['webTools']
+  /** Display-only push of the in-progress reply while a model step streams. */
+  onReplyStream?: (event: import('@shared/basic-chat-runs').BasicChatReplyStreamEvent) => void
   /** Pushes run_program progress events (basic-chat:tool-progress). */
   onToolProgress?: (event: import('@shared/basic-chat-runs').BasicChatToolProgressEvent) => void
 }

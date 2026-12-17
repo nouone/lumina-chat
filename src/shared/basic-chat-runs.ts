@@ -292,6 +292,21 @@ export interface BasicChatToolProgressEvent {
   progress: { operations: number; lastTool: string; startedAt: number }
 }
 
+/** Push channel: the in-progress reply while a model step streams. Display only, never persisted. */
+export const basicChatReplyStream = 'basic-chat:reply-stream'
+
+export type BasicChatReplyStreamEvent =
+  | {
+      sessionId: string
+      messageId: string
+      done?: false
+      /** Index in contentParts where `parts` begins; earlier parts come from the stored row. */
+      from: number
+      parts: import('./types').Message['contentParts']
+      status?: import('./types').Message['status']
+    }
+  | { sessionId: string; messageId: string; done: true }
+
 /** Push channel: main-host run state mirrored into the renderer's RunLedger. */
 export const basicChatRunMirror = 'basic-chat:run-mirror'
 

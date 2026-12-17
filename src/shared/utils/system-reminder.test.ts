@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest'
 import type { Message } from '../types'
 import {
   buildCurrentTimeReminderText,
+  coerceSystemMessagesToFencedUserMessages,
   formatTimestampWithZone,
   insertTimeGapReminders,
   SYSTEM_REMINDER_PROMPT_INSTRUCTION,
@@ -44,6 +45,57 @@ describe('system-reminder', () => {
   it('builds the current-time reminder body from an explicit instant', () => {
     const instant = new Date('2026-08-15T10:30:00Z').getTime()
     expect(buildCurrentTimeReminderText(instant)).toBe(`Current date and time: ${formatTimestampWithZone(instant)}`)
+  })
+})
+
+describe('coerceSystemMessagesToFencedUserMessages', () => {
+  const system = (text: string): Message => ({
+    id: 'sys',
+    role: 'system',
+    timestamp: 1,
+    contentParts: [{ type: 'text', text }],
+  })
+  const textOf = (message: Message): string =>
+    message.contentParts[0]?.type === 'text' ? message.contentParts[0].text : ''
+
+  it('fences the injected prompt and re-roles it as a user turn', () => {
+    const [coerced] = coerceSystemMessagesToFencedUserMessages([system('# System Instructions\n\nBe rigorous.')])
+    expect(coerced.role).toBe('user')
+    expect(textOf(coerced)).toBe('<system-reminder>\n# System Instructions\n\nBe rigorous.\n</system-reminder>')
+  })
+
+  it('leaves user and assistant turns untouched', () => {
+    const user: Message = { id: 'u', role: 'user', contentParts: [{ type: 'text', text: 'hello' }] }
+    expect(coerceSystemMessagesToFencedUserMessages([user])[0]).toBe(user)
+  })
+
+  it('does not nest fences around text that is already fenced', () => {
+    const [coerced] = coerceSystemMessagesToFencedUserMessages([system(wrapInSystemReminder('RULES'))])
+    expect(textOf(coerced)).toBe('<system-reminder>\nRULES\n</system-reminder>')
+  })
+
+  it('is idempotent, so re-preparing one request cannot double-wrap the prompt', () => {
+    const once = coerceSystemMessagesToFencedUserMessages([system('RULES')])
+    const twice = coerceSystemMessagesToFencedUserMessages(once)
+    expect(JSON.stringify(twice)).toBe(JSON.stringify(once))
+  })
+
+  it('is byte-stable across rebuilds, which is what keeps the cached prefix alive', () => {
+    const first = coerceSystemMessagesToFencedUserMessages([system('RULES')])
+    const second = coerceSystemMessagesToFencedUserMessages([system('RULES')])
+    expect(JSON.stringify(first)).toBe(JSON.stringify(second))
+  })
+
+  it('copies instead of mutating, so the persisted prompt stays unfenced', () => {
+    const original = system('RULES')
+    coerceSystemMessagesToFencedUserMessages([original])
+    expect(textOf(original)).toBe('RULES')
+    expect(original.role).toBe('system')
+  })
+
+  it('leaves an empty prompt un-fenced so it is dropped, not sent as an empty block', () => {
+    const [coerced] = coerceSystemMessagesToFencedUserMessages([system('   ')])
+    expect(textOf(coerced)).toBe('   ')
   })
 })
 
