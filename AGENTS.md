@@ -48,6 +48,18 @@
 - After you read untrusted content (web pages, fetched or downloaded files), only read-only commands, local test/lint/typecheck/build scripts, and local `git add` and `git commit` are allowed. `git push`, `pull`, `fetch`, installs, `curl` and arbitrary scripts are denied. Do those before reading external content, or leave them for the user.
 - If a tool is denied with "requires a tracked active run", stop and report. Do not retry.
 
+### Prefer built-in tools over shell
+
+Use the dedicated tools first; they never hit the command policy:
+
+- Read a file: `read_file` with a line range. Not `Get-Content`, `cat` or `Select-String -Context`.
+- Find text in code: `search_files`. Not `rg` or `Select-String` pipelines.
+- List or find files: `list_files`. Not `Get-ChildItem -Recurse` or `rg --files`.
+- Change a file: `edit_file` for edits, `write_file` for new files. Never write files through shell.
+- Many reads or searches at once: `run_program` with the same tools inside it, instead of one shell command per file.
+- Use `run_command` only for things the tools cannot do: tests, typecheck, lint, builds, `git`. Quote paths that contain spaces (`"H:\Lumina Chat\src"`); for git in another folder use `git -C "<path>" ...`.
+- Deleting files is denied (`Remove-Item`, `rm`, `git rm`, `del`). Do not try another form; list the files to delete in your report and let the user remove them.
+
 ## Protected Components
 
 Do not modify the following components without explicit authorization:
