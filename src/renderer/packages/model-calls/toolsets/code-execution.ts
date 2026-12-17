@@ -1,16 +1,19 @@
 import {
-  applyCommandOutputFilter,
-  commandOutputFilterSchema,
   formatCommandOutputFilterNotice,
   normalizeCommandOutputFilter,
   type RawCommandOutputFilter,
   readCommandOutputFilterSummary,
 } from '@shared/command-output-filter'
+import { buildCodeExecutionResult } from '@shared/sandbox/exec-tool-result'
 import { WHOLE_DOCUMENT_READ_GUIDANCE } from '@shared/context/attachment-guidance'
 import {
   CREATE_DOWNLOAD_TOOL_DESCRIPTION,
   createDownloadInputSchema,
 } from '@shared/tools/create-download'
+import {
+  CODE_EXECUTION_TOOL_DESCRIPTION,
+  codeExecutionInputSchema,
+} from '@shared/tools/code-execution'
 import { isTextFilePath } from '@shared/file-extensions'
 import { readFileToolDescription } from '@shared/main-host-tools'
 import {
@@ -21,7 +24,6 @@ import {
 } from '@shared/sandbox/attachment-path'
 import {
   DEFAULT_EXEC_TIMEOUT,
-  SANDBOX_EXEC_INLINE_OUTPUT_LIMIT,
   type SandboxExecLanguage,
   type SandboxProvider,
   type SandboxReadResult,
@@ -290,37 +292,8 @@ export function buildCodeExecutionTools(context: CodeExecutionContext): {
   }
 
   const code_execution: ToolSet[string] = {
-    description:
-      'Run short Node.js, PowerShell (Windows), or Bash code in a sandbox for lightweight file processing, data analysis, ' +
-      'calculations, simple HTML/SVG/Canvas chart generation, and file conversion. Prefer Node.js built-ins ' +
-      'and shell tools. Avoid installing packages or creating projects unless the user explicitly asks for ' +
-      'that and the task cannot be completed with the available runtime. To create or modify files, prefer ' +
-      'the write_file/edit_file tools rather than writing through code here. Use relative paths (they resolve ' +
-      'to the working directory); do not use /home/user. Generated files can be made downloadable via create_download. ' +
-      'Optional output_filter keeps only the lines matching literal patterns, with surrounding context, before inline truncation.',
-    inputSchema: validatedToolSchema({
-      type: 'object',
-      properties: {
-        code: {
-          type: 'string',
-          description: 'The code to execute',
-        },
-        language: {
-          type: 'string',
-          enum: ['node', 'powershell', 'bash'],
-          default: 'node',
-          description:
-            'Execution language. Prefer Node.js for cross-platform processing, PowerShell for native Windows commands, and Bash for POSIX-specific scripts.',
-        },
-        timeout: {
-          type: 'number',
-          description: 'Timeout in ms (default: 120000)',
-        },
-        output_filter: commandOutputFilterSchema(),
-      },
-      required: ['code'],
-      additionalProperties: false,
-    }),
+    description: CODE_EXECUTION_TOOL_DESCRIPTION,
+    inputSchema: validatedToolSchema(codeExecutionInputSchema),
     execute: async (input, { abortSignal, toolCallId }) => {
       const codeInput = input as {
         code: string
@@ -363,31 +336,9 @@ export function buildCodeExecutionTools(context: CodeExecutionContext): {
 
       // The executor filters the complete raw streams and reports the summary when it understands
       // the parameter. An executor that ignored it leaves the job here, on the text it did return,
-      // so the counts always describe the output the filter actually saw.
-      const appliedFilter = readCommandOutputFilterSummary(result.outputFilter)
-      const localFilter =
-        appliedFilter === undefined && outputFilter
-          ? applyCommandOutputFilter(result.stdout, result.stderr, outputFilter)
-          : undefined
-      const inlineStdout = appliedFilter ? result.stdout : (localFilter?.stdout ?? result.stdout)
-      const inlineStderr = appliedFilter ? result.stderr : (localFilter?.stderr ?? result.stderr)
-      const filterSummary = appliedFilter ?? localFilter?.summary
-
-      const stdout = truncateOutput(inlineStdout, SANDBOX_EXEC_INLINE_OUTPUT_LIMIT)
-      const stderr = truncateOutput(inlineStderr, SANDBOX_EXEC_INLINE_OUTPUT_LIMIT)
-      // The capture is only useful once something was cut: in the executor, by the filter, or here.
-      const filterDroppedLines = filterSummary !== undefined && filterSummary.keptLines < filterSummary.totalLines
-      const outputWasShortened =
-        result.outputTruncated === true || stdout !== inlineStdout || stderr !== inlineStderr || filterDroppedLines
-      return {
-        stdout,
-        stderr,
-        exitCode: cancelled ? 130 : result.exitCode,
-        errorCode: result.errorCode,
-        ...(cancelled ? { cancelled: true } : {}),
-        ...(result.outputFile && outputWasShortened ? { outputFile: result.outputFile } : {}),
-        ...(filterSummary ? { outputFilter: filterSummary } : {}),
-      }
+      // so the counts always describe the output the filter actually saw. The capture is only
+      // useful once something was cut: in the executor, by the filter, or here.
+      return buildCodeExecutionResult(result, outputFilter, { cancelled })
     },
     toModelOutput: toTextModelOutput(formatCodeExecutionOutput),
   }
