@@ -4087,6 +4087,9 @@ export class BasicChatRunService {
             part.type !== 'text-delta' &&
             part.type !== 'text-end' &&
             part.type !== 'tool-call' &&
+            // finish-step carries the step's prompt size (usage.lastStepInputTokens),
+            // which anchors the composer's context badge while a run is still going.
+            part.type !== 'finish-step' &&
             // Unparseable/invalid tool calls arrive as tool-error (often with no tool-call);
             // dropping them turned a failed call into a silent "Completed" turn.
             !(part.type === 'tool-error' && toolLoopEnabled) &&
