@@ -110,13 +110,32 @@ const NPX_VERIFICATION_TOOLS = new Set(['tsc', 'vitest', 'jest', 'eslint', 'moch
 /** Flags that turn a verification command into a long-running watcher. */
 const VERIFICATION_DENIED_FLAGS = ['-w', '--watch']
 
-/** Split one statement on `|` / `||`, dropping empty segments. */
+/**
+ * Split one statement on `|` / `||` outside quotes, dropping empty segments.
+ * Quote-aware like `splitTopLevel`: a `|` inside quotes is part of the
+ * argument (for example `Select-String -Pattern "a|b"`), not a pipeline.
+ */
 function splitPipelineSegments(statement: string): string[] {
-  return statement
-    .split(/\s*\|\s*/)
-    .filter((segment) => segment.length > 0)
-    .flatMap((segment) => segment.split(/\s*\|\|\s*/))
-    .filter((segment) => segment.length > 0)
+  const parts: string[] = []
+  let current = ''
+  let inSingle = false
+  let inDouble = false
+  for (let i = 0; i < statement.length; i++) {
+    const ch = statement[i]
+    if (ch === "'" && !inDouble) inSingle = !inSingle
+    else if (ch === '"' && !inSingle) inDouble = !inDouble
+    else if (ch === '|' && !inSingle && !inDouble) {
+      parts.push(current)
+      current = ''
+      // `||` is already denied syntax before splitting; consume it so the
+      // empty middle segment matches the previous behaviour.
+      if (statement[i + 1] === '|') i++
+      continue
+    }
+    current += ch
+  }
+  parts.push(current)
+  return parts.map((part) => part.trim()).filter((part) => part.length > 0)
 }
 
 /** Repo scripts the local tier may run through a package manager (`pnpm run test:unit`, ...). */
@@ -233,19 +252,29 @@ function analyzeCommand(token: string): TokenAnalysis | { error: string } {
 }
 
 function classifyGit(args: string[]): string | null {
-  if (!args.length) return 'git requires a subcommand'
-  const sub = args[0].toLowerCase()
+  // The `-C <path>` global option only relocates the repository, so the
+  // subcommand is whatever follows it. No other global option is accepted:
+  // `-c` sets arbitrary config and `--exec-path` changes which binary runs.
+  let subIndex = 0
+  if (args[0] === '-C') {
+    if (!args[1]) return 'git -C requires a path'
+    subIndex = 2
+  }
+  if (subIndex >= args.length) return 'git requires a subcommand'
+  const sub = args[subIndex].toLowerCase()
   if (!GIT_READ_ONLY_SUBCOMMANDS.has(sub)) return `git ${sub} is not a read-only git subcommand`
   if (sub === 'tag' || sub === 'branch') {
     // Only listing forms are allowed.
-    const listing = args.some((arg) => arg === '-l' || arg === '--list')
+    const listing = args.slice(subIndex + 1).some((arg) => arg === '-l' || arg === '--list')
     if (!listing) return `git ${sub} without a listing flag is denied`
   }
   if (sub === 'config') {
-    const reading = args.some((arg) => arg === '--get' || arg === '--list' || arg === '-l' || arg === '-l --')
+    const reading = args
+      .slice(subIndex + 1)
+      .some((arg) => arg === '--get' || arg === '--list' || arg === '-l' || arg === '-l --')
     if (!reading) return 'git config requires --get/--list to be read-only'
   }
-  for (const arg of args.slice(1)) {
+  for (const arg of args.slice(subIndex + 1)) {
     if (GIT_DENIED_FLAGS.includes(arg)) return `git ${sub} with ${arg} is denied`
   }
   return null

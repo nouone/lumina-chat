@@ -569,6 +569,18 @@ describe('main-host persisted approval requests', () => {
       request: { status: 'denied', resolutionReason: expect.stringContaining('untrusted content') },
     })
     expect(executeTool).not.toHaveBeenCalled()
+    // The denial reason must reach the tool-part UI, which reads `error`, not only `stderr`.
+    const read = await store.read(session.id)
+    const reply = read?.messages.find((message) => message.id === run.reply.id)
+    if (!reply) throw new Error('Missing reply')
+    expect(replyPart(reply, result.request.toolCallId)).toMatchObject({
+      state: 'error',
+      result: {
+        success: false,
+        error: expect.stringContaining('untrusted content'),
+        stderr: expect.stringContaining('untrusted content'),
+      },
+    })
   })
 
   it('denies unverifiable tools for unattended runs without creating a request', async () => {

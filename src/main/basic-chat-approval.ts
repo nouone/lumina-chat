@@ -300,15 +300,19 @@ export function approvalDeniedResult(
           : 'MCP tool denied by user.',
     }
   }
+  const commandDeniedMessage = expired
+    ? 'Command not run. The approval expired.'
+    : reason
+      ? `Command denied: ${reason}`
+      : 'Command denied by user.'
   return {
     success: false,
     exitCode: null,
     stdout: '',
-    stderr: expired
-      ? 'Command not run. The approval expired.'
-      : reason
-        ? `Command denied: ${reason}`
-        : 'Command denied by user.',
+    // `stderr` alone is not surfaced by the tool-part UI, which reads `error`;
+    // set both to the same denial reason.
+    stderr: commandDeniedMessage,
+    error: commandDeniedMessage,
   }
 }
 

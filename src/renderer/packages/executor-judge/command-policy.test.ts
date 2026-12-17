@@ -37,6 +37,21 @@ describe('classifyRunCommandReadOnly (fail-closed)', () => {
     expect(classifyRunCommandReadOnly('git config user.name x').allowed).toBe(false)
   })
 
+  it('treats a quoted pipe as an argument, not a pipeline separator', () => {
+    expect(classifyRunCommandReadOnly('rg -n foo src | Select-String -Pattern "a|b"').allowed).toBe(true)
+    expect(classifyRunCommandReadOnly("git log --oneline | Select-String -Pattern 'fix|feat'").allowed).toBe(true)
+    // The same pattern unquoted splits into a non-filter segment and is denied.
+    expect(classifyRunCommandReadOnly('rg -n foo src | Select-String -Pattern a|b').allowed).toBe(false)
+  })
+
+  it('classifies the subcommand after a leading git -C <path>', () => {
+    expect(classifyRunCommandReadOnly('git -C "H:/x y" status').allowed).toBe(true)
+    expect(classifyRunCommandReadOnly('git -C "H:/x y" push').allowed).toBe(false)
+    expect(classifyRunCommandReadOnly('git -c core.pager=evil status').allowed).toBe(false)
+    expect(classifyRunCommandReadOnly('git --exec-path=/x status').allowed).toBe(false)
+    expect(classifyRunCommandReadOnly('git -C').allowed).toBe(false)
+  })
+
   it('denies unknown commands', () => {
     expect(classifyRunCommandReadOnly('Remove-Item file.txt').allowed).toBe(false)
     expect(classifyRunCommandReadOnly('npm install').allowed).toBe(false)
@@ -131,6 +146,9 @@ describe('classifyLocalRunCommand (no network, fail-closed)', () => {
   it('allows test, typecheck and lint runners and package-manager test scripts', () => {
     expect(classifyLocalRunCommand('pnpm exec vitest run src/a.test.ts').allowed).toBe(true)
     expect(classifyLocalRunCommand('pnpm exec tsc --noEmit | Select-String "RunHistory"').allowed).toBe(true)
+    expect(classifyLocalRunCommand('pnpm exec tsc --noEmit | Select-String -Pattern "a|b"').allowed).toBe(true)
+    expect(classifyLocalRunCommand('pnpm exec tsc --noEmit | Select-String -Pattern a|b').allowed).toBe(false)
+    expect(classifyLocalRunCommand('git -C "H:/x y" status').allowed).toBe(true)
     expect(classifyLocalRunCommand('pnpm test').allowed).toBe(true)
     expect(classifyLocalRunCommand('pnpm run test:unit').allowed).toBe(true)
     expect(classifyLocalRunCommand('npx vitest run').allowed).toBe(true)
