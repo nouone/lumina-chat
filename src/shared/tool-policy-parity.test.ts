@@ -39,7 +39,18 @@ afterAll(() => rmSync(root, { recursive: true, force: true }))
 
 type PolicyCase = {
   name: string
-  tool: 'run_command' | 'read_file' | 'write_file' | 'user_exec' | 'code_execution' | 'load_skill' | 'install_skill' | `mcp__${string}`
+  tool:
+    | 'run_command'
+    | 'read_file'
+    | 'write_file'
+    | 'user_exec'
+    | 'code_execution'
+    | 'load_skill'
+    | 'install_skill'
+    | 'list_session_attachments'
+    | 'query_session_attachment'
+    | 'read_session_attachment_parents'
+    | `mcp__${string}`
   args: Record<string, unknown>
   path?: string
   tainted?: boolean
@@ -134,6 +145,11 @@ const policyTable: PolicyCase[] = [
   { name: 'skill: install is external', tool: 'install_skill', args: { sandboxPath: 'skill' }, expected: 'denied', reason: 'This action has no deterministically verified destination and approval contract.' },
   { name: 'skill: install in full_access', tool: 'install_skill', args: { sandboxPath: 'skill' }, approvalMode: 'full_access', expected: 'denied', reason: 'This action has no deterministically verified destination and approval contract.' },
   { name: 'skill: install unattended', tool: 'install_skill', args: { sandboxPath: 'skill' }, unattended: true, expected: 'denied', reason: 'This action has no deterministically verified destination and approval contract.' },
+  { name: 'attachment rag: list is a read', tool: 'list_session_attachments', args: {}, expected: 'allowed' },
+  { name: 'attachment rag: query is a read', tool: 'query_session_attachment', args: { query: 'renewal terms' }, expected: 'allowed' },
+  { name: 'attachment rag: query after taint', tool: 'query_session_attachment', args: { query: 'renewal terms' }, tainted: true, expected: 'allowed' },
+  { name: 'attachment rag: query judged', tool: 'query_session_attachment', args: { query: 'renewal terms' }, judge: true, expected: 'allowed' },
+  { name: 'attachment rag: read parents after taint', tool: 'read_session_attachment_parents', args: { parentIds: [3] }, tainted: true, expected: 'allowed' },
   ...approvalCases,
   ...fullAccessDenials,
 ]

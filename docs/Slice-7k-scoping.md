@@ -56,8 +56,32 @@ Tests (`src/main/basic-chat-run-service.test.ts`, 69 green): offered when the se
 
 Note on model-output formatting: main-host tool results are handed to the model as JSON (`toolResultOutput`), as for every other main-host tool; only the result *shape* needs parity, and it matches.
 
+## Pass 3 result — attachment RAG tools: DONE (all three ported)
+
+Feasibility first: the RAG database, vector store, embedding/rerank providers and the query SQL already live in main (`src/main/session-attachment-rag/db.ts`, `model-providers.ts`, `ipc-handlers.ts`), so no renderer bridge was needed and the port was unblocked.
+
+Shared definitions:
+
+- `src/shared/session-attachment-rag/attachment-rag-tools.ts` — the three descriptions/schemas, `buildSessionAttachmentQueryPlan` (the renderer's exact recall/final/rerank plan), and `sessionRetrievalAttachmentIds` (the renderer's gate predicate over `files`/`compactedFiles`).
+- `src/renderer/packages/model-calls/toolsets/session-attachment-rag.ts` and `src/renderer/stores/session/tools-builder.ts` now import these instead of their own inline copies (executors unchanged; `session-attachment-rag.test.ts` 5 green, `tools-builder.test.ts` 82 green).
+
+Main-side single implementation:
+
+- `src/main/session-attachment-rag/queries.ts` (new) — `listSessionAttachmentViews`, `querySessionAttachments`, `readSessionAttachmentParentBlocks` (+ `toRendererSessionAttachment`, `toTimestamp`) moved verbatim out of `ipc-handlers.ts`; the three IPC handlers now delegate with no behavior change, so the renderer channel and the work-mode executor cannot drift.
+- `src/main/main-host-tool-executor.ts` — `MainHostAttachmentRagOptions` seam (`attachmentIds`, `getAttachments`, `query`, `readParents`, optional `rerankModel`) plus `executeAttachmentRagTool`. Per call it re-resolves the session's attachment ids, scopes the query/read to them (never model-supplied), and builds the shared plan. Empty ids returns the `No large uploaded attachments...` error rather than an unscoped query.
+- `src/main/basic-chat-run-ipc.ts` — `mainHostAttachmentRag(storage)` wires the seam to the query module (lazy import; `db.ts` resolves sqlite paths at module load) and to `getDefaultRerankModelString` for the plan.
+- Gate: `mainHostToolsFor` is now async (takes `sessionId`) and offers all three only when `approvals.attachmentRag` is wired **and** the durable messages reference at least one retrieval-mode attachment — the same condition the renderer derives from its message list. Both call sites (`generate`, `resumeAfterApproval`) await it; work-mode behavior is otherwise unchanged.
+- Policy: `src/main/tool-policy.ts` classifies all three as `read`, matching `src/renderer/packages/model-calls/tool-admission.ts` `READ_TOOLS`. Five parity cases added (`src/shared/tool-policy-parity.test.ts`, 83 green), including after-taint and judge variants for the read-side tools.
+- Taint: a successful call taints the run via `MAIN_HOST_ATTACHMENT_RAG_READ_TOOLS` in both the direct and approval-resumed paths (all three are reads on both hosts).
+
+Deviation from parity (documented, not silent): the renderer falls back to the chatbox-ai remote `session_attachment_rerank` capability when no default rerank model is configured. That fallback is a renderer HTTP call (`packages/remote.ts`), so the main-host path uses only the configured default rerank model and otherwise queries without rerank. Embedding provider, recall/final limits and result shape are identical.
+
+Tests: `src/main/basic-chat-run-service.test.ts` 73 green — offered when the seam is wired and ids are present / hidden when the seam is absent / hidden when the session references none; a `query_session_attachment` call executes once, needs no approval and sets `basicChatRun.tainted`. `src/main/main-host-tool-executor.test.ts` 8 green — the three calls reach the seam with the session ids and the shared plan; empty ids produce the error result. `basic-chat-approval.test.ts` 44 green, `tsc --noEmit` 0 errors.
+
+**Dead names confirmed:** `search_uploaded_files` and `read_uploaded_file` exist only as strings in `src/renderer/packages/model-calls/tool-admission.ts:23` (`READ_TOOLS`) and `src/main/tool-policy.ts` (`MAIN_HOST_READ_TOOLS`). No description, schema, builder or executor anywhere in `src`/`packages` (the live file-reading tools are `read_file` and the `@shared/uploaded-file-tools.ts` `readFileSchema`). Nothing to port; they remain harmless policy allow-list entries.
+
 ## Open items carried into step 1
 
-1. `forget_memory`, `search_uploaded_files`, `read_uploaded_file`, `knowledge_base` have no located renderer implementation in the two searched directories — locate before designing.
+1. `forget_memory`, `knowledge_base` have no located renderer implementation in the two searched directories — locate before designing. (`search_uploaded_files` / `read_uploaded_file` resolved in pass 3: dead names.)
 2. Main-side "equivalent" entries marked INF need confirmation against `src/main/tool-policy.ts` and the named files.
 3. `load_skill` / `install_skill` resolved in pass 2: shared definitions moved to `src/shared/skills/skill-tools.ts`, main catalog in `src/main/skills/skill-catalog.ts`, seam wired in `basic-chat-run-ipc.ts`.

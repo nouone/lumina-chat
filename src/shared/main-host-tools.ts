@@ -12,6 +12,14 @@ import {
   installSkillInputSchema,
   loadSkillInputSchema,
 } from './skills/skill-tools'
+import {
+  LIST_SESSION_ATTACHMENTS_TOOL_DESCRIPTION,
+  QUERY_SESSION_ATTACHMENT_TOOL_DESCRIPTION,
+  READ_SESSION_ATTACHMENT_PARENTS_TOOL_DESCRIPTION,
+  listSessionAttachmentsInputSchema,
+  querySessionAttachmentInputSchema,
+  readSessionAttachmentParentsInputSchema,
+} from './session-attachment-rag/attachment-rag-tools'
 import type { RunCommandShell } from './types/command-execution'
 import { readFileSchema } from './uploaded-file-tools'
 import {
@@ -32,6 +40,17 @@ export const MAIN_HOST_NETWORK_READ_TOOLS = ['web_search', 'parse_link'] as cons
 export const MAIN_HOST_SKILL_READ_TOOLS = ['load_skill'] as const
 /** Skill tools offered only when main owns the skills service (the renderer's skill gate). */
 export const MAIN_HOST_SKILL_TOOLS = ['load_skill', 'install_skill'] as const
+/** Attachment retrieval text comes from the session's uploaded documents; all three taint like a read. */
+export const MAIN_HOST_ATTACHMENT_RAG_READ_TOOLS = [
+  'list_session_attachments',
+  'query_session_attachment',
+  'read_session_attachment_parents',
+] as const
+/**
+ * Session-attachment retrieval tools. Offered only when main owns the RAG service and the
+ * session references retrieval-mode attachments — the same gate the renderer applies.
+ */
+export const MAIN_HOST_ATTACHMENT_RAG_TOOLS = MAIN_HOST_ATTACHMENT_RAG_READ_TOOLS
 
 export const MAIN_HOST_TOOL_NAMES = [
   'read_file',
@@ -45,6 +64,7 @@ export const MAIN_HOST_TOOL_NAMES = [
   'parse_link',
   'load_skill',
   'install_skill',
+  ...MAIN_HOST_ATTACHMENT_RAG_TOOLS,
 ] as const
 
 export type MainHostToolName = (typeof MAIN_HOST_TOOL_NAMES)[number]
@@ -302,6 +322,21 @@ export function mainHostToolDefinitions(options: {
       name: 'install_skill',
       description: INSTALL_SKILL_TOOL_DESCRIPTION,
       inputSchema: installSkillInputSchema,
+    },
+    {
+      name: 'list_session_attachments',
+      description: LIST_SESSION_ATTACHMENTS_TOOL_DESCRIPTION,
+      inputSchema: listSessionAttachmentsInputSchema,
+    },
+    {
+      name: 'query_session_attachment',
+      description: QUERY_SESSION_ATTACHMENT_TOOL_DESCRIPTION,
+      inputSchema: querySessionAttachmentInputSchema,
+    },
+    {
+      name: 'read_session_attachment_parents',
+      description: READ_SESSION_ATTACHMENT_PARENTS_TOOL_DESCRIPTION,
+      inputSchema: readSessionAttachmentParentsInputSchema,
     },
   ]
 }

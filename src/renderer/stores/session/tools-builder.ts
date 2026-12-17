@@ -2,6 +2,7 @@ import type { PausedMemoryContext } from '@chatbox/core/application/memory'
 import type { ModelInterface } from '@shared/models/types'
 import type { SandboxSeedAttachment } from '@shared/sandbox/attachment-path'
 import type { SandboxProvider } from '@shared/sandbox-provider'
+import { sessionRetrievalAttachmentIds } from '@shared/session-attachment-rag/attachment-rag-tools'
 import { formatLoadSkillOutput, type LoadedSkill } from '@shared/skills/catalog'
 import {
   INSTALL_SKILL_TOOL_DESCRIPTION,
@@ -313,20 +314,7 @@ function formatUserExecOutput(output: unknown): string {
 
 /** Indexed files of the request, including those a compaction summary references. */
 function getSessionAttachmentRagIds(messages: Message[]): number[] {
-  return Array.from(
-    new Set(
-      messages.flatMap((message) =>
-        [...(message.files ?? []), ...(message.compactedFiles ?? [])]
-          .filter(
-            (file) =>
-              file.ragMode === 'session-retrieval' &&
-              file.sessionAttachmentAvailability !== 'blocked' &&
-              typeof file.sessionAttachmentId === 'number'
-          )
-          .map((file) => file.sessionAttachmentId as number)
-      )
-    )
-  )
+  return sessionRetrievalAttachmentIds(messages)
 }
 
 /**

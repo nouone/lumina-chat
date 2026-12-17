@@ -10,7 +10,9 @@ import {
 } from '@shared/basic-chat-runs'
 import { z } from 'zod'
 import type { KeyValueStoragePort } from '@chatbox/core/ports'
+import type { BasicChatStorage } from '@shared/basic-chat-runs'
 import { resolveProviderConcurrency } from '@shared/inference/provider-concurrency'
+import { sessionRetrievalAttachmentIds } from '@shared/session-attachment-rag/attachment-rag-tools'
 import { app, ipcMain, type WebContents } from 'electron'
 import { createModel } from './adapters'
 import { createBasicChatInferenceReservation } from './basic-chat-inference-reservation'
@@ -18,6 +20,7 @@ import { BasicChatPromptPreparer, createBasicChatPromptHostRepository } from './
 import { BasicChatRunService, setBasicChatStepTrace } from './basic-chat-run-service'
 import { openBasicChatStorage } from './basic-chat-session-storage'
 import { inferenceScheduler, mainInferenceSchedulingEnabled } from './inference-scheduling'
+import { getDefaultRerankModelString } from './rag-default-models'
 import type { ApprovalNotifier } from './approval-notification'
 import { BasicChatEventHub, setMainBasicChatEventHub } from './basic-chat-event-hub'
 import {
@@ -30,6 +33,7 @@ import {
   mainHostCheckFileVersion,
   mainHostFileMutationAdmission,
   mainHostResolveCommandRetry,
+  type MainHostAttachmentRagOptions,
   type MainHostSkillsOptions,
 } from './main-host-tool-executor'
 import type { MainMcpRuntime } from './mcp/mcp-runtime'
@@ -103,6 +107,32 @@ function mainHostSkills(): MainHostSkillsOptions {
 
 function logSkillsInstall(error: unknown): void {
   getLogger('basic-chat-runs').error('Could not auto-enable the installed skill', error)
+}
+
+/**
+ * Main-owned session-attachment retrieval (Slice 7k pass 3): the same main-side query
+ * functions the RAG IPC handlers expose, plus the renderer's offer gate — the retrieval-mode
+ * attachment ids referenced by the session's durable messages. The query module is imported
+ * lazily because the RAG database resolves on-disk paths when the module loads.
+ */
+function mainHostAttachmentRag(
+  storage: Pick<BasicChatStorage, 'read'>
+): MainHostAttachmentRagOptions {
+  const queries = () => import('./session-attachment-rag/queries.js')
+  return {
+    attachmentIds: async (sessionId) => {
+      const read = await storage.read(sessionId)
+      return sessionRetrievalAttachmentIds(read?.messages ?? [])
+    },
+    getAttachments: async (attachmentIds) =>
+      (await queries()).listSessionAttachmentViews([...attachmentIds]),
+    query: async (params) => (await queries()).querySessionAttachments(params),
+    readParents: async (params) => (await queries()).readSessionAttachmentParentBlocks(params),
+    // Same first preference as the renderer: the configured default rerank model. The
+    // renderer's fallback (the chatbox-ai remote session-rag capability) is a renderer
+    // HTTP call, so a main-owned run falls back to no rerank instead.
+    rerankModel: () => getDefaultRerankModelString(desktopSettings.readForOperation().settings),
+  }
 }
 
 function basicChatMemoryStorage(): Pick<KeyValueStoragePort, 'get' | 'set'> {
@@ -223,11 +253,13 @@ export function registerBasicChatRunHandlers(
               readSafetyLists: effectiveSafetyLists,
               webTools: mainHostWebTools,
               skills: mainHostSkills,
+              attachmentRag: () => mainHostAttachmentRag(storage),
               executeTool: (input) =>
                 executeMainHostTool(input, {
                   ...(mcp ? { mcp: mcp.service } : {}),
                   webTools: mainHostWebTools,
                   skills: mainHostSkills,
+                  attachmentRag: () => mainHostAttachmentRag(storage),
                 }),
               resolveCommandRetry: mainHostResolveCommandRetry,
               fileMutationAdmission: mainHostFileMutationAdmission,

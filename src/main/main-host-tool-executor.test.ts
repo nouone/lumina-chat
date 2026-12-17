@@ -217,4 +217,49 @@ describe('main-host tool executor', () => {
     expect(result).toMatchObject({ success: true, sandboxed: true })
     expect((result as { stdout: string }).stdout).toContain('sandbox-ok')
   }, 30_000)
+
+  test('runs attachment retrieval through the RAG seam with the session ids', async () => {
+    const query = vi.fn(async () => [{ parentId: 3 }])
+    const readParents = vi.fn(async () => [{ id: 3 }])
+    const options = {
+      attachmentRag: () => ({
+        attachmentIds: () => [7, 8],
+        getAttachments: async () => [{ id: 7 }],
+        query,
+        readParents,
+        rerankModel: () => 'test-provider:rerank-model',
+      }),
+    }
+    const listed = await executeMainHostTool(baseInput('list_session_attachments', {}), options)
+    expect(listed).toEqual([{ id: 7 }])
+    const hits = await executeMainHostTool(baseInput('query_session_attachment', { query: 'terms', limit: 4 }), options)
+    expect(hits).toEqual([{ parentId: 3 }])
+    expect(query).toHaveBeenCalledWith({
+      attachmentIds: [7, 8],
+      query: 'terms',
+      plan: {
+        recallTopK: 20,
+        finalTopK: 4,
+        rerank: { enabled: true, model: 'test-provider:rerank-model' },
+      },
+    })
+    const parents = await executeMainHostTool(baseInput('read_session_attachment_parents', { parentIds: [3] }), options)
+    expect(parents).toEqual([{ id: 3 }])
+    expect(readParents).toHaveBeenCalledWith({ parentIds: [3], attachmentIds: [7, 8] })
+  })
+
+  test('refuses attachment retrieval when the session references no attachments', async () => {
+    const result = await executeMainHostTool(
+      baseInput('list_session_attachments', {}),
+      {
+        attachmentRag: () => ({
+          attachmentIds: () => [],
+          getAttachments: async () => [],
+          query: async () => [],
+          readParents: async () => [],
+        }),
+      }
+    )
+    expect(result).toMatchObject({ error: expect.stringContaining('No large uploaded attachments') })
+  })
 })

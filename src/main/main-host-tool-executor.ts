@@ -10,8 +10,16 @@ import {
 import { compactFileEditSummary } from '@shared/file-edit-summary'
 import { type FileEditResult, type TextEdit } from '@shared/file-edits'
 import { buildEditStats, buildWriteStats } from '@shared/file-mutation-stats'
-import { isMcpToolName, normalizeEditArguments, RUN_COMMAND_MAX_TIMEOUT_MS, runCommandShell } from '@shared/main-host-tools'
+import {
+  isMcpToolName,
+  MAIN_HOST_ATTACHMENT_RAG_TOOLS,
+  normalizeEditArguments,
+  RUN_COMMAND_MAX_TIMEOUT_MS,
+  runCommandShell,
+} from '@shared/main-host-tools'
+import { buildSessionAttachmentQueryPlan } from '@shared/session-attachment-rag/attachment-rag-tools'
 import { remapPhantomHomePath } from '@shared/sandbox/phantom-home-path'
+import type { SessionAttachmentQueryPlan } from '@shared/types'
 import type { CommandApprovalMode } from '@shared/types/command-execution'
 import { resolveFailedCommandRetry } from './command-execution-policy'
 import { editTextFile, writeTextFile } from './file-mutations'
@@ -539,6 +547,12 @@ export interface MainHostToolExecutorOptions {
    * unoffered, mirroring the renderer gate on the skills feature being available.
    */
   skills?: () => MainHostSkillsOptions
+  /**
+   * Main-owned session-attachment retrieval for the three attachment RAG tools;
+   * absent leaves all three unoffered (the renderer's equivalent gate is the
+   * session having indexed retrieval-mode attachments).
+   */
+  attachmentRag?: () => MainHostAttachmentRagOptions
 }
 
 /** Main-side skill catalog view the skill executors run against. */
@@ -553,6 +567,52 @@ export interface MainHostSkillsOptions {
   ) => Promise<{ success: boolean; skillName: string; error?: string }>
   /** Called after a successful install so the host can auto-enable the skill and drop caches. */
   onInstalled?: (skillName: string) => void
+}
+
+/**
+ * Main-side session-attachment retrieval the attachment RAG tools run against.
+ * The read paths are the same main-owned query functions the RAG IPC handlers expose.
+ */
+export interface MainHostAttachmentRagOptions {
+  /** Retrieval-mode attachments the session's durable messages reference, resolved per call. */
+  attachmentIds: (sessionId: string) => Promise<readonly number[]> | readonly number[]
+  getAttachments: (attachmentIds: readonly number[]) => Promise<readonly unknown[]>
+  query: (params: {
+    attachmentIds: number[]
+    query: string
+    plan: SessionAttachmentQueryPlan
+  }) => Promise<readonly unknown[]>
+  readParents: (params: { parentIds: number[]; attachmentIds: number[] }) => Promise<readonly unknown[]>
+  /** Rerank model string for the query plan, resolved as on the renderer path. */
+  rerankModel?: () => string | undefined
+}
+
+async function executeAttachmentRagTool(
+  input: BasicChatToolExecutionInput,
+  options: MainHostToolExecutorOptions
+): Promise<unknown> {
+  const rag = options.attachmentRag?.()
+  if (!rag) throw new Error('Session attachment retrieval is unavailable.')
+  const attachmentIds = [...(await rag.attachmentIds(input.sessionId))]
+  if (attachmentIds.length === 0) {
+    return { error: 'No large uploaded attachments are available in this session.' }
+  }
+  if (input.toolName === 'list_session_attachments') return await rag.getAttachments(attachmentIds)
+  if (input.toolName === 'query_session_attachment') {
+    const query = typeof input.args.query === 'string' ? input.args.query : ''
+    if (!query.trim()) throw new Error('query must be a non-empty string.')
+    const limit = typeof input.args.limit === 'number' ? input.args.limit : undefined
+    return await rag.query({
+      attachmentIds,
+      query,
+      plan: buildSessionAttachmentQueryPlan(limit, rag.rerankModel?.()),
+    })
+  }
+  const parentIds = Array.isArray(input.args.parentIds)
+    ? input.args.parentIds.filter((id): id is number => typeof id === 'number')
+    : []
+  if (parentIds.length === 0) throw new Error('parentIds must be a non-empty array of numbers.')
+  return await rag.readParents({ parentIds, attachmentIds })
 }
 
 async function executeSkillTool(input: BasicChatToolExecutionInput, options: MainHostToolExecutorOptions): Promise<unknown> {
@@ -614,6 +674,9 @@ export async function executeMainHostTool(
     return await executeMainHostParseLink({ url, ...(maxLength !== undefined ? { maxLength } : {}) }, webTools)
   }
   if (input.toolName === 'run_command') return await executeRunCommand(input)
+  if ((MAIN_HOST_ATTACHMENT_RAG_TOOLS as readonly string[]).includes(input.toolName)) {
+    return await executeAttachmentRagTool(input, options)
+  }
   if (input.toolName === 'load_skill' || input.toolName === 'install_skill') {
     return await executeSkillTool(input, options)
   }

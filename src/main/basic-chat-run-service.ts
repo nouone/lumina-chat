@@ -67,6 +67,8 @@ import { MAX_QUEUED_BASIC_CHAT_REQUESTS } from '@shared/basic-chat-runs'
 import type { InferenceScheduler } from '@shared/inference/local-scheduler'
 import {
   isMcpToolName,
+  MAIN_HOST_ATTACHMENT_RAG_READ_TOOLS,
+  MAIN_HOST_ATTACHMENT_RAG_TOOLS,
   MAIN_HOST_FILE_READ_TOOLS,
   MAIN_HOST_NETWORK_READ_TOOLS,
   MAIN_HOST_SKILL_READ_TOOLS,
@@ -2229,11 +2231,18 @@ export class BasicChatRunService {
   }
 
   /** The main-host toolset for a work-mode session; undefined outside work mode or when unconfigured. */
-  private mainHostToolsFor(settings: SessionSettings | undefined): ToolSet | undefined {
+  private async mainHostToolsFor(
+    settings: SessionSettings | undefined,
+    sessionId: string
+  ): Promise<ToolSet | undefined> {
     if (!this.approvals?.executeTool) return undefined
     if (settings?.agentMode?.value !== 'on') return undefined
     const fullAccess = resolveCommandApprovalMode(settings) === 'full_access'
     const sandboxAvailable = process.platform !== 'win32'
+    // Resolved before the definitions loop so the attachment gate reads durable state once.
+    const retrievalAttachmentIds = this.approvals.attachmentRag
+      ? await this.approvals.attachmentRag().attachmentIds(sessionId)
+      : []
     const tools: ToolSet = {}
     for (const definition of mainHostToolDefinitions({ platform: process.platform, fullAccess, sandboxAvailable })) {
       // run_program is offered only when the main-host PTC bridge is wired.
@@ -2251,6 +2260,11 @@ export class BasicChatRunService {
       // feature availability gate the renderer applies to load_skill/install_skill.
       if ((MAIN_HOST_SKILL_TOOLS as readonly string[]).includes(definition.name) && !this.approvals?.skills)
         continue
+      // Attachment retrieval tools follow the renderer gate exactly: main owns the
+      // RAG service and the session references indexed retrieval-mode attachments.
+      if ((MAIN_HOST_ATTACHMENT_RAG_TOOLS as readonly string[]).includes(definition.name)) {
+        if (!this.approvals?.attachmentRag || retrievalAttachmentIds.length === 0) continue
+      }
       tools[definition.name] = {
         description: definition.description,
         inputSchema: validatedToolSchema(
@@ -2378,7 +2392,8 @@ export class BasicChatRunService {
       if (
         (MAIN_HOST_FILE_READ_TOOLS as readonly string[]).includes(request.tool) ||
         (MAIN_HOST_NETWORK_READ_TOOLS as readonly string[]).includes(request.tool) ||
-        (MAIN_HOST_SKILL_READ_TOOLS as readonly string[]).includes(request.tool)
+        (MAIN_HOST_SKILL_READ_TOOLS as readonly string[]).includes(request.tool) ||
+        (MAIN_HOST_ATTACHMENT_RAG_READ_TOOLS as readonly string[]).includes(request.tool)
       ) {
         // Same taint rule as direct main-host reads: a successful read taints the run.
         context.tainted = true
@@ -2706,7 +2721,7 @@ export class BasicChatRunService {
     const durableStatus = reply.basicChatRun?.status
     if (durableStatus === 'completed' || durableStatus === 'canceled' || durableStatus === 'failed') return
     const settings = read.settings ?? {}
-    if (!this.mainHostToolsFor(settings)) {
+    if (!(await this.mainHostToolsFor(settings, sessionId))) {
       await this.projectResumeFailure(
         sessionId,
         replyMessageId,
@@ -3966,7 +3981,7 @@ export class BasicChatRunService {
     let pendingSteerClear: Promise<void> | undefined
     // Main-host work-mode tool loop (flag-gated by the host wiring that supplies
     // executeTool; work mode is read from durable session settings only).
-    const mainHostTools = this.mainHostToolsFor(settings)
+    const mainHostTools = await this.mainHostToolsFor(settings, session.id)
     const toolLoopEnabled = mainHostTools !== undefined
     const workingDirectories = (settings?.workingDirectories ?? []).filter((directory) => directory.trim().length > 0)
     const approvalMode = resolveCommandApprovalMode(settings ?? {})
@@ -4461,7 +4476,8 @@ export class BasicChatRunService {
                 ((toolName !== 'run_command' &&
                   ((MAIN_HOST_FILE_READ_TOOLS as readonly string[]).includes(toolName) ||
                     (MAIN_HOST_NETWORK_READ_TOOLS as readonly string[]).includes(toolName) ||
-                    (MAIN_HOST_SKILL_READ_TOOLS as readonly string[]).includes(toolName))) ||
+                    (MAIN_HOST_SKILL_READ_TOOLS as readonly string[]).includes(toolName) ||
+                    (MAIN_HOST_ATTACHMENT_RAG_READ_TOOLS as readonly string[]).includes(toolName))) ||
                   (isMcpToolName(toolName) && mcpResultSucceeded(result)))
               ) {
                 tainted = true

@@ -118,6 +118,11 @@ export interface BasicChatApprovalOptions {
    * absent leaves load_skill and install_skill unoffered.
    */
   skills?: import('./main-host-tool-executor').MainHostToolExecutorOptions['skills']
+  /**
+   * Main-owned session-attachment retrieval (the RAG query functions the renderer
+   * calls over IPC); absent leaves the three attachment tools unoffered.
+   */
+  attachmentRag?: import('./main-host-tool-executor').MainHostToolExecutorOptions['attachmentRag']
   /** Display-only push of the in-progress reply while a model step streams. */
   onReplyStream?: (event: import('@shared/basic-chat-runs').BasicChatReplyStreamEvent) => void
   /** Pushes run_program progress events (basic-chat:tool-progress). */

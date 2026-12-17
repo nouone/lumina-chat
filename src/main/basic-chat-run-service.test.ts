@@ -779,6 +779,7 @@ async function setupWorkMode(options: {
   ptc?: import('./ptc/main-ptc-host').MainPtcHost
   webTools?: import('./main-host-tool-executor').MainHostToolExecutorOptions['webTools']
   skills?: import('./main-host-tool-executor').MainHostToolExecutorOptions['skills']
+  attachmentRag?: import('./main-host-tool-executor').MainHostToolExecutorOptions['attachmentRag']
   /** Gates a provider step (index) before it yields its scripted parts. */
   beforeStep?: (index: number) => Promise<void>
   /** Whether the fake model advertises vision (image parts reach the prompt). */
@@ -829,6 +830,7 @@ async function setupWorkMode(options: {
       ...(options.ptc ? { ptc: options.ptc } : {}),
       ...(options.webTools ? { webTools: options.webTools } : {}),
       ...(options.skills ? { skills: options.skills } : {}),
+      ...(options.attachmentRag ? { attachmentRag: options.attachmentRag } : {}),
     }
   )
   const session = await service.create(selection)
@@ -2124,5 +2126,81 @@ describe('main-host work-mode skill tools', () => {
         error: expect.stringContaining('no deterministically verified destination'),
       }),
     })
+  })
+})
+
+const attachmentRagSeam: NonNullable<
+  import('./main-host-tool-executor').MainHostToolExecutorOptions['attachmentRag']
+> = () => ({
+  attachmentIds: () => [7],
+  getAttachments: async () => [{ id: 7, filename: 'report.pdf', status: 'ready' }],
+  query: async () => [{ attachmentId: 7, parentId: 3, filename: 'report.pdf', text: 'renewal terms', score: 0.9 }],
+  readParents: async () => [{ id: 3, attachmentId: 7, filename: 'report.pdf', text: 'parent text' }],
+})
+
+describe('main-host work-mode session attachment retrieval tools', () => {
+  it('offers all three tools when main owns the RAG service and the session references attachments', async () => {
+    const { service, session, optionsSeen } = await setupWorkMode({
+      attachmentRag: attachmentRagSeam,
+      script: [[text('Ready.')]],
+    })
+    await service.send(command(session.id))
+    await vi.waitFor(async () => expect((await service.read(session.id))?.runs[0].status).toBe('completed'))
+    expect(Object.keys(optionsSeen[0].tools ?? {})).toEqual(
+      expect.arrayContaining([
+        'list_session_attachments',
+        'query_session_attachment',
+        'read_session_attachment_parents',
+      ])
+    )
+    expect(optionsSeen[0].tools?.list_session_attachments.description).toContain('readiness status')
+    expect(optionsSeen[0].tools?.query_session_attachment.description).toContain('semantic query')
+    expect(optionsSeen[0].tools?.read_session_attachment_parents.description).toContain('parent blocks')
+  })
+
+  it('hides all three tools when the RAG service is not wired', async () => {
+    const { service, session, optionsSeen } = await setupWorkMode({ script: [[text('Ready.')]] })
+    await service.send(command(session.id))
+    await vi.waitFor(async () => expect((await service.read(session.id))?.runs[0].status).toBe('completed'))
+    expect(Object.keys(optionsSeen[0].tools ?? {})).not.toContain('list_session_attachments')
+    expect(Object.keys(optionsSeen[0].tools ?? {})).not.toContain('query_session_attachment')
+    expect(Object.keys(optionsSeen[0].tools ?? {})).not.toContain('read_session_attachment_parents')
+  })
+
+  it('hides all three tools when the session references no retrieval attachments', async () => {
+    const { service, session, optionsSeen } = await setupWorkMode({
+      attachmentRag: () => ({ ...attachmentRagSeam!(), attachmentIds: () => [] }),
+      script: [[text('Ready.')]],
+    })
+    await service.send(command(session.id))
+    await vi.waitFor(async () => expect((await service.read(session.id))?.runs[0].status).toBe('completed'))
+    expect(Object.keys(optionsSeen[0].tools ?? {})).not.toContain('query_session_attachment')
+  })
+
+  it('executes a query_session_attachment call and taints the run like a read', async () => {
+    const { service, session, store, executeTool } = await setupWorkMode({
+      attachmentRag: attachmentRagSeam,
+      executeTool: async () => [{ attachmentId: 7, parentId: 3, filename: 'report.pdf', text: 'renewal terms', score: 0.9 }],
+      script: [
+        [toolCallPart('call-1', 'query_session_attachment', { query: 'renewal terms' }), toolFinish()],
+        [text('Answered.')],
+      ],
+    })
+    const sent = await service.send(command(session.id))
+    if (!('user' in sent)) throw new Error('Expected admission')
+    await vi.waitFor(async () => expect((await service.read(session.id))?.runs[0].status).toBe('completed'))
+    expect(executeTool).toHaveBeenCalledWith(
+      expect.objectContaining({
+        toolCallId: 'call-1',
+        toolName: 'query_session_attachment',
+        args: { query: 'renewal terms' },
+      })
+    )
+    expect(await store.readApprovalRequests!(session.id)).toEqual([])
+    const reply = (await store.read(session.id))?.messages.find((message) => message.id === sent.reply.id)
+    expect(reply?.contentParts).toEqual(
+      expect.arrayContaining([expect.objectContaining({ type: 'tool-call', toolCallId: 'call-1', state: 'result' })])
+    )
+    expect(reply?.basicChatRun?.tainted).toBe(true)
   })
 })

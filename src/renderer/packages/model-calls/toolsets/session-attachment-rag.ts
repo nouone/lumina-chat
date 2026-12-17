@@ -3,7 +3,15 @@ import {
   FOCUSED_ATTACHMENT_QUERY_GUIDANCE,
   WHOLE_DOCUMENT_READ_GUIDANCE,
 } from '@shared/context/attachment-guidance'
-import type { SessionAttachmentQueryPlan } from '@shared/types'
+import {
+  LIST_SESSION_ATTACHMENTS_TOOL_DESCRIPTION,
+  QUERY_SESSION_ATTACHMENT_TOOL_DESCRIPTION,
+  READ_SESSION_ATTACHMENT_PARENTS_TOOL_DESCRIPTION,
+  buildSessionAttachmentQueryPlan,
+  listSessionAttachmentsInputSchema,
+  querySessionAttachmentInputSchema,
+  readSessionAttachmentParentsInputSchema,
+} from '@shared/session-attachment-rag/attachment-rag-tools'
 import { validatedToolSchema } from '@shared/validated-tool-schema'
 import type { ToolSet } from 'ai'
 import * as remote from '@/packages/remote'
@@ -100,45 +108,18 @@ export async function getToolSet(attachmentIds: number[]) {
   const failedList =
     failedAttachments.length > 0 ? failedAttachments.map((attachment) => `- "${attachment.filename}"`).join('\n') : ''
 
-  const buildQueryPlan = (limit?: number): SessionAttachmentQueryPlan => ({
-    recallTopK: 20,
-    finalTopK: Math.max(1, Math.min(limit ?? 8, 12)),
-    rerank: {
-      enabled: !!rerankModel,
-      model: rerankModel,
-    },
-  })
+  const buildQueryPlan = (limit?: number) => buildSessionAttachmentQueryPlan(limit, rerankModel)
 
   const tools: ToolSet = {
     list_session_attachments: {
-      description: 'List large uploaded attachments in the current session and show their readiness status.',
-      inputSchema: validatedToolSchema({
-        type: 'object',
-        properties: {},
-        additionalProperties: false,
-      }),
+      description: LIST_SESSION_ATTACHMENTS_TOOL_DESCRIPTION,
+      inputSchema: validatedToolSchema(listSessionAttachmentsInputSchema),
       execute: async () => controller.getAttachments(attachmentIds),
       toModelOutput: toTextModelOutput(formatAttachments),
     },
     query_session_attachment: {
-      description: 'Search across ready large uploaded attachments with a semantic query.',
-      inputSchema: validatedToolSchema({
-        type: 'object',
-        properties: {
-          query: {
-            type: 'string',
-            description: 'A semantic query rewritten from the user request',
-          },
-          limit: {
-            type: 'integer',
-            minimum: 1,
-            maximum: 12,
-            default: 8,
-          },
-        },
-        required: ['query'],
-        additionalProperties: false,
-      }),
+      description: QUERY_SESSION_ATTACHMENT_TOOL_DESCRIPTION,
+      inputSchema: validatedToolSchema(querySessionAttachmentInputSchema),
       execute: (input) => {
         const queryInput = input as { query: string; limit?: number }
         return controller.query({
@@ -150,19 +131,8 @@ export async function getToolSet(attachmentIds: number[]) {
       toModelOutput: toTextModelOutput(formatSearchResults),
     },
     read_session_attachment_parents: {
-      description: 'Read parent blocks for search hits from large uploaded attachments.',
-      inputSchema: validatedToolSchema({
-        type: 'object',
-        properties: {
-          parentIds: {
-            type: 'array',
-            items: { type: 'number' },
-            description: 'Parent block IDs returned by query_session_attachment',
-          },
-        },
-        required: ['parentIds'],
-        additionalProperties: false,
-      }),
+      description: READ_SESSION_ATTACHMENT_PARENTS_TOOL_DESCRIPTION,
+      inputSchema: validatedToolSchema(readSessionAttachmentParentsInputSchema),
       execute: (input) => {
         const readInput = input as { parentIds: number[] }
         return controller.readParents({ parentIds: readInput.parentIds, attachmentIds })
