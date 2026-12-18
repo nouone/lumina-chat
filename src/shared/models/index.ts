@@ -36,6 +36,11 @@ export const aiProviderNameHash: Record<ModelProviderEnum, string> = {
   [ModelProviderEnum.XiaomiMiMo]: 'Xiaomi MiMo API',
   [ModelProviderEnum.LongCat]: 'LongCat API',
   [ModelProviderEnum.ZhipuGLMCodingPlan]: 'GLM Coding Plan',
+  [ModelProviderEnum.Basalt]: 'Basalt',
+  [ModelProviderEnum.Lamina]: 'Lamina',
+  [ModelProviderEnum.Strata]: 'Strata',
+  [ModelProviderEnum.LlamaCpp]: 'llama.cpp Server',
+  [ModelProviderEnum.Maya]: 'Maya',
   [ModelProviderEnum.Custom]: 'Custom Provider',
 }
 

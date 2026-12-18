@@ -1,5 +1,6 @@
 import { pickPersistableProviderMetadata } from '../models/provider-part-metadata'
 import { isDeepSeekReasoningEffortModel, isDeepSeekReasoningModel } from '../models/utils/deepseek'
+import { LOCAL_ENGINE_PROVIDER_IDS } from '../providers/local-engine-defaults'
 import { subscriptionProviderId } from '../oauth/chatgpt-subscription-shared'
 import { usesBedrockConverseProtocol } from '../providers/api-style'
 import type { MessageContentParts, ModelProvider, ProviderModelInfo, ProviderOptions } from '../types'
@@ -368,8 +369,13 @@ export function usesStrataReasoningControl(
   provider: ModelProvider | undefined,
   model: ProviderModelInfo | null | undefined
 ): boolean {
+  // Built-in local engine providers (Basalt, Lamina, Strata, llama.cpp, Maya)
+  // take the same per-model opt-in as custom providers: the flag lives on the
+  // model record, so an engine only gets the control for models whose
+  // "Strata Thinking control" toggle is on.
+  const localEngine = !!provider && LOCAL_ENGINE_PROVIDER_IDS.has(provider)
   return (
-    (isCustomProviderId(provider) || provider === ModelProviderEnum.Custom) &&
+    (isCustomProviderId(provider) || provider === ModelProviderEnum.Custom || localEngine) &&
     model?.reasoningControl === 'strata' &&
     (!model.type || model.type === 'chat') &&
     (!model.apiStyle || model.apiStyle === 'openai')

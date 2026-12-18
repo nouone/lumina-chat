@@ -2,6 +2,7 @@ import NiceModal, { useModal } from '@ebay/nice-modal-react'
 import { Button, Checkbox, Flex, Loader, NumberInput, Stack, Text, TextInput, UnstyledButton } from '@mantine/core'
 import { TestId } from '@shared/automation/testids'
 import { ModelProviderEnum, ModelProviderType, type ProviderModelInfo } from '@shared/types'
+import { LOCAL_ENGINE_PROVIDER_IDS } from '@shared/providers/local-engine-defaults'
 import { useEffect, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { createModelDependencies } from '@/adapters'
@@ -32,7 +33,10 @@ const ModelEdit = NiceModal.create((props: { model?: ProviderModelInfo; provider
   const [reasoningControl, setReasoningControl] = useState(props.model?.reasoningControl)
   const [conversationCache, setConversationCache] = useState(props.model?.conversationCache)
   const provider = settingsStore.getState().customProviders?.find((item) => item.id === props.providerId)
-  const canUseStrata = provider?.type === ModelProviderType.OpenAI || props.providerId === ModelProviderEnum.Custom
+  const canUseStrata =
+    provider?.type === ModelProviderType.OpenAI ||
+    props.providerId === ModelProviderEnum.Custom ||
+    (!!props.providerId && LOCAL_ENGINE_PROVIDER_IDS.has(props.providerId))
   const [testState, setTestState] = useState<ModelTestState>({
     testing: false,
   })

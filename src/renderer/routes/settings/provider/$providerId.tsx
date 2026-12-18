@@ -20,6 +20,7 @@ import { subscriptionProviderId } from '@shared/oauth/chatgpt-subscription-share
 import ChatGPTSubscriptionSettings from './-components/ChatGPTSubscriptionSettings'
 import { type OAuthProviderInfo, toOAuthProviderId, toOAuthSettingsProviderId } from '@shared/oauth'
 import { getProviderDefinition } from '@shared/providers'
+import { CREDENTIAL_FREE_PROVIDER_IDS } from '@shared/providers/local-engine-defaults'
 import {
   ModelProviderEnum,
   ModelProviderType,
@@ -94,6 +95,11 @@ const BUILTIN_API_HOST_PROVIDERS = new Set<string>([
   ModelProviderEnum.MoonshotCN,
   ModelProviderEnum.Ollama,
   ModelProviderEnum.LMStudio,
+  ModelProviderEnum.Basalt,
+  ModelProviderEnum.Lamina,
+  ModelProviderEnum.Strata,
+  ModelProviderEnum.LlamaCpp,
+  ModelProviderEnum.Maya,
   ModelProviderEnum.VercelAIGateway,
   ModelProviderEnum.OpenCodeGo,
   ModelProviderEnum.OpenCodeZen,
@@ -508,10 +514,9 @@ function ProviderSettings({ providerId }: { providerId: string }) {
   const showApiKey =
     !isOAuthOnlyProvider &&
     ![
-      ModelProviderEnum.Ollama,
-      ModelProviderEnum.LMStudio,
       ModelProviderEnum.Bedrock,
       '',
+      ...CREDENTIAL_FREE_PROVIDER_IDS,
     ].includes(baseInfo.id)
   const showNetworkCompatibility =
     baseInfo.isCustom ||

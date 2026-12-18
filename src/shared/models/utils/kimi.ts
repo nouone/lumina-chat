@@ -1,4 +1,5 @@
 import { ModelProviderEnum } from '../../types/provider'
+import { LOCAL_ENGINE_PROVIDER_IDS } from '../../providers/local-engine-defaults'
 
 /**
  * Moonshot Kimi K2 / K3 families pin sampling parameters server-side
@@ -13,7 +14,7 @@ import { ModelProviderEnum } from '../../types/provider'
 const KIMI_FIXED_SAMPLING_MODEL_PATTERN = /(?:^|\/)kimi-k[23]/i
 const KIMI_LATEST_OPENROUTER_ALIAS = '~moonshotai/kimi-latest'
 
-const LOCAL_PROVIDER_IDS = new Set<string>([ModelProviderEnum.LMStudio, ModelProviderEnum.Ollama])
+const LOCAL_PROVIDER_IDS = new Set<string>([ModelProviderEnum.LMStudio, ModelProviderEnum.Ollama, ...LOCAL_ENGINE_PROVIDER_IDS])
 
 export function isKimiFixedSamplingModel(modelId: string, providerId?: string): boolean {
   return (

@@ -34,6 +34,13 @@ export enum ModelProviderEnum {
   XiaomiMiMo = 'xiaomi-mimo',
   LongCat = 'longcat',
   ZhipuGLMCodingPlan = 'zhipu-glm-coding-plan',
+  // Built-in local inference engines: OpenAI-compatible servers on the user's
+  // own machine, no API key, models from GET /v1/models.
+  Basalt = 'basalt',
+  Lamina = 'lamina',
+  Strata = 'strata',
+  LlamaCpp = 'llama-cpp',
+  Maya = 'maya',
   Custom = 'custom',
 }
 

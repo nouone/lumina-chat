@@ -1,5 +1,6 @@
 import { SystemProviders } from '@shared/defaults'
 import { isUsingOAuth, mergeSharedOAuthProviderSettings } from '@shared/oauth'
+import { CREDENTIAL_FREE_PROVIDER_IDS } from '@shared/providers/local-engine-defaults'
 import { ModelProviderEnum, type ProviderInfo } from '@shared/types'
 import { useCallback, useMemo } from 'react'
 import { enrichModelsFromRegistry, useModelRegistryVersion } from '@/packages/model-registry'
@@ -37,7 +38,7 @@ export const useProviders = () => {
               (providerSettings?.apiKey ||
                 isUsingOAuth(providerSettings || {}, platform.type) ||
                 (p.id === ModelProviderEnum.Bedrock && providerSettings?.accessKey && providerSettings?.secretKey))) ||
-            ((p.isCustom || p.id === ModelProviderEnum.Ollama || p.id === ModelProviderEnum.LMStudio) &&
+            ((p.isCustom || CREDENTIAL_FREE_PROVIDER_IDS.has(p.id)) &&
               providerSettings?.models?.length)
           ) {
             const baseModels = providerSettings?.models || p.defaultSettings?.models || []

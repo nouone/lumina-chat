@@ -1,4 +1,5 @@
 import { ModelProviderEnum } from '@shared/types'
+import { CREDENTIAL_FREE_PROVIDER_IDS } from '@shared/providers/local-engine-defaults'
 import { getDefaultStore } from 'jotai'
 import * as atoms from './atoms'
 import { isChatboxAIProPlan } from './licensePlan'
@@ -29,13 +30,11 @@ export async function needEditSetting(): Promise<boolean> {
     if (status[ModelProviderEnum.Bedrock]?.aws) {
       return false
     }
-    // Ollama / LM Studio / custom provider configured with at least one model
+    // Ollama / LM Studio / local engine / custom provider configured with at least one model
     if (
       keys.some(
         (key) =>
-          (key === ModelProviderEnum.Ollama ||
-            key === ModelProviderEnum.LMStudio ||
-            key.startsWith('custom-provider')) &&
+          (CREDENTIAL_FREE_PROVIDER_IDS.has(key) || key.startsWith('custom-provider')) &&
           providers[key].models?.length
       )
     ) {
