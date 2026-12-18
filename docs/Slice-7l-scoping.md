@@ -103,8 +103,52 @@ memory list (verified to fail when the live preference lists are removed, i.e. i
 a frozen snapshot stays byte-stable while memory state is unchanged and reloads only its memory slice
 when the renderer disables then re-enables global memory.
 
+## Reviewer follow-up — migration data-loss path (one commit)
+
+Finding: the handoff could delete an IndexedDB memory that the main store never received. Two
+holes: (a) main treated *any* present destination value as existing, so an empty default seed the
+renderer UI writes before the handoff (`[]` / `{}` / `null`) made the real legacy list
+`skippedExisting` — and the renderer then dropped it; (b) the renderer dropped every
+`skippedExisting` key and, on `alreadyMigrated`, every handed-over key, on the host's say-so.
+
+- `src/main/memory-store-migration.ts` — `isEmptySeed()` defines absent / `null` / `[]` / `{}` as
+  missing: such a key is copied over (`copied`, confirmed by read-back like any other copy), and
+  only a non-empty destination becomes `skippedExisting`. The result gained `destinations`: the
+  current destination values for the handed-over keys, returned on a normal **and** an
+  `alreadyMigrated` pass (which now reads the payload keys instead of returning before it was
+  parsed — validation still applies).
+- `src/shared/memory-store.ts` — `MemoryStoreMigrationResult.destinations` documented; the
+  empty-destination rule is stated on the command type.
+- `src/renderer/stores/memory-store-migration.ts` — `confirmedByHost(key, legacy, result)`: drop a
+  legacy key only when the host copied it **or** `destinations[key]` deep-equals the legacy value.
+  `skippedExisting` keys with a different destination value are kept, and an `alreadyMigrated`
+  answer goes through the same rule instead of clearing everything. The report gained `retained`
+  (kept, with a warn log) and `dropped` lists exactly the keys removed. A failed call still keeps
+  every copy. An unparsable IndexedDB value stays nothing-to-copy but is cleared only after a
+  completed pass, never on a failed one.
+
+Why keeping a copy is safe: reads and writes already go to the main store, so a retained legacy
+key costs only storage and is offered again on the next launch; dropping an unconfirmed value is
+the only irreversible outcome.
+
+Tests: `src/main/memory-store-migration.test.ts` (8 → 10) — new: the empty seeds `[]`, `{}`, `null`
+are overwritten and reported as copied, not skipped; a key neither side holds is absent from
+`destinations`. Existing copy/re-run/skip/confirm/authorization cases now assert `destinations`.
+`src/renderer/stores/memory-store-migration.test.ts` (7 → 10) — the host mock now mirrors the real
+handler (empty seed → copy, non-empty → skip, marker → report destinations); new: **(a)** first
+handoff fails, the UI seeds `[]`, the next launch copies the real legacy list over it and only then
+drops it; **(b)** a non-empty differing destination keeps the legacy copy and reports it retained;
+**(c)** re-run is a no-op — after a completed pass a copy the host never received survives,
+alongside the rule applied to `alreadyMigrated` (equal value dropped, different value kept). Also:
+drop-on-equal-value, corrupt value cleared only on a completed pass, failure keeps everything.
+
 ## Verification
 
+- Reviewer follow-up, green: `src/main/memory-store-migration.test.ts` 10,
+  `src/renderer/stores/memory-store-migration.test.ts` 10, `memory-store-parity` 4,
+  `memory-store` 6, `desktop-memory-store` 6, `basic-chat-prompt-memory-store` 3 (39 in one run);
+  `copilotMemoryPersistence` 10, `agentPersonaStore` 29, the five chatbox-core memory suites
+  (10+7+13+5+4), `basic-chat-prompt-preparation` 9 (87 in one run). `pnpm exec tsc --noEmit` → 0.
 - Touched suites, all green: the five new memory suites above (6+6+8+7+4+3 = 34), plus
   `basic-chat-prompt-preparation.test.ts` 9, `basic-chat-run-service.test.ts` 76,
   `basic-chat-approval.test.ts` 44, `basic-chat-approval-ipc.test.ts` 7, `basic-chat-judge-ipc.test.ts` 3,

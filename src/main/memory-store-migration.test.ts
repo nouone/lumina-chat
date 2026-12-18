@@ -60,7 +60,12 @@ describe('renderer memory store migration', () => {
   it('copies every memory key and records the run-once marker', async () => {
     const result = await migrate(legacyValues)
 
-    expect(result).toEqual({ alreadyMigrated: false, copied: Object.keys(legacyValues), skippedExisting: [] })
+    expect(result).toEqual({
+      alreadyMigrated: false,
+      copied: Object.keys(legacyValues),
+      skippedExisting: [],
+      destinations: legacyValues
+    })
     expect(values.get(AGENT_MEMORIES_STORAGE_KEY)).toEqual(memories)
     expect(values.get(COPILOT_MEMORIES_STORAGE_KEY)).toEqual(copilotMemories)
     expect(values.get(COPILOT_MEMORY_OWNERS_STORAGE_KEY)).toEqual(owners)
@@ -75,7 +80,12 @@ describe('renderer memory store migration', () => {
 
     const rerun = await migrate({ [AGENT_MEMORIES_STORAGE_KEY]: [{ id: 'x', content: 'stale renderer copy', createdAt: 0 }] })
 
-    expect(rerun).toEqual({ alreadyMigrated: true, copied: [], skippedExisting: [] })
+    expect(rerun).toEqual({
+      alreadyMigrated: true,
+      copied: [],
+      skippedExisting: [],
+      destinations: { [AGENT_MEMORIES_STORAGE_KEY]: [{ id: 'm1', content: 'edited on main', createdAt: 1 }] }
+    })
     expect(values.get(AGENT_MEMORIES_STORAGE_KEY)).toEqual([{ id: 'm1', content: 'edited on main', createdAt: 1 }])
     expect(values.get(MEMORY_MAIN_STORE_MIGRATION_KEY)).toEqual(marker)
   })
@@ -92,13 +102,37 @@ describe('renderer memory store migration', () => {
       COPILOT_MEMORY_OWNERS_STORAGE_KEY,
       COPILOT_MEMORY_TOKENS_STORAGE_KEY
     ])
+    expect(result.destinations).toEqual(legacyValues)
     expect(values.get(AGENT_MEMORIES_STORAGE_KEY)).toEqual(memories)
+  })
+
+  it('copies over an empty destination seed instead of treating it as an existing value', async () => {
+    // The UI wrote a memory before the handoff ran, so the store holds the empty defaults.
+    values.set(AGENT_MEMORIES_STORAGE_KEY, [])
+    values.set(COPILOT_MEMORIES_STORAGE_KEY, {})
+    values.set(COPILOT_MEMORY_OWNERS_STORAGE_KEY, null)
+
+    const result = await migrate(legacyValues)
+
+    expect(result.copied).toEqual(Object.keys(legacyValues))
+    expect(result.skippedExisting).toEqual([])
+    expect(result.destinations).toEqual(legacyValues)
+    expect(values.get(AGENT_MEMORIES_STORAGE_KEY)).toEqual(memories)
+    expect(values.get(COPILOT_MEMORIES_STORAGE_KEY)).toEqual(copilotMemories)
+    expect(values.get(COPILOT_MEMORY_OWNERS_STORAGE_KEY)).toEqual(owners)
+  })
+
+  it('reports no destination value for a key neither side holds', async () => {
+    const result = await migrate({ [AGENT_MEMORIES_STORAGE_KEY]: [] })
+
+    expect(result.copied).toEqual([AGENT_MEMORIES_STORAGE_KEY])
+    expect(result.destinations).toEqual({ [AGENT_MEMORIES_STORAGE_KEY]: [] })
   })
 
   it('treats an empty handoff as a completed migration', async () => {
     const result = await migrate({})
 
-    expect(result).toEqual({ alreadyMigrated: false, copied: [], skippedExisting: [] })
+    expect(result).toEqual({ alreadyMigrated: false, copied: [], skippedExisting: [], destinations: {} })
     expect(values.get(MEMORY_MAIN_STORE_MIGRATION_KEY)).toMatchObject({ copied: [], skippedExisting: [] })
   })
 

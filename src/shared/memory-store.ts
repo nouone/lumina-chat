@@ -32,18 +32,27 @@ export function isMainOwnedMemoryKey(key: string): boolean {
 export const MEMORY_STORE_MIGRATION_CHANNEL = 'memory:migrate-renderer-store'
 
 /**
- * The renderer's IndexedDB values, already parsed. Only the memory keys are accepted; a key
- * the destination store already has keeps the destination value, so a partial earlier run can
- * be finished by a later one without clobbering anything.
+ * The renderer's IndexedDB values, already parsed. Only the memory keys are accepted. A key the
+ * destination already holds a non-empty value for keeps that value, so a partial earlier run can
+ * be finished by a later one without clobbering anything; an empty destination (absent, or the
+ * `[]`/`{}`/`null` seed a memory write leaves behind) counts as missing and receives the legacy
+ * value.
  */
 export interface MemoryStoreMigrationCommand {
   values: Record<string, unknown>
 }
 
 export interface MemoryStoreMigrationResult {
-  /** True when the destination already carries the run-once marker, so nothing was read or written. */
+  /** True when the destination already carries the run-once marker, so nothing was copied. */
   alreadyMigrated: boolean
+  /** Keys whose legacy value the destination wrote and read back. */
   copied: string[]
-  /** Keys the destination already had; the renderer copy is stale and may be dropped. */
+  /** Keys the destination already holds a non-empty value for; the legacy value was not copied. */
   skippedExisting: string[]
+  /**
+   * The non-empty values the destination holds for the handed-over keys. A legacy copy may be
+   * dropped only when the host copied it or already holds a value equal to it, so an
+   * unconfirmed — or merely different — legacy copy survives in IndexedDB.
+   */
+  destinations: Record<string, unknown>
 }
