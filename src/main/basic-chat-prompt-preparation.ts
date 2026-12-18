@@ -1,16 +1,20 @@
 import {
+  COPILOT_MEMORY_OWNERS_STORAGE_KEY,
+  COPILOT_MEMORY_TOKENS_STORAGE_KEY,
   type MemoryEntry,
   type MemoryScope,
   MemoryService,
   resolveSessionPromptContextSnapshot,
   SESSION_PROMPT_CONTEXT_SNAPSHOT_VERSION,
   type SessionPromptContextSnapshot,
+  type StoredPreferenceList,
 } from '@chatbox/core/application/memory'
 import type { KeyValueStoragePort, SessionContextBeforeTarget } from '@chatbox/core/ports'
 import { buildMemoriesSection } from '@shared/agent-persona/prompt'
 import {
   AGENT_SOUL_STORAGE_KEY,
   combineMemoryStateTokens,
+  parseCopilotMemoryStateTokens,
 } from '@shared/types/agent-persona'
 import {
   buildWorkspaceInstructionsPrompt,
@@ -74,14 +78,54 @@ export interface BasicChatPromptHostRepository {
 }
 
 /**
+ * Copilot memory ownership, with the same forgiving parse the core service applies.
+ */
+const OwnerListSchema = z.array(z.object({ id: z.string(), name: z.string() })).catch([])
+
+/**
+ * A preference list that never keeps a value across reads. The host does not own these lists:
+ * the renderer's memory UI writes ownership and state tokens while a host-side run is preparing
+ * its next turn, so caching the first read would resolve a stale memory scope for the rest of
+ * the process lifetime. (Slice 7l: this store is shared with the renderer, unlike the
+ * single-owner stores the core service's own mirror is designed for.)
+ */
+function durablePreferenceList<T>(
+  storage: Pick<KeyValueStoragePort, 'get' | 'set'>,
+  key: string,
+  parse: (value: unknown) => T[]
+): StoredPreferenceList<T> {
+  let current: T[] | undefined
+  const read = async (): Promise<T[]> => {
+    current = parse(await storage.get(key))
+    return current
+  }
+  return {
+    read,
+    reload: read,
+    peek: () => current,
+    update: async (updater) => {
+      const next = updater(await read())
+      current = next
+      await storage.set(key, next)
+    },
+  }
+}
+
+/**
  * Builds the host repository over one durable key-value store: the core
  * MemoryService owns memory values and Copilot preference resolution, and the
  * Soul record is read from the same store with the renderer's record schema.
- * The renderer keeps only UI mirrors on top of these durable values; main reads
- * them directly, so off-renderer runs never depend on renderer storage.
+ * Since Slice 7l this is the one main-owned memory store the renderer also reads
+ * and writes, so a memory saved in the UI is visible to the very next preparation.
  */
 export function createBasicChatPromptHostRepository(storage: Pick<KeyValueStoragePort, 'get' | 'set'>): BasicChatPromptHostRepository {
-  const memory = new MemoryService({ storage })
+  const memory = new MemoryService({
+    storage,
+    preferenceLists: {
+      owners: durablePreferenceList(storage, COPILOT_MEMORY_OWNERS_STORAGE_KEY, (value) => OwnerListSchema.parse(value)),
+      tokens: durablePreferenceList(storage, COPILOT_MEMORY_TOKENS_STORAGE_KEY, parseCopilotMemoryStateTokens),
+    },
+  })
   return {
     selectCopilotMemory: (copilotId) => memory.livePreferences.select(copilotId),
     listMemoriesForScope: (scope) => memory.listMemoriesForScope(scope),
