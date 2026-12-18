@@ -863,88 +863,90 @@ function ProviderSettings({ providerId }: { providerId: string }) {
                   </Stack>
                 )}
               />
-              <SettingRow
-                id="provider-page-url"
-                label={t('Provider Page')}
-                description={t(
-                  'The page this provider opens in the built-in browser. Leave empty to use the API host root. You can navigate and change it like any browser page.'
-                )}
-                controlLayout="block"
-                control={(fieldId) => (
-                  <Stack gap={4}>
-                    <TextInput
-                      id={fieldId}
-                      type="text"
-                      value={providerSettings?.monitorUrl ?? ''}
-                      placeholder="/"
-                      onChange={(event) => setProviderSettings({ monitorUrl: event.currentTarget.value })}
-                    />
-                    {monitorPreview && (
-                      <Text span fz={12} c="chatbox-tertiary">
-                        {t('Preview')}: {monitorPreview}
-                      </Text>
-                    )}
-                  </Stack>
-                )}
-              >
-                {/* Named segments of the provider page the sidebar button can jump to. */}
-                <Stack gap={6} mt={4}>
-                  <Text fz={12} c="chatbox-secondary">
-                    {t('Segments')}
+            </>
+          )}
+
+          {/* Provider page (all providers) */}
+          <SettingRow
+            id="provider-page-url"
+            label={t('Provider Page')}
+            description={t(
+              'The page this provider opens in the built-in browser. Leave empty to use the API host root. You can navigate and change it like any browser page.'
+            )}
+            controlLayout="block"
+            control={(fieldId) => (
+              <Stack gap={4}>
+                <TextInput
+                  id={fieldId}
+                  type="text"
+                  value={providerSettings?.monitorUrl ?? ''}
+                  placeholder="/"
+                  onChange={(event) => setProviderSettings({ monitorUrl: event.currentTarget.value })}
+                />
+                {monitorPreview && (
+                  <Text span fz={12} c="chatbox-tertiary">
+                    {t('Preview')}: {monitorPreview}
                   </Text>
-                  {(providerSettings?.pageSegments ?? []).map((segment, index) => (
-                    <Flex key={index} gap={6} align="center">
-                      <TextInput
-                        flex={1}
-                        value={segment.label}
-                        placeholder={t('Label') as string}
-                        aria-label={t('Segment label') as string}
-                        onChange={(event) => {
-                          const next = [...(providerSettings?.pageSegments ?? [])]
-                          next[index] = { ...segment, label: event.currentTarget.value }
-                          setProviderSettings({ pageSegments: next })
-                        }}
-                      />
-                      <TextInput
-                        flex={1}
-                        value={segment.path}
-                        placeholder="/health"
-                        aria-label={t('Segment path') as string}
-                        onChange={(event) => {
-                          const next = [...(providerSettings?.pageSegments ?? [])]
-                          next[index] = { ...segment, path: event.currentTarget.value }
-                          setProviderSettings({ pageSegments: next })
-                        }}
-                      />
-                      <ActionIcon
-                        variant="subtle"
-                        aria-label={t('Remove segment') as string}
-                        onClick={() =>
-                          setProviderSettings({
-                            pageSegments: (providerSettings?.pageSegments ?? []).filter((_, i) => i !== index),
-                          })
-                        }
-                      >
-                        <ScalableIcon icon={IconTrash} size={14} />
-                      </ActionIcon>
-                    </Flex>
-                  ))}
-                  <Button
+                )}
+              </Stack>
+            )}
+          >
+            {/* Named segments of the provider page the sidebar button can jump to. */}
+            <Stack gap={6} mt={4}>
+              <Text fz={12} c="chatbox-secondary">
+                {t('Segments')}
+              </Text>
+              {(providerSettings?.pageSegments ?? []).map((segment, index) => (
+                <Flex key={index} gap={6} align="center">
+                  <TextInput
+                    flex={1}
+                    value={segment.label}
+                    placeholder={t('Label') as string}
+                    aria-label={t('Segment label') as string}
+                    onChange={(event) => {
+                      const next = [...(providerSettings?.pageSegments ?? [])]
+                      next[index] = { ...segment, label: event.currentTarget.value }
+                      setProviderSettings({ pageSegments: next })
+                    }}
+                  />
+                  <TextInput
+                    flex={1}
+                    value={segment.path}
+                    placeholder="/health"
+                    aria-label={t('Segment path') as string}
+                    onChange={(event) => {
+                      const next = [...(providerSettings?.pageSegments ?? [])]
+                      next[index] = { ...segment, path: event.currentTarget.value }
+                      setProviderSettings({ pageSegments: next })
+                    }}
+                  />
+                  <ActionIcon
                     variant="subtle"
-                    size="compact-xs"
-                    leftSection={<ScalableIcon icon={IconPlus} size={14} />}
+                    aria-label={t('Remove segment') as string}
                     onClick={() =>
                       setProviderSettings({
-                        pageSegments: [...(providerSettings?.pageSegments ?? []), { label: '', path: '/' }],
+                        pageSegments: (providerSettings?.pageSegments ?? []).filter((_, i) => i !== index),
                       })
                     }
                   >
-                    {t('Add segment')}
-                  </Button>
-                </Stack>
-              </SettingRow>
-            </>
-          )}
+                    <ScalableIcon icon={IconTrash} size={14} />
+                  </ActionIcon>
+                </Flex>
+              ))}
+              <Button
+                variant="subtle"
+                size="compact-xs"
+                leftSection={<ScalableIcon icon={IconPlus} size={14} />}
+                onClick={() =>
+                  setProviderSettings({
+                    pageSegments: [...(providerSettings?.pageSegments ?? []), { label: '', path: '/' }],
+                  })
+                }
+              >
+                {t('Add segment')}
+              </Button>
+            </Stack>
+          </SettingRow>
 
           {/* Provider concurrency limit */}
           {(() => {
