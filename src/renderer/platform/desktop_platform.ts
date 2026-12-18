@@ -24,6 +24,7 @@ import type {
 } from '@shared/sandbox-provider'
 import type { Config, Settings, ShortcutSetting } from '@shared/types'
 import type { WorkspaceInstructionsResult } from '@shared/types/workspace-instructions'
+import { isMainOwnedMemoryKey } from '@shared/memory-store'
 import { cache } from '@shared/utils/cache'
 import localforage from 'localforage'
 import { v4 as uuidv4 } from 'uuid'
@@ -219,8 +220,14 @@ export default class DesktopPlatform implements Platform {
     await this.desktopSettings.commit({ ...command, expected: { epoch, revision } })
   }
 
+  /**
+   * Values the main process owns: the config-file keys, and the memory feature's durable
+   * keys (Slice 7l). Memory reads and writes go through the generic store channel so the
+   * renderer never keeps a second copy in IndexedDB and main-host prompt preparation reads
+   * the very values the UI wrote.
+   */
   private needStoreInFile(key: string): boolean {
-    return key === 'configs' || key === 'configVersion'
+    return key === 'configs' || key === 'configVersion' || isMainOwnedMemoryKey(key)
   }
 
   public async setStoreValue(key: string, value: any) {

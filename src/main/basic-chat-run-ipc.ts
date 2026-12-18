@@ -46,14 +46,9 @@ import { installSkillFromSandbox } from './skills/installer'
 import { invalidateSkillCache, loadSkillByName, notifySkillsChanged } from './skills/skill-catalog'
 import { desktopSettings, store } from './store-node'
 import { getLogger } from './util'
+import { mainMemoryStorage } from './memory-store'
 import { loadWorkspaceInstructions } from './workspace-instructions'
 
-/**
- * The main-host memory/persona read path: the same durable keys the renderer
- * persists through the generic store channel, read directly so off-renderer
- * runs never depend on renderer storage. Only the renderer's UI mirrors are
- * renderer-only; the durable values live here.
- */
 // The desktop main frame is the one IPC client; the gateway's identity-only
 // answer payloads stay service-owned.
 const APPROVAL_CLIENT_ID = 'desktop-main-window'
@@ -145,7 +140,12 @@ function mainHostSandboxCode(): MainHostSandboxCodeOptions {
   return {}
 }
 
-function basicChatMemoryStorage(): Pick<KeyValueStoragePort, 'get' | 'set'> {
+/**
+ * Generic key-value access for the main-host run ledger reservation records. Unlike the
+ * memory store, these keys are service-owned (`basic-chat:inference-reservations:*`), so no
+ * allow-list applies; the values never cross into the renderer's storage.
+ */
+function basicChatKeyValueStorage(): Pick<KeyValueStoragePort, 'get' | 'set'> {
   return {
     get: async <T>(key: string) => (store.get(key) ?? null) as T | null,
     set: async <T>(key: string, value: T) => {
@@ -189,7 +189,9 @@ export function registerBasicChatRunHandlers(
     const hub = new BasicChatEventHub()
     setMainBasicChatEventHub(hub)
     const promptPreparer = new BasicChatPromptPreparer({
-      repository: createBasicChatPromptHostRepository(basicChatMemoryStorage()),
+      // Slice 7l: the prompt repository reads the one main-owned memory store, the same
+      // keys the renderer's memory UI now writes through the generic store channel.
+      repository: createBasicChatPromptHostRepository(mainMemoryStorage()),
       loadWorkspaceInstructions,
     })
     function openMain(): Promise<MainBasicChatHandle> {
@@ -243,7 +245,7 @@ export function registerBasicChatRunHandlers(
               }
               throw new Error('No summary model is configured')
             },
-            createBasicChatInferenceReservation(basicChatMemoryStorage()),
+            createBasicChatInferenceReservation(basicChatKeyValueStorage()),
             // Run-ledger mirror: host-driven turns have no renderer-side run row,
             // so push admission and terminal state into the renderer's ledger to
             // keep the tool-admission gate satisfied.
