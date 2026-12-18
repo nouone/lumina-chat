@@ -4054,6 +4054,9 @@ export class BasicChatRunService {
       }
       const callbacks = {
         onFileReceived: () => Promise.reject(new Error('Basic chat does not support generated attachments')),
+        // Work Mode runs one provider call per step: add each step's usage and engine
+        // timing to the reply's running totals instead of keeping only the last step.
+        ...(toolLoopEnabled ? { checkpointStepUsage: true } : {}),
       }
       let requestPrompt = prompt
       // Id of the message the current assistant segment is anchored after when
@@ -4083,6 +4086,8 @@ export class BasicChatRunService {
         let state = toolLoopEnabled
           ? createInitialState(baseParts.length > 0 ? baseParts : undefined)
           : createInitialState()
+        // Carry the run's usage into the new step so totals and t/s accumulate.
+        if (toolLoopEnabled && run.reply.usage) state = { ...state, usage: run.reply.usage }
         const stepStart = state.contentParts.length
         let steer:
           | {
