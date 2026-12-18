@@ -346,7 +346,7 @@ const STEP_FIRST_CHUNK_TIMEOUT_MS = 90_000
 // How often a generating reply is saved (and re-sent to the window) mid-step.
 const CHECKPOINT_INTERVAL_MS = 2_000
 /** How often the in-progress reply is pushed to the window (display only). */
-const REPLY_STREAM_INTERVAL_MS = 50
+const REPLY_STREAM_INTERVAL_MS = 150
 
 function createReplyStream(
   send: ((event: BasicChatReplyStreamEvent) => void) | undefined,
