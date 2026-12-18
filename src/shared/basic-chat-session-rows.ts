@@ -166,6 +166,8 @@ export class BasicChatSessionRows implements BasicChatStorage {
         generating: run.reply.generating,
         error: run.reply.error,
         ...(run.reply.status !== undefined ? { status: run.reply.status } : {}),
+        // The row is created at send time; its shown time should be when the reply finished.
+        ...(run.reply.generating === false ? { timestamp: Date.now() } : {}),
       }
     }, HOST_OWNED_WRITE)
   }
