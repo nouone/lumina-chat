@@ -151,7 +151,10 @@ export class BasicChatSessionRows implements BasicChatStorage {
         !current ||
         current.basicChatRun?.id !== run.id ||
         current.basicChatRun.status !== 'running' ||
-        !current.generating
+        // A window's Stop can clear `generating` on the row before the run's own
+        // final save lands; that final (non-generating) save must still record
+        // how the run ended, or the run stays 'running' forever.
+        (!current.generating && run.reply.generating !== false)
       ) {
         throw new Error('Basic chat reply is no longer writable')
       }
