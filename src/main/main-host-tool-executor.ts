@@ -16,6 +16,7 @@ import {
   normalizeEditArguments,
   RUN_COMMAND_MAX_TIMEOUT_MS,
   runCommandShell,
+  USER_CANCELED_ERROR,
 } from '@shared/main-host-tools'
 import { buildSessionAttachmentQueryPlan } from '@shared/session-attachment-rag/attachment-rag-tools'
 import { remapPhantomHomePath } from '@shared/sandbox/phantom-home-path'
@@ -275,6 +276,19 @@ async function executeRunCommand(input: BasicChatToolExecutionInput): Promise<un
   const args = input.args
   const command = typeof args.command === 'string' ? args.command : ''
   if (!command.trim()) throw new Error('command must not be empty')
+  // Stop already landed before this call started: never spawn.
+  if (input.signal?.aborted) {
+    return {
+      success: false,
+      exitCode: 130,
+      stdout: '',
+      stderr: '',
+      cwd: input.workingDirectory,
+      sandboxed: false,
+      cancelled: true,
+      error: USER_CANCELED_ERROR,
+    }
+  }
   const platformShell = runCommandShell(process.platform)
   if (args.shell !== undefined && args.shell !== platformShell) {
     throw new Error(`run_command uses ${platformShell} on this platform`)
@@ -306,6 +320,7 @@ async function executeRunCommand(input: BasicChatToolExecutionInput): Promise<un
           timeout,
           sessionId: input.sessionId,
           toolCallId: input.toolCallId,
+          ...(input.signal ? { signal: input.signal } : {}),
         })
         const output = outputFilter
           ? applyCommandOutputFilter(sandboxed.stdout, sandboxed.stderr, outputFilter)
@@ -320,6 +335,7 @@ async function executeRunCommand(input: BasicChatToolExecutionInput): Promise<un
           ...(output ? { outputFilter: output.summary } : {}),
           ...(sandboxed.sandbox?.denied ? { sandboxDenied: true } : {}),
           ...(sandboxed.retryOf ? { retryAvailable: true } : {}),
+          ...(input.signal?.aborted ? { cancelled: true, error: USER_CANCELED_ERROR } : {}),
         }
       } catch {
         // A sandbox runtime failure is recoverable through the host path below.
@@ -338,6 +354,7 @@ async function executeRunCommand(input: BasicChatToolExecutionInput): Promise<un
       shell: platformShell,
       ...(approvedRetryOf ? { retryOf: approvedRetryOf } : {}),
       ...(outputFilter ? { outputFilter: rawFilter } : {}),
+      ...(input.signal ? { signal: input.signal } : {}),
       injectBundledNode: true,
     })
     const output = compactCommandOutput(host.stdout, host.stderr)
@@ -350,7 +367,7 @@ async function executeRunCommand(input: BasicChatToolExecutionInput): Promise<un
       stderr: output.stderr,
       cwd: host.cwd ?? cwd,
       sandboxed: false,
-      ...(host.cancelled ? { cancelled: true } : {}),
+      ...(host.cancelled ? { cancelled: true, error: USER_CANCELED_ERROR } : {}),
       ...(host.outputFile ? { outputFile: host.outputFile } : {}),
       ...(host.outputFilter ? { outputFilter: host.outputFilter } : {}),
       ...(escalationRequested && !approvedRetryOf

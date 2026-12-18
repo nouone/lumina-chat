@@ -1051,6 +1051,8 @@ export async function execCode(params: {
   outputFilter?: RawCommandOutputFilter
   /** Stop the command once the capture limit is reached instead of keeping its real exit code. */
   terminateOnCaptureLimit?: boolean
+  /** Aborting kills the child process tree and settles the execution as cancelled (exit code 130). */
+  signal?: AbortSignal
 }): Promise<ExecResult> {
   if (params.toolCallId) assertDesktopToolSourceAllowed(params.code)
   const session = getSession(params.sessionId)
@@ -1247,6 +1249,7 @@ export async function execCode(params: {
     const cancelAfterRegistration = trackRunningChild(session, child, params.toolCallId)
 
     let timedOut = false
+    let cancelled = false
     let settled = false
     let captureCapped = false
     const timer = setTimeout(() => {
@@ -1254,6 +1257,18 @@ export async function execCode(params: {
       killProcessTree(child, 'SIGTERM')
       setTimeout(() => killProcessTree(child, 'SIGKILL'), 3_000)
     }, timeout)
+    const cancelExec = () => {
+      if (settled || cancelled) return
+      cancelled = true
+      clearTimeout(timer)
+      terminateTrackedChild(child)
+    }
+    const abortSignal = params.signal
+    if (abortSignal) {
+      if (abortSignal.aborted) cancelExec()
+      else abortSignal.addEventListener('abort', cancelExec, { once: true })
+      child.once('close', () => abortSignal.removeEventListener('abort', cancelExec))
+    }
 
     child.stdout.on('data', (chunk: Buffer) => {
       stdoutBytes += chunk.byteLength
@@ -1328,7 +1343,7 @@ export async function execCode(params: {
         const baseStderr = filtered ? filtered.stderr : rawStderr
         let stdout = tailTruncate(baseStdout)
         let stderr = tailTruncate(baseStderr)
-        const exitCode = timedOut ? 124 : outputLimitExceeded ? 1 : (code ?? 1)
+        const exitCode = cancelled ? 130 : timedOut ? 124 : outputLimitExceeded ? 1 : (code ?? 1)
         // The inline text is shortened whenever the buffer cap or the line/byte tail cut applies.
         // Whatever the inline result drops must stay recoverable, so the capture is retained on
         // that condition instead of on its byte size alone: thousands of short lines can exceed
@@ -1355,6 +1370,7 @@ export async function execCode(params: {
         }
         if (captureFailed) stderr += `\n${COMMAND_OUTPUT_CAPTURE_FAILED_MESSAGE}`
         if (timedOut) stderr += `\n[Process timed out after ${timeout}ms]`
+        if (cancelled) stderr += '\n[Canceled by user]'
         if (outputLimitExceeded) stderr += '\n[Command terminated: output exceeded the 10MB capture limit]'
         else if (captureCapped)
           stderr += `\n[Output capture truncated: exceeded ${MAX_COMMAND_OUTPUT_CAPTURE_BYTES / 1024 / 1024}MB capture limit]`
@@ -1411,6 +1427,7 @@ export async function runSandboxCommand(params: {
   timeout?: number
   sessionId?: string
   toolCallId: string
+  signal?: AbortSignal
 }): Promise<import('../../shared/sandbox-provider').SandboxRunCommandResult> {
   assertDesktopToolSourceAllowed(params.command)
   const session = getSession(params.sessionId)
@@ -1449,6 +1466,7 @@ export async function runSandboxCommand(params: {
     // A sandboxed command keeps only a short inline preview; the capture file holds the rest.
     inlineBufferBytes: COMMAND_INLINE_PREVIEW_BYTES,
     terminateOnCaptureLimit: true,
+    ...(params.signal ? { signal: params.signal } : {}),
   })
   const retryOf =
     result.exitCode !== 0

@@ -2265,3 +2265,47 @@ describe('main-host work-mode file delivery tools', () => {
     expect(reply?.basicChatRun?.tainted).toBeUndefined()
   })
 })
+
+describe('main-host work-mode Stop (run abort)', () => {
+  it('aborting during a running tool kills it, ends the turn canceled and starts no next step', async () => {
+    let started!: () => void
+    const toolStarted = new Promise<void>((resolve) => {
+      started = resolve
+    })
+    let seenSignal: AbortSignal | undefined
+    const { service, session, calls, store } = await setupWorkMode({
+      executeTool: async (input) => {
+        seenSignal = input.signal
+        started()
+        await new Promise<void>((resolve) => {
+          if (input.signal?.aborted) resolve()
+          else input.signal?.addEventListener('abort', () => resolve(), { once: true })
+        })
+        return { success: false, cancelled: true, error: 'Canceled by user' }
+      },
+      script: [
+        [toolCallPart('call-1', 'read_file', { file_path: 'note.txt' }), toolFinish()],
+        [text('Never reached.')],
+      ],
+    })
+    const sent = await service.send(command(session.id))
+    if (!('user' in sent)) throw new Error('Expected admission')
+    await toolStarted
+    expect(seenSignal).toBeInstanceOf(AbortSignal)
+    expect(seenSignal?.aborted).toBe(false)
+    const abortAt = Date.now()
+    expect(service.cancel(sent.id)).toBe(true)
+    await vi.waitFor(async () => expect((await service.read(session.id))?.runs[0].status).toBe('canceled'), {
+      timeout: 2_000,
+    })
+    expect(Date.now() - abortAt).toBeLessThan(1_000)
+    expect(seenSignal?.aborted).toBe(true)
+    // The abort ends the loop: the second provider step never runs.
+    expect(calls).toHaveLength(1)
+    const reply = (await store.read(session.id))?.messages.find((message) => message.id === sent.reply.id)
+    expect(reply?.contentParts.find((part) => part.type === 'tool-call' && part.toolCallId === 'call-1')).toMatchObject({
+      state: 'result',
+      result: { success: false, cancelled: true, error: 'Canceled by user' },
+    })
+  })
+})

@@ -306,6 +306,41 @@ describe('main-host PTC bridge (7g pass 4)', () => {
     await vi.waitFor(async () => expect((await service.read(sessionId))?.runs[0].status).toBe('completed'))
   }, 30_000)
 
+  it('Stop kills a running worker, ends the turn canceled and starts no next step', async () => {
+    let innerStarted!: () => void
+    const innerRunning = new Promise<void>((resolve) => {
+      innerStarted = resolve
+    })
+    const { service, store, sessionId, executeTool, supervisor, calls } = await setupPtc({
+      settings: { commandApprovalMode: 'full_access' },
+      executeTool: async (input) => {
+        if (input.toolName !== 'run_command') return { ok: true }
+        innerStarted()
+        await new Promise<void>((resolve) => {
+          if (input.signal?.aborted) resolve()
+          else input.signal?.addEventListener('abort', () => resolve(), { once: true })
+        })
+        return { success: false, cancelled: true, error: 'Canceled by user' }
+      },
+      script: runProgramCode(`const r = await run_command({ command: 'sleep 30' }); return r.stdout;`),
+    })
+    const sent = await sendTurn(service, sessionId)
+    await innerRunning
+    expect(supervisor.activeCount).toBe(1)
+    const abortAt = Date.now()
+    expect(service.cancel(sent.id)).toBe(true)
+    await vi.waitFor(async () => expect((await service.read(sessionId))?.runs[0].status).toBe('canceled'), {
+      timeout: 2_000,
+    })
+    expect(Date.now() - abortAt).toBeLessThan(1_000)
+    await vi.waitFor(() => expect(supervisor.activeCount).toBe(0), { timeout: 2_000 })
+    // Stop ends the loop: the provider is never called for a second step.
+    expect(calls).toHaveLength(1)
+    expect(executeTool).toHaveBeenCalledOnce()
+    const part = await partOf(store, sessionId, sent.reply.id, 'call-1')
+    expect(part).toMatchObject({ state: 'result', result: { cancelled: true, error: 'Canceled by user' } })
+  }, 30_000)
+
   it('expiry cancels the parked worker through readApprovals', async () => {
     let clock = 1_000_000
     const { service, store, sessionId, supervisor, host } = await setupPtc({

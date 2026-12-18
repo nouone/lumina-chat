@@ -42,6 +42,8 @@ export interface UserExecParams {
    * preview limit is reached. Invalid filters fall back to an unfiltered failure result.
    */
   outputFilter?: RawCommandOutputFilter
+  /** The run's abort signal: aborting kills the command's process tree like a user cancel. */
+  signal?: AbortSignal
 }
 
 export interface UserExecResult {
@@ -224,6 +226,7 @@ export async function executeUserExecCommand(params: UserExecParams): Promise<Us
       let stderrTextBytes = 0
       let settled = false
       let cancelled = false
+      let detachAbort: (() => void) | undefined
       let timedOut = false
       let outputLimitExceeded = false
       let stdoutBackpressured = false
@@ -251,6 +254,7 @@ export async function executeUserExecCommand(params: UserExecParams): Promise<Us
         settled = true
         clearTimeout(timeoutHandle)
         clearSettleTimers()
+        detachAbort?.()
         if (activeKey) activeUserExecCommands.delete(activeKey)
         void (async () => {
           // Filtering is lossy, so the complete unfiltered output stays retrievable on disk even
@@ -339,24 +343,21 @@ export async function executeUserExecCommand(params: UserExecParams): Promise<Us
         return handle
       }
 
-      if (activeKey) {
-        activeUserExecCommands.set(activeKey, {
-          cancel: () => {
-            if (settled || cancelled) return
-            cancelled = true
-            clearTimeout(timeoutHandle)
-            terminateProcessTree('SIGTERM')
-            // The wrapper may already be gone while a process that inherited the tool's pipes
-            // keeps this call open. Nothing is left to wait for, so settle immediately and make
-            // Stop responsive instead of waiting out the drain grace.
-            if (wrapperExit) {
-              killProcessTree(child, 'SIGKILL')
-              disposeStdio()
-              resolveFromTermination(wrapperExit.code, wrapperExit.signal)
-            }
-          },
-        })
+      const cancel = () => {
+        if (settled || cancelled) return
+        cancelled = true
+        clearTimeout(timeoutHandle)
+        terminateProcessTree('SIGTERM')
+        // The wrapper may already be gone while a process that inherited the tool's pipes
+        // keeps this call open. Nothing is left to wait for, so settle immediately and make
+        // Stop responsive instead of waiting out the drain grace.
+        if (wrapperExit) {
+          killProcessTree(child, 'SIGKILL')
+          disposeStdio()
+          resolveFromTermination(wrapperExit.code, wrapperExit.signal)
+        }
       }
+      if (activeKey) activeUserExecCommands.set(activeKey, { cancel })
 
       const timeoutHandle = setTimeout(() => {
         if (settled || child.killed) return
@@ -452,15 +453,22 @@ export async function executeUserExecCommand(params: UserExecParams): Promise<Us
       child.on('exit', (code, signal) => {
         if (settled) return
         wrapperExit = { code, signal }
+        // A cancel (Stop) has nothing left to drain: settle now so Stop is immediate.
+        if (cancelled) {
+          killProcessTree(child, 'SIGKILL')
+          disposeStdio()
+          resolveFromTermination(code, signal)
+          return
+        }
         // A paused reader can still contain foreground output waiting for capture-file I/O.
         // Give it another drain window instead of treating backpressure as a leaked pipe.
         const settleAfterDrain = () => {
-          if (!cancelled && !timedOut && !outputLimitExceeded && (stdoutBackpressured || stderrBackpressured)) {
+          if (!timedOut && !outputLimitExceeded && (stdoutBackpressured || stderrBackpressured)) {
             scheduleSettle(settleAfterDrain, EXIT_DRAIN_GRACE_MS)
             return
           }
           // Finish process-group cleanup before closing pipes and cancelling the kill backstop.
-          if (cancelled || timedOut || outputLimitExceeded) killProcessTree(child, 'SIGKILL')
+          if (timedOut || outputLimitExceeded) killProcessTree(child, 'SIGKILL')
           disposeStdio()
           resolveFromTermination(code, signal)
         }
@@ -470,6 +478,12 @@ export async function executeUserExecCommand(params: UserExecParams): Promise<Us
         if (forceKillHandle) clearTimeout(forceKillHandle)
         resolveFromTermination(code, signal)
       })
+      const abortSignal = params.signal
+      if (abortSignal) {
+        if (abortSignal.aborted) cancel()
+        else abortSignal.addEventListener('abort', cancel, { once: true })
+        detachAbort = () => abortSignal.removeEventListener('abort', cancel)
+      }
     })
   } catch (error) {
     log.error('skills:user-exec failed', error)

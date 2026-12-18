@@ -218,6 +218,30 @@ describe('main-host tool executor', () => {
     expect((result as { stdout: string }).stdout).toContain('sandbox-ok')
   }, 30_000)
 
+  test('aborting a run_command kills the process tree and reports Canceled by user', async () => {
+    const pidFile = path.join(granted, 'abort-pid.txt')
+    const quotedPidFile = `'${pidFile.replaceAll("'", "''")}'`
+    const command =
+      process.platform === 'win32'
+        ? `Set-Content -Path ${quotedPidFile} -Value $PID; Start-Sleep -Seconds 30`
+        : `echo $$ > ${quotedPidFile} && sleep 30`
+    const controller = new AbortController()
+    const execution = executeMainHostTool(
+      baseInput('run_command', { command }, { approvalMode: 'full_access', signal: controller.signal })
+    )
+    await vi.waitFor(() => expect(existsSync(pidFile)).toBe(true), { timeout: 10_000 })
+    const pid = Number(readFileSync(pidFile, 'utf8').trim())
+    const abortAt = Date.now()
+    controller.abort()
+    await expect(execution).resolves.toMatchObject({
+      success: false,
+      cancelled: true,
+      error: 'Canceled by user',
+    })
+    expect(Date.now() - abortAt).toBeLessThan(5_000)
+    await vi.waitFor(() => expect(() => process.kill(pid, 0)).toThrow(), { timeout: 5_000 })
+  }, 30_000)
+
   test('runs attachment retrieval through the RAG seam with the session ids', async () => {
     const query = vi.fn(async () => [{ parentId: 3 }])
     const readParents = vi.fn(async () => [{ id: 3 }])

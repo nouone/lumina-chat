@@ -36,6 +36,8 @@ import {
 
 export const RUN_COMMAND_MAX_TIMEOUT_MS = 120_000
 export const RUN_COMMAND_MAX_JUSTIFICATION_LENGTH = 1_000
+/** Model-facing result when the run's Stop aborts an in-flight tool. */
+export const USER_CANCELED_ERROR = 'Canceled by user'
 
 export const MAIN_HOST_FILE_READ_TOOLS = ['read_file', 'list_files', 'search_files'] as const
 export const MAIN_HOST_FILE_WRITE_TOOLS = ['write_file', 'edit_file'] as const

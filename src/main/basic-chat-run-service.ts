@@ -106,6 +106,7 @@ import {
 import type { BasicChatPromptPreparation, BasicChatPromptPreparationInput } from './basic-chat-prompt-preparation'
 import { UNCLASSIFIED_REMOTE_TOOL_DENY_REASON } from '@shared/tool-policy'
 import { ptcOutcomeModelResult } from '@shared/ptc/contract'
+import { USER_CANCELED_ERROR } from '@shared/main-host-tools'
 import { PTC_MAX_TIMEOUT_MS, PTC_TOOLS, type PtcBridgeRequest, type PtcExecOutcome } from '@shared/ptc/protocol'
 import { ptcPausedInfoFor, type PtcInnerDispatchResult, type MainPtcRunResult } from './ptc/main-ptc-host'
 import { evaluateMainHostToolAdmission } from './tool-policy'
@@ -529,6 +530,8 @@ interface PtcCallContext {
   unattended: boolean
   /** Mirrors the direct read taint path: marks the in-memory run tainted. */
   onTaint: () => void
+  /** The run's abort signal, forwarded to every inner tool execution. */
+  signal?: AbortSignal
 }
 
 interface ActiveJudgeReviewControl {
@@ -2317,6 +2320,7 @@ export class BasicChatRunService {
       tainted,
       unattended,
       onTaint,
+      ...(call.signal ? { signal: call.signal } : {}),
     }
     const dispatch = (request: PtcBridgeRequest): Promise<PtcInnerDispatchResult> =>
       this.dispatchPtcBridgeCall(request, context)
@@ -2324,16 +2328,37 @@ export class BasicChatRunService {
       const code = typeof input.args.code === 'string' ? input.args.code : ''
       const timeout =
         typeof input.args.timeout === 'number' && input.args.timeout > 0 ? input.args.timeout : undefined
-      return await host.start(
-        {
-          executionId: `main-ptc-${input.toolCallId}-${Date.now().toString(36)}`,
-          sessionId: input.sessionId,
-          toolCallId: input.toolCallId,
-          code,
-          ...(timeout !== undefined ? { timeoutMs: Math.min(Math.floor(timeout), PTC_MAX_TIMEOUT_MS) } : {}),
-        },
-        dispatch
-      )
+      const executionId = `main-ptc-${input.toolCallId}-${Date.now().toString(36)}`
+      // Stop kills the worker process tree, not just the wait for it.
+      const abort = () => {
+        host.cancel(executionId)
+      }
+      if (input.signal?.aborted) {
+        return {
+          status: 'outcome',
+          outcome: {
+            status: 'cancelled',
+            consoleOutput: '',
+            consoleTruncated: false,
+            usage: { bridgeCalls: 0, consoleChars: 0, durationMs: 0 },
+          },
+        }
+      }
+      if (input.signal) input.signal.addEventListener('abort', abort, { once: true })
+      try {
+        return await host.start(
+          {
+            executionId,
+            sessionId: input.sessionId,
+            toolCallId: input.toolCallId,
+            code,
+            ...(timeout !== undefined ? { timeoutMs: Math.min(Math.floor(timeout), PTC_MAX_TIMEOUT_MS) } : {}),
+          },
+          dispatch
+        )
+      } finally {
+        input.signal?.removeEventListener('abort', abort)
+      }
     }
     const { executeMainHostTool } = await import('./main-host-tool-executor')
     const result = await executeMainHostTool({ ...call, toolName: 'run_program' }, { ptc: { run } })
@@ -2394,6 +2419,7 @@ export class BasicChatRunService {
         approvalMode,
         tainted: context.tainted,
         unattended: context.unattended,
+        ...(context.signal ? { signal: context.signal } : {}),
       })
       if (
         (MAIN_HOST_FILE_READ_TOOLS as readonly string[]).includes(request.tool) ||
@@ -4322,6 +4348,7 @@ export class BasicChatRunService {
             }
             let pausedByTool = false
             for (const call of calls) {
+              signal.throwIfAborted()
               const { toolCallId } = call
               const toolName = call.toolName
               const rawArgs = call.args
@@ -4401,6 +4428,7 @@ export class BasicChatRunService {
                       workingDirectory: bindDirectory,
                       workingDirectories,
                       approvalMode,
+                      signal,
                       ...(typeof call.stepIndex === 'number' ? { stepIndex: call.stepIndex } : {}),
                       ...(tainted ? { tainted: true } : {}),
                       ...(unattended ? { unattended: true } : {}),
@@ -4420,6 +4448,9 @@ export class BasicChatRunService {
                   }
                   const programResult = ptcOutcomeModelResult(program.outcome)
                   const failedProgram = program.outcome.status === 'error'
+                  if (program.outcome.status === 'cancelled') {
+                    programResult.error = USER_CANCELED_ERROR
+                  }
                   const duration = this.approvalNow() - startTime
                   await this.recordToolCallOutcome(session.id, run.reply.id, {
                     toolCallId,
@@ -4450,6 +4481,8 @@ export class BasicChatRunService {
                   })
                   patchPart({ state: 'error', result: errorResult, duration, pauseReason: undefined })
                 }
+                // Stop ends the turn here: no later call in this step and no next step.
+                signal.throwIfAborted()
                 continue
               }
               let result: unknown
@@ -4466,6 +4499,7 @@ export class BasicChatRunService {
                   workingDirectory: bindDirectory,
                   workingDirectories,
                   approvalMode,
+                  signal,
                 })
               } catch (error) {
                 succeeded = false
@@ -4494,6 +4528,8 @@ export class BasicChatRunService {
                 tainted = true
                 run.tainted = true
               }
+              // Stop ends the turn here: no later call in this step and no next step.
+              signal.throwIfAborted()
             }
             if (pausedByTool) {
               pausedTurn = true

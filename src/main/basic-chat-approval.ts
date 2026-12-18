@@ -42,6 +42,8 @@ export interface BasicChatToolExecutionInput {
   unattended?: boolean
   /** The step the outer tool part belongs to (PTC nested projection). */
   stepIndex?: number
+  /** The run's abort signal: an aborted call kills its child process tree and reports "Canceled by user". */
+  signal?: AbortSignal
 }
 
 export type BasicChatToolExecutor = (input: BasicChatToolExecutionInput) => Promise<unknown>
