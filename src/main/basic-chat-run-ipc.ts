@@ -7,6 +7,7 @@ import {
   basicChatRunMirror,
   basicChatToolProgress,
   basicChatReplyStream,
+  basicChatVisibleSession,
 } from '@shared/basic-chat-runs'
 import { z } from 'zod'
 import type { KeyValueStoragePort } from '@chatbox/core/ports'
@@ -161,6 +162,13 @@ export function registerBasicChatRunHandlers(
   ptcSupervisor?: PtcSupervisor,
   approvalNotifier?: ApprovalNotifier
 ) {
+  // Live reply pushes cost the window's UI thread even for chats it is not showing;
+  // send them only for the chat on screen. Saves and status events are unaffected.
+  let visibleSessionId: string | null = null
+  ipcMain.handle(basicChatVisibleSession, (event, raw: unknown) => {
+    if (event.sender !== getOwner()) return
+    visibleSessionId = typeof raw === 'string' && raw.length > 0 ? raw : null
+  })
   const resolvePtcSupervisor = (): PtcSupervisor | undefined => {
     if (ptcSupervisor) return ptcSupervisor
     try {
@@ -281,6 +289,8 @@ export function registerBasicChatRunHandlers(
               ...(mcp ? { mcp: mcp.service } : {}),
               ...(host ? { ptc: host } : {}),
               onReplyStream: (event) => {
+                // `done` always goes through so a chat never keeps a stale live frame.
+                if (!('done' in event && event.done) && event.sessionId !== visibleSessionId) return
                 const owner = getOwner()
                 if (owner && !owner.isDestroyed()) owner.send(basicChatReplyStream, event)
               },

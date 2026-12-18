@@ -294,6 +294,8 @@ export interface BasicChatToolProgressEvent {
 
 /** Push channel: the in-progress reply while a model step streams. Display only, never persisted. */
 export const basicChatReplyStream = 'basic-chat:reply-stream'
+/** The window reports which chat it shows; live reply pushes go only to that chat. */
+export const basicChatVisibleSession = 'basic-chat:visible-session'
 
 export type BasicChatReplyStreamEvent =
   | {

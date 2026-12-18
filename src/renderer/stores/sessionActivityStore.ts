@@ -40,6 +40,10 @@ export function setOnScreenSession(sessionId: string | null): void {
     responseSpeechPlayer.stop()
   }
   onScreenSessionId = sessionId
+  // Main pushes the live reply only for the chat on screen (basic-chat:visible-session).
+  if (typeof window !== 'undefined') {
+    void window.electronAPI?.invoke?.('basic-chat:visible-session', sessionId ?? '')?.catch?.(() => {})
+  }
 }
 
 export function isSessionOnScreen(sessionId: string): boolean {
