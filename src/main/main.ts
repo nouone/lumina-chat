@@ -100,6 +100,7 @@ import { registerBasicChatRunHandlers } from './basic-chat-run-ipc'
 import { createApprovalNotifier } from './approval-notification'
 import { hasMainBasicChatGateway, mainBasicChatHasPendingWork } from './basic-chat-run-gateway'
 import { registerDesktopSettingsHandlers, registerGenericStoreHandlers } from './desktop-settings-ipc'
+import { registerMemoryStoreMigrationHandler } from './memory-store-migration'
 import { registerRunCheckpointHandlers } from './run-checkpoints'
 import { assertDesktopToolPathAllowed } from './desktop-tool-protected-paths'
 import { checkFsReadBoundary, checkFsSearchBoundary } from './fs-search-boundary'
@@ -1208,6 +1209,9 @@ registerDesktopSettingsHandlers(() => mainWindow?.webContents, desktopSettings, 
     console.error('Could not synchronize the tray after a settings commit.')
   }
 })
+
+// Slice 7l: one-time handoff of the renderer-persisted memory values into this process's store.
+registerMemoryStoreMigrationHandler(() => mainWindow?.webContents)
 
 ipcMain.handle('shouldShowAboutDialogWhenStartUp', (event) => {
   const currentVersion = app.getVersion()

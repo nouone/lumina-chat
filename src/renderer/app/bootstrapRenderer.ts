@@ -128,6 +128,15 @@ export async function bootstrapRenderer(application: RendererApplication): Promi
   scheduleStorageCleanup(sessionMigrationTrickle)
 
   if (platform.type === 'desktop') {
+    // First desktop activation after the memory store moved to main (Slice 7l): hand the
+    // renderer-persisted memory values to the host before any memory read can resolve a scope,
+    // and leave them in place if the host cannot confirm the copy.
+    try {
+      const { migratePersistedMemoriesToMainStore } = await import('@/stores/memory-store-migration')
+      await migratePersistedMemoriesToMainStore()
+    } catch (error) {
+      log.error('Memory store migration to the main host failed', error)
+    }
     // First activation under LUMINA_MAIN_BASIC_CHAT: hand any renderer-persisted
     // queue entries to the main-host durable queue before the app can drain them.
     try {

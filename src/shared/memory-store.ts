@@ -27,3 +27,23 @@ export const MEMORY_MAIN_STORE_MIGRATION_KEY = 'agent-memories-main-store-v1'
 export function isMainOwnedMemoryKey(key: string): boolean {
   return MAIN_OWNED_MEMORY_KEYS.includes(key) || key === MEMORY_MAIN_STORE_MIGRATION_KEY
 }
+
+/** One-time handoff of the renderer's IndexedDB memory copies into the main-owned store. */
+export const MEMORY_STORE_MIGRATION_CHANNEL = 'memory:migrate-renderer-store'
+
+/**
+ * The renderer's IndexedDB values, already parsed. Only the memory keys are accepted; a key
+ * the destination store already has keeps the destination value, so a partial earlier run can
+ * be finished by a later one without clobbering anything.
+ */
+export interface MemoryStoreMigrationCommand {
+  values: Record<string, unknown>
+}
+
+export interface MemoryStoreMigrationResult {
+  /** True when the destination already carries the run-once marker, so nothing was read or written. */
+  alreadyMigrated: boolean
+  copied: string[]
+  /** Keys the destination already had; the renderer copy is stale and may be dropped. */
+  skippedExisting: string[]
+}
