@@ -224,23 +224,18 @@ describe('SessionNamingService', () => {
     expect(prompt.endsWith('The name is:')).toBe(true)
   })
 
-  test('attachment-only automatic naming waits and uses the final engine title without another inference', async () => {
-    const lookupStoredName = vi.fn(async () => ({ status: 'resolved' as const, title: 'GPU Memory Architecture' }))
+  test('attachment-only automatic naming with a generating placeholder bypasses an unverified cached title', async () => {
+    const lookupStoredName = vi.fn(async () => ({ status: 'resolved' as const, title: 'Review Attached File' }))
     const harness = createHarness({ readAttachment: async () => 'GPU memory architecture', lookupStoredName })
     const session = attachmentSession([file('paste')])
     session.messages[2] = { ...session.messages[2], generating: true, contentParts: [] }
     harness.setSession(session)
     await harness.service.syncAutoTitle(session.id, { delayMs: 0 })
-    expect(harness.scheduled).toHaveLength(0)
-    expect(lookupStoredName).not.toHaveBeenCalled()
-    session.messages[2] = { ...session.messages[2], generating: false, contentParts: [{ type: 'text', text: 'GPU memory architecture' }] }
-    harness.setSession({ ...session })
-    await harness.service.syncAutoTitle(session.id, { delayMs: 0 })
     expect(harness.scheduled).toHaveLength(1)
     harness.scheduled[0].callback()
-    await vi.waitFor(() => expect(harness.session?.name).toBe('GPU Memory Architecture'))
-    expect(harness.chat).not.toHaveBeenCalled()
-    expect(lookupStoredName).toHaveBeenCalledOnce()
+    await vi.waitFor(() => expect(harness.chat).toHaveBeenCalledOnce())
+    expect(outboundText(harness)).toContain('GPU memory architecture')
+    expect(lookupStoredName).not.toHaveBeenCalled()
   })
   test('uses the injected model and locale, cleans the name, and persists it', async () => {
     const harness = createHarness()
@@ -313,7 +308,7 @@ describe('SessionNamingService', () => {
     await vi.waitFor(() => expect(harness.session?.name).toBe('Beijing Travel Plan'))
   })
 
-  test('defers title inference until the first reply is completed', async () => {
+  test('names from the first prompt while the reply is still streaming', async () => {
     const harness = createHarness()
     const streaming = createSession({
       messages: [
@@ -323,19 +318,15 @@ describe('SessionNamingService', () => {
     })
     harness.setSession(streaming)
 
+    // Nou: name as soon as the work starts; the title comes from the first
+    // prompt either way, so there is no reason to wait for the reply.
     harness.service.scheduleNameAndThreadName('session-1')
-    await harness.scheduled[0].callback()
-    expect(harness.chat).not.toHaveBeenCalled()
-    expect(harness.session?.name).toBe('Untitled')
-    streaming.messages[1] = { ...streaming.messages[1], generating: false, contentParts: [{ type: 'text', text: 'A lion explores the savannah.' }] }
-    harness.setSession({ ...streaming })
-    await harness.service.syncAutoTitle('session-1')
-    harness.scheduled[1].callback()
+    harness.scheduled[0].callback()
     await vi.waitFor(() => expect(harness.session?.name).toBe('Beijing Travel Plan'))
     expect(harness.chat).toHaveBeenCalledOnce()
   })
 
-  test('fetches the engine title once after the reply settles', async () => {
+  test('fetches the engine title while the first reply streams and commits it mid-stream', async () => {
     const lookupStoredName = vi.fn(async () => ({ status: 'resolved' as const, title: 'Beijing Travel Plan' }))
     const harness = createHarness({ lookupStoredName })
     const streaming = createSession({
@@ -346,11 +337,8 @@ describe('SessionNamingService', () => {
     })
     harness.setSession(streaming)
 
-    await harness.service.syncAutoTitle('session-1')
-    expect(harness.scheduled).toHaveLength(0)
-    expect(lookupStoredName).not.toHaveBeenCalled()
-    streaming.messages[1] = { ...streaming.messages[1], generating: false, contentParts: [{ type: 'text', text: 'A lion explores the savannah.' }] }
-    harness.setSession({ ...streaming })
+    // Nou: the title request must go out after the chat request is issued, not
+    // after its reply completes - the remote lookup runs mid-stream.
     await harness.service.syncAutoTitle('session-1')
     expect(harness.scheduled).toHaveLength(1)
     harness.scheduled[0].callback()
@@ -361,9 +349,15 @@ describe('SessionNamingService', () => {
     expect(harness.service.isActive(buildNameGenerationAttemptKey('name', 'session-1'))).toBe(false)
   })
 
-  test('falls through to generation after settlement if the engine has no title', async () => {
+  test('falls through to generation when the reply settles during a mid-stream title lookup', async () => {
+    // The remote lookup runs while the turn finishes: the settle event is
+    // blocked by the active attempt key, so the attempt itself must notice the
+    // settle and continue into the full pass instead of deferring forever.
     const harness = createHarness({
       lookupStoredName: async () => {
+        // The reply settles while the lookup is on its way, and the engine has
+        // no stored title for it: the attempt must fall through to generation.
+        harness.setSession(createSession())
         return { status: 'unavailable' as const }
       },
     })
@@ -376,12 +370,7 @@ describe('SessionNamingService', () => {
     harness.setSession(streaming)
 
     harness.service.scheduleNameAndThreadName('session-1')
-    await harness.scheduled[0].callback()
-    expect(harness.chat).not.toHaveBeenCalled()
-    streaming.messages[1] = { ...streaming.messages[1], generating: false, contentParts: [{ type: 'text', text: 'A lion explores the savannah.' }] }
-    harness.setSession({ ...streaming })
-    await harness.service.syncAutoTitle('session-1')
-    harness.scheduled[1].callback()
+    harness.scheduled[0].callback()
 
     await vi.waitFor(() => expect(harness.session?.name).toBe('Beijing Travel Plan'))
     expect(harness.chat).toHaveBeenCalledOnce()

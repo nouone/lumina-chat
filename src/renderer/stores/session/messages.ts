@@ -485,6 +485,13 @@ async function submitNewUserMessageInternal(
     params.onReplyReady?.(newAssistantMsg.id)
   }
 
+  // Title before reply: the naming call goes out now, ahead of the first chat
+  // completion below, so a new chat is named before its message is sent to the
+  // LLM. syncAutoTitle holds the gates (auto-title setting, title-worthy
+  // content, untitled or unnamed thread); delayMs 0 skips the settle debounce
+  // because both message rows are already persisted.
+  void syncSessionAutoTitle(sessionId, { delayMs: 0 })
+
   try {
     // If this message enables web Q&A, check whether the current model supports it
     // Desktop and mobile always support web Q&A; no model-support check needed anymore
@@ -547,8 +554,6 @@ async function submitNewUserMessageInternal(
   }
   // Generate this reply message as needed
   if (needGenerating) {
-    const result = await _generateWithoutSessionLock(sessionId, newAssistantMsg, { operationType: 'send_message' })
-    void syncSessionAutoTitle(sessionId, { delayMs: 0 })
-    return result
+    return _generateWithoutSessionLock(sessionId, newAssistantMsg, { operationType: 'send_message' })
   }
 }

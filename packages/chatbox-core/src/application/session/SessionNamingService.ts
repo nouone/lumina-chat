@@ -67,7 +67,9 @@ export interface SessionNameGenerationOptions {
   threadIdentity?: string
   /**
    * Milliseconds before the scheduled attempt runs. Defaults to a 1s settle
-   * delay; callers that already hold a settled, persisted reply can pass 0.
+   * delay; callers that already hold fresh, persisted state (e.g. the submit
+   * path, which names a chat before issuing its first completion) can pass 0
+   * so the title call goes out ahead of the chat request.
    */
   delayMs?: number
 }
@@ -76,8 +78,9 @@ const NAME_GENERATION_IDLE_COOLDOWN_MS = 60_000
 
 /**
  * How long a `pending` stored-title read is re-asked before a model request is
- * spent instead. The remote title is normally ready once the first reply
- * settles, but a temporary transport failure may still need a bounded retry.
+ * spent instead. Lamina generates the conversation's title during its first
+ * turn, so a mid-stream miss is usually "not yet" rather than "never": the
+ * window is bounded, but wide enough to cover a slow first reply.
  */
 const STORED_TITLE_LOOKUP_RETRIES = 6
 const STORED_TITLE_LOOKUP_RETRY_DELAY_MS = 2_500
@@ -169,7 +172,6 @@ export class SessionNamingService {
     }
     if (this.dependencies.settings.getSettings().autoGenerateTitle === false || !session.summary.hasAutoTitleContent)
       return
-    if (session.summary.generatingMessageCount > 0) return
     const nextOptions = {
       ...options,
       threadIdentity: namingIdentity(session),
@@ -254,13 +256,14 @@ export class SessionNamingService {
     this.pending.delete(key)
     const session = await this.dependencies.sessions.getSessionHeader(sessionId)
     if (!session || !task.canWrite(session) || this.active.has(key)) return
-    if (session.summary.generatingMessageCount > 0) return
     const identity = namingIdentity(session)
     if (expectedIdentity !== undefined && expectedIdentity !== identity) return
 
     this.active.add(key)
     try {
-      // The reply has settled; the engine's final title takes precedence.
+      // Name right away, even while the first reply is still generating: the title
+      // comes from the first prompt either way, and naming early reads better.
+      // generate() still tries the engine's stored title before any model call.
       if (await this.generate(sessionId, task.mode, task.locale, task.canWrite)) return
 
       const current = await this.dependencies.sessions.getSessionHeader(sessionId)
@@ -291,12 +294,17 @@ export class SessionNamingService {
     const expectedIdentity = namingIdentity(session)
     const settings = this.buildSettings(session.header, globalSettings)
     try {
-      const storedOutcome = await this.commitStoredName(sessionId, mode, canWrite, expectedIdentity)
-      if (storedOutcome !== undefined) return storedOutcome
       const messages = await this.namingMessages(session)
       const attachmentContext = this.dependencies.attachmentContent
         ? await readNamingAttachments(messages, this.dependencies.attachmentContent, settings)
         : undefined
+      // A cached engine title has no guarantee that parsed attachments were
+      // visible to its naming prompt. Use one client naming call when we have
+      // meaningful attachment content; otherwise retain the stored-title path.
+      if (!attachmentContext) {
+        const storedOutcome = await this.commitStoredName(sessionId, mode, canWrite, expectedIdentity)
+        if (storedOutcome !== undefined) return storedOutcome
+      }
       const model = await this.dependencies.models.createModel(settings)
       const language = locale ?? globalSettings.language
       const prompt = nameConversation(messages, this.dependencies.getLanguageName(language), attachmentContext)
