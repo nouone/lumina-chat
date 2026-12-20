@@ -342,7 +342,7 @@ export async function submitNewUserMessage(
 
 export async function submitNewUserMessageUnlocked(
   sessionId: string,
-  params: { newUserMsg: Message; needGenerating: boolean; onUserMessageReady?: () => void; runOrigin?: RunOrigin }
+  params: { newUserMsg: Message; needGenerating: boolean; onUserMessageReady?: () => void; runOrigin?: RunOrigin; onReplyReady?: (replyId: string) => void }
 ) {
   if (!runHistoryEnabled) return submitNewUserMessageInternal(sessionId, params)
   const session = await getSessionHeader(sessionId)
@@ -480,14 +480,10 @@ async function submitNewUserMessageInternal(
     }
   }
 
-  if (needGenerating) await linkRunReply?.(newAssistantMsg.id, settings)
-
-  // Title before reply: the naming call goes out now, ahead of the first chat
-  // completion below, so a new chat is named before its message is sent to the
-  // LLM. syncAutoTitle holds the gates (auto-title setting, title-worthy
-  // content, untitled or unnamed thread); delayMs 0 skips the settle debounce
-  // because both message rows are already persisted.
-  void syncSessionAutoTitle(sessionId, { delayMs: 0 })
+  if (needGenerating) {
+    await linkRunReply?.(newAssistantMsg.id, settings)
+    params.onReplyReady?.(newAssistantMsg.id)
+  }
 
   try {
     // If this message enables web Q&A, check whether the current model supports it
@@ -551,6 +547,8 @@ async function submitNewUserMessageInternal(
   }
   // Generate this reply message as needed
   if (needGenerating) {
-    return _generateWithoutSessionLock(sessionId, newAssistantMsg, { operationType: 'send_message' })
+    const result = await _generateWithoutSessionLock(sessionId, newAssistantMsg, { operationType: 'send_message' })
+    void syncSessionAutoTitle(sessionId, { delayMs: 0 })
+    return result
   }
 }

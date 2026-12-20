@@ -10,6 +10,7 @@ import { convertToModelMessages } from '@/packages/model-calls/message-utils'
 import { settingsService } from '@/settings-runtime'
 import { createRelatedRunInferenceBudget } from '@/stores/run-inference-budget'
 import { reportError } from '@/utils/sentry'
+import { createAttachmentResolver } from './attachment-resolver'
 
 const namingService = new SessionNamingService({
   sessions: {
@@ -55,6 +56,7 @@ const namingService = new SessionNamingService({
   // The sync object is capability-gated and never rejects, so other providers and
   // engines without the route fall through to generation untouched.
   lookupStoredName: (sessionId) => conversationCacheSync.lookupSessionName(sessionId),
+  attachmentContent: { read: (key) => createAttachmentResolver().read(key) },
   toModelMessages: (messages, model) =>
     convertToModelMessages(messages, { modelSupportVision: model.isSupportVision() }),
   reportUnexpectedError: (error) => {

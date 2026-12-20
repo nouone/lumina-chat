@@ -524,6 +524,7 @@ export function createConversationCacheSync(dependencies: ConversationCacheSyncD
       return { status: 'unavailable' }
     }
     const path = `${routes.lookup.path}?${routes.lookup.parameter}=${encodeURIComponent(key)}`
+    const titleBeforeRead = titles.get(sessionId)
     try {
       diag('title lookup request', { sessionId, request: `GET ${target.origin}${path}` })
       const response = await dependencies.transport.request({
@@ -549,6 +550,9 @@ export function createConversationCacheSync(dependencies: ConversationCacheSyncD
         return { status: 'pending' }
       }
       diag('title lookup answered', { sessionId, route: routes.lookup.path, title })
+      // The engine already owns this title. Treat a subsequent local commit of
+      // the same title as a no-op, without clobbering a concurrent local rename.
+      if (titles.get(sessionId) === titleBeforeRead) titles.set(sessionId, title)
       return { status: 'resolved', title }
     } catch (error) {
       // The request never landed - engine draining, restarting, or busy finishing

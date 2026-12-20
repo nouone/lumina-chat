@@ -2,7 +2,7 @@ import { readBudgetedText } from '@shared/models/budgeted-text'
 import type { ModelMessage } from 'ai'
 import { isExpectedGenerationError } from '../../models/error-classification'
 import type { ChatInferenceBudget, ModelInterface } from '../../models/types'
-import type { ModelFactoryPort, SettingsRepositoryPort } from '../../ports'
+import type { AttachmentContentPort, ModelFactoryPort, SettingsRepositoryPort } from '../../ports'
 import type { SessionHeader } from '../../ports/session-read-model'
 import type { SessionHeaderRead } from '../../ports/session-row-repository'
 import { nameConversation } from '../../prompts'
@@ -16,6 +16,7 @@ import {
 import type { Language, Message, ModelProvider, SessionSettings, Settings } from '../../types'
 import { SessionNotFoundError } from './SessionWriteCoordinator'
 import type { SessionUseCasePort } from './session-use-case-port'
+import { readNamingAttachments } from './naming-attachments'
 
 export interface ScheduledNameGeneration {
   cancel(): void
@@ -46,6 +47,7 @@ export interface SessionNamingServiceDependencies {
   scheduler: NameGenerationSchedulerPort
   getLanguageName(language: Language): string
   toModelMessages(messages: Message[], model: ModelInterface): Promise<ModelMessage[]>
+  attachmentContent?: AttachmentContentPort
   reportUnexpectedError(error: unknown): void
   createInferenceBudget?(sessionId: string, messages: readonly Message[], settings: SessionSettings, global: Settings): Promise<ChatInferenceBudget | undefined>
   /**
@@ -65,9 +67,7 @@ export interface SessionNameGenerationOptions {
   threadIdentity?: string
   /**
    * Milliseconds before the scheduled attempt runs. Defaults to a 1s settle
-   * delay; callers that already hold fresh, persisted state (e.g. the submit
-   * path, which names a chat before issuing its first completion) can pass 0
-   * so the title call goes out ahead of the chat request.
+   * delay; callers that already hold a settled, persisted reply can pass 0.
    */
   delayMs?: number
 }
@@ -76,9 +76,8 @@ const NAME_GENERATION_IDLE_COOLDOWN_MS = 60_000
 
 /**
  * How long a `pending` stored-title read is re-asked before a model request is
- * spent instead. Lamina generates the conversation's title during its first
- * turn, so a mid-stream miss is usually "not yet" rather than "never": the
- * window is bounded, but wide enough to cover a slow first reply.
+ * spent instead. The remote title is normally ready once the first reply
+ * settles, but a temporary transport failure may still need a bounded retry.
  */
 const STORED_TITLE_LOOKUP_RETRIES = 6
 const STORED_TITLE_LOOKUP_RETRY_DELAY_MS = 2_500
@@ -170,6 +169,7 @@ export class SessionNamingService {
     }
     if (this.dependencies.settings.getSettings().autoGenerateTitle === false || !session.summary.hasAutoTitleContent)
       return
+    if (session.summary.generatingMessageCount > 0) return
     const nextOptions = {
       ...options,
       threadIdentity: namingIdentity(session),
@@ -254,14 +254,13 @@ export class SessionNamingService {
     this.pending.delete(key)
     const session = await this.dependencies.sessions.getSessionHeader(sessionId)
     if (!session || !task.canWrite(session) || this.active.has(key)) return
+    if (session.summary.generatingMessageCount > 0) return
     const identity = namingIdentity(session)
     if (expectedIdentity !== undefined && expectedIdentity !== identity) return
 
     this.active.add(key)
     try {
-      // Name right away, even while the first reply is still generating: the title
-      // comes from the first prompt either way, and naming early reads better.
-      // generate() still tries the engine's stored title before any model call.
+      // The reply has settled; the engine's final title takes precedence.
       if (await this.generate(sessionId, task.mode, task.locale, task.canWrite)) return
 
       const current = await this.dependencies.sessions.getSessionHeader(sessionId)
@@ -290,16 +289,17 @@ export class SessionNamingService {
     if (!session) return false
 
     const expectedIdentity = namingIdentity(session)
-    // Before any model request: an engine that stores this conversation's title
-    // already answers with it, and generating a second copy would be redundant.
-    const storedOutcome = await this.commitStoredName(sessionId, mode, canWrite, expectedIdentity)
-    if (storedOutcome !== undefined) return storedOutcome
     const settings = this.buildSettings(session.header, globalSettings)
     try {
+      const storedOutcome = await this.commitStoredName(sessionId, mode, canWrite, expectedIdentity)
+      if (storedOutcome !== undefined) return storedOutcome
+      const messages = await this.namingMessages(session)
+      const attachmentContext = this.dependencies.attachmentContent
+        ? await readNamingAttachments(messages, this.dependencies.attachmentContent, settings)
+        : undefined
       const model = await this.dependencies.models.createModel(settings)
       const language = locale ?? globalSettings.language
-      const messages = await this.namingMessages(session)
-      const prompt = nameConversation(messages, this.dependencies.getLanguageName(language))
+      const prompt = nameConversation(messages, this.dependencies.getLanguageName(language), attachmentContext)
       const modelMessages = await this.dependencies.toModelMessages(prompt, model)
       const budget = await this.dependencies.createInferenceBudget?.(sessionId, messages, settings, globalSettings)
       const text = budget

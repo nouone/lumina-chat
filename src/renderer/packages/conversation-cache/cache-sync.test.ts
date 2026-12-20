@@ -494,6 +494,17 @@ describe('conversation cache stored-title lookup', () => {
     expect(sent.filter((request) => !request.path.startsWith('/props'))).toHaveLength(2)
   })
 
+  it('does not POST an engine title back when the same title is committed locally', async () => {
+    const { sent, sync } = harness({
+      propsBody: LOOKUP_PROPS,
+      titleRead: { body: { found: true, title: 'A Story About a Lion' } },
+    })
+    await sync.syncSessionName(SESSION, 'Untitled')
+    await sync.lookupSessionName(SESSION)
+    await sync.syncSessionName(SESSION, 'A Story About a Lion')
+    expect(sent.map((request) => request.method)).toEqual(['GET', 'GET'])
+  })
+
   it('sends nothing but /props when the server does not advertise a title read', async () => {
     const { sent, sync } = harness()
 
