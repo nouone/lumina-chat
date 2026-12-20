@@ -179,8 +179,9 @@ function readDelete(value: unknown): ConversationCacheDelete | undefined {
 
 /**
  * Read `capabilities.conversation_cache` out of a /props body. Undefined when the
- * server states nothing about a conversation cache; a `supported: false` answer is
- * returned as-is so the caller can record the refusal instead of re-asking.
+ * server states nothing about a conversation cache. Naming is explicitly advertised
+ * independently of persistent cache support. Keep lookup and deletion gated by
+ * the existing storage capability.
  */
 export function parseConversationCacheRoutes(props: unknown): ConversationCacheRoutes | undefined {
   const cache = asRecord(asRecord(asRecord(props)?.capabilities)?.conversation_cache)
@@ -188,13 +189,14 @@ export function parseConversationCacheRoutes(props: unknown): ConversationCacheR
   const routes: ConversationCacheRoutes = { supported: cache.supported === true, naming: false, deletion: false }
   const mode = readToken(cache.mode)
   if (mode) routes.mode = mode
-  if (!routes.supported) return routes
+  if (!routes.supported && cache.naming !== true) return routes
   const setName = readSetName(cache.set_name)
+  routes.naming = cache.naming === true && setName !== undefined
+  if (setName) routes.setName = setName
+  if (!routes.supported) return routes
   const remove = readDelete(cache.delete)
   const lookup = readLookup(cache.get)
-  routes.naming = cache.naming === true && setName !== undefined
   routes.deletion = cache.deletion === true && remove !== undefined
-  if (setName) routes.setName = setName
   if (remove) routes.delete = remove
   if (lookup) routes.lookup = lookup
   return routes

@@ -202,6 +202,36 @@ describe('conversation cache rename sync', () => {
     expect(sent).toEqual([])
   })
 
+  it('posts generated and manual title changes in RAM-only mode without enabling cache lookup or deletion', async () => {
+    const { sent, sync } = harness({
+      propsBody: {
+        capabilities: {
+          conversation_cache: {
+            ...LOOKUP_PROPS.capabilities.conversation_cache,
+            supported: false,
+            mode: 'ram',
+            naming: true,
+            deletion: false,
+          },
+        },
+      },
+    })
+    await sync.syncSessionName(SESSION, 'Untitled')
+    expect(await sync.lookupSessionName(SESSION)).toEqual({ status: 'unavailable' })
+    await sync.syncSessionName(SESSION, 'Generated lion story')
+    await sync.syncSessionName(SESSION, 'My lion story')
+    await sync.syncSessionName(SESSION, 'My lion story')
+    expect(sent.map(({ method, path }) => [method, path])).toEqual([
+      ['GET', '/props'],
+      ['POST', '/api/conversation-name'],
+      ['POST', '/api/conversation-name'],
+    ])
+    expect(posts(sent).map(({ body }) => body)).toEqual([
+      { hash: expectedHash(SESSION), name: 'Generated lion story' },
+      { hash: expectedHash(SESSION), name: 'My lion story' },
+    ])
+  })
+
   it('uses the parameters this server advertised instead of assumed names', async () => {
     const { sent, sync } = harness({
       propsBody: {
