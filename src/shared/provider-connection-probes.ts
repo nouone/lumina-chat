@@ -205,7 +205,7 @@ async function testToolUseRequest(
   signal?: AbortSignal
 ): Promise<ModelConnectionTestState> {
   try {
-    await modelInstance.chat([{ role: 'user', content: 'What is the weather in San Francisco?' }], {
+    await modelInstance.chat([{ role: 'user', content: 'What is the weather in Philadelphia?' }], {
       tools: testWeatherTools,
       onResultChange: () => {},
       maxSteps: 1,
