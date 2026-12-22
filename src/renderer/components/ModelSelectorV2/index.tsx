@@ -6,6 +6,7 @@ import clsx from 'clsx'
 import { useAtom } from 'jotai'
 import {
   cloneElement,
+  type KeyboardEvent as ReactKeyboardEvent,
   forwardRef,
   isValidElement,
   type MouseEvent,
@@ -23,12 +24,17 @@ import { trackListModelClick, trackSelectModelClick, trackUpgradeModelClick } fr
 import useChatboxAIModels from '@/hooks/useChatboxAIModels'
 import { useProviders } from '@/hooks/useProviders'
 import { useIsSmallScreen } from '@/hooks/useScreenChange'
-import { collapsedProvidersAtom } from '@/stores/atoms/uiAtoms'
+import { collapsedProvidersAtom, recentModelsAtom } from '@/stores/atoms/uiAtoms'
 import { useSettingsStore } from '@/stores/settingsStore'
 import { useUIStore } from '@/stores/uiStore'
 import { ScalableIcon } from '../common/ScalableIcon'
 import { ChatboxProviderRows } from './ChatboxProviderRows'
-import { buildChatboxAIGroupViews, modelMatchesSearch } from './chatboxCatalog'
+import {
+  buildChatboxAIGroupViews,
+  getChatboxAIModelName,
+  isChatboxAIModelLocked,
+  modelMatchesSearch,
+} from './chatboxCatalog'
 import {
   DESKTOP_DETAIL_CARD_GAP,
   DESKTOP_DETAIL_CARD_MARGIN,
@@ -44,7 +50,9 @@ import {
 import { DetailCard } from './DetailCard'
 import { filterModelsForSelector } from './filterModels'
 import { GenericProviderRows } from './GenericProviderRows'
-import { searchGenericModel, toProviderModelInfo } from './helpers'
+import { providerKey, searchGenericModel, toProviderModelInfo } from './helpers'
+import { type ProviderChip, ProviderChips } from './ProviderChips'
+import { type QuickPick, QuickPickRows } from './QuickPickRows'
 import type { ChatboxAIModel, DesktopDetailState, DetailModel, ModelSelectorV2Props } from './types'
 
 export const ModelSelectorV2 = forwardRef<HTMLDivElement, ModelSelectorV2Props>(
@@ -59,7 +67,7 @@ export const ModelSelectorV2 = forwardRef<HTMLDivElement, ModelSelectorV2Props>(
       modelDisabledCheck,
       selectedProviderId,
       selectedModelId,
-      searchPosition = 'bottom',
+      searchPosition = 'top',
       pageName,
       ...comboboxProps
     },
@@ -74,6 +82,8 @@ export const ModelSelectorV2 = forwardRef<HTMLDivElement, ModelSelectorV2Props>(
       (state) => state.providers?.[ModelProviderEnum.ChatboxAI]?.excludedModels || EMPTY_MODEL_IDS
     )
     const [collapsedProviders, setCollapsedProviders] = useAtom(collapsedProvidersAtom)
+    const [recentModels, setRecentModels] = useAtom(recentModelsAtom)
+    const [providerFilter, setProviderFilter] = useState<string | null>(null)
     const activeTab = useUIStore((state) => state.modelSelectorTab)
     const setActiveTab = useUIStore((state) => state.setModelSelectorTab)
     const [search, setSearch] = useState('')
@@ -240,6 +250,14 @@ export const ModelSelectorV2 = forwardRef<HTMLDivElement, ModelSelectorV2Props>(
       combobox.closeDropdown()
       setMobileOpen(false)
       setMobileDetail(null)
+      if (providerId && modelId) {
+        setRecentModels((prev) =>
+          [
+            { providerId, modelId },
+            ...prev.filter((r) => !(r.providerId === providerId && r.modelId === modelId)),
+          ].slice(0, 6)
+        )
+      }
       if (pageName && providerId && modelId) {
         trackSelectModelClick(pageName, modelId, 'success')
       }
@@ -268,8 +286,8 @@ export const ModelSelectorV2 = forwardRef<HTMLDivElement, ModelSelectorV2Props>(
       blurActiveElement()
     }
 
-    const toggleProvider = (providerId: string) => {
-      setCollapsedProviders((prev) => ({ ...prev, [providerId]: !prev[providerId] }))
+    const toggleProvider = (providerId: string, collapsed: boolean) => {
+      setCollapsedProviders((prev) => ({ ...prev, [providerId]: !collapsed }))
     }
 
     const toggleFavorite = (providerId: string, modelId: string) => {
@@ -297,34 +315,22 @@ export const ModelSelectorV2 = forwardRef<HTMLDivElement, ModelSelectorV2Props>(
     }
 
     const searchBox = (
-      <Flex
-        align="center"
-        gap="xs"
-        px="xs"
-        py={6}
-        className="border-0 border-t border-solid border-chatbox-border-primary"
-      >
-        <ScalableIcon icon={IconSearch} size={16} className="text-chatbox-tint-tertiary" />
-        <TextInput
-          data-testid={TestId.model.searchInput}
-          value={search}
-          onChange={(event) => setSearch(event.currentTarget.value)}
-          placeholder={t('Search models') as string}
-          variant="unstyled"
-          className="flex-1"
-          styles={{ input: { fontSize: 'var(--mantine-font-size-sm)', minHeight: 24, height: 24, padding: 0 } }}
-        />
-        <SegmentedControl
-          value={activeTab}
-          onChange={setActiveTab}
-          data={[
-            { label: t('All'), value: 'all' },
-            { label: t('Favorite'), value: 'favorite' },
-          ]}
-          size="xs"
-          styles={{ label: { paddingInline: 10 } }}
-        />
-      </Flex>
+      <div className="px-2.5 pt-2.5 pb-1.5">
+        <Flex align="center" gap="xs" px="sm" py={7} className="rounded-[10px] bg-chatbox-background-secondary">
+          <ScalableIcon icon={IconSearch} size={16} className="text-chatbox-tint-tertiary" />
+          <TextInput
+            data-testid={TestId.model.searchInput}
+            data-autofocus
+            autoFocus
+            value={search}
+            onChange={(event) => setSearch(event.currentTarget.value)}
+            placeholder={t('Search models or providers') as string}
+            variant="unstyled"
+            className="flex-1"
+            styles={{ input: { fontSize: 'var(--mantine-font-size-sm)', minHeight: 24, height: 24, padding: 0 } }}
+          />
+        </Flex>
+      </div>
     )
 
     const visibleModelCount = useMemo(() => {
@@ -376,14 +382,129 @@ export const ModelSelectorV2 = forwardRef<HTMLDivElement, ModelSelectorV2Props>(
       search,
     ])
 
+    const providerChips = useMemo<ProviderChip[]>(() => {
+      const chips = new Map<string, ProviderChip>()
+      const add = (id: string, name: string) => {
+        const key = providerKey(name)
+        if (!chips.has(key)) chips.set(key, { key, id, name })
+      }
+      if (chatboxAIModelList && chatboxProvider) add(chatboxProvider.id, chatboxProvider.name)
+      else if (chatboxAIModels.length > 0) add(ModelProviderEnum.ChatboxAI, 'Chatbox AI')
+      for (const provider of providers) {
+        if (provider.id === ModelProviderEnum.ChatboxAI) continue
+        if (filterModelsForSelector(provider.models, modelFilter, provider.id)?.length) add(provider.id, provider.name)
+      }
+      return [...chips.values()].sort((a, b) => a.name.localeCompare(b.name, undefined, { sensitivity: 'base' }))
+    }, [chatboxAIModelList, chatboxAIModels, chatboxProvider, providers, modelFilter])
+
+    const quickPicks = useMemo<QuickPick[]>(() => {
+      if (activeTab !== 'all' || search.trim() || providerFilter) return []
+      const resolve = (providerId: string, modelId: string): QuickPick | null => {
+        if (chatboxAIModelList && chatboxProvider && providerId === chatboxProvider.id) {
+          const model = chatboxAIModelList.models[modelId]
+          if (!model || !chatboxFilter(model) || !model.access.available) return null
+          const locked = chatboxAIModelList.groups.some(
+            (group) =>
+              group.modelIds.includes(modelId) && isChatboxAIModelLocked(group.id, chatboxAIModelList.license.plan)
+          )
+          if (locked) return null
+          const info = toProviderModelInfo(model)
+          return {
+            provider: { id: providerId, name: chatboxProvider.name },
+            model: info,
+            name: getChatboxAIModelName(model),
+            disabledReason: modelDisabledCheck?.(info, providerId),
+          }
+        }
+        const provider = providers.find((p) => p.id === providerId)
+        const model = filterModelsForSelector(provider?.models, modelFilter, providerId)?.find(
+          (m) => m.modelId === modelId
+        )
+        if (!provider || !model) return null
+        return {
+          provider: { id: provider.id, name: provider.name },
+          model,
+          name: model.nickname || model.modelId,
+          disabledReason: modelDisabledCheck?.(model, providerId),
+        }
+      }
+      const picks: QuickPick[] = []
+      const seen = new Set<string>()
+      const push = (providerId?: string, modelId?: string) => {
+        if (!providerId || !modelId || picks.length >= 6) return
+        const key = `${providerId}/${modelId}`
+        if (seen.has(key)) return
+        const pick = resolve(providerId, modelId)
+        if (!pick) return
+        seen.add(key)
+        picks.push(pick)
+      }
+      // Most recently used first; the current model leads only if it was never picked here.
+      if (!recentModels.some((r) => r.providerId === selectedProviderId && r.modelId === selectedModelId)) {
+        push(selectedProviderId, selectedModelId)
+      }
+      for (const recent of recentModels) push(recent.providerId, recent.modelId)
+      return picks
+    }, [
+      activeTab,
+      search,
+      providerFilter,
+      chatboxAIModelList,
+      chatboxProvider,
+      chatboxFilter,
+      providers,
+      modelFilter,
+      modelDisabledCheck,
+      recentModels,
+      selectedProviderId,
+      selectedModelId,
+    ])
+
+    const handleListKeyDown = (event: ReactKeyboardEvent<HTMLDivElement>) => {
+      if (event.key !== 'ArrowDown' && event.key !== 'ArrowUp') return
+      const rows = Array.from(event.currentTarget.querySelectorAll<HTMLElement>('[data-provider-id]'))
+      if (rows.length === 0) return
+      const current = rows.indexOf(document.activeElement as HTMLElement)
+      const next = event.key === 'ArrowDown' ? Math.min(current + 1, rows.length - 1) : current <= 0 ? 0 : current - 1
+      event.preventDefault()
+      rows[next]?.focus()
+    }
+
+    const chatboxCollapsed = chatboxProvider
+      ? search.trim() || providerFilter
+        ? false
+        : (collapsedProviders[chatboxProvider.id] ?? false)
+      : false
+
+    const chips = (
+      <ProviderChips
+        chips={providerChips}
+        value={providerFilter}
+        onChange={(key) => {
+          setProviderFilter(key)
+          if (activeTab === 'favorite') setActiveTab('all')
+        }}
+        favoriteActive={activeTab === 'favorite'}
+        onToggleFavorite={
+          isMobile
+            ? undefined
+            : () => {
+                setProviderFilter(null)
+                setActiveTab(activeTab === 'favorite' ? 'all' : 'favorite')
+              }
+        }
+      />
+    )
+
     const content = (
       <Stack
         data-testid={TestId.model.selectorPanel}
+        onKeyDown={handleListKeyDown}
         gap={0}
         className={clsx(
           'overflow-hidden',
           MODEL_SELECTOR_SURFACE_CLASS,
-          isMobile ? 'border-0' : 'rounded-[10px] border border-solid border-chatbox-border-primary shadow-lg'
+          isMobile ? 'border-0' : 'rounded-[14px] border border-solid border-chatbox-border-primary shadow-lg'
         )}
       >
         {isMobile && (
@@ -429,8 +550,9 @@ export const ModelSelectorV2 = forwardRef<HTMLDivElement, ModelSelectorV2Props>(
           </Flex>
         )}
         {!isMobile && searchPosition === 'top' && searchBox}
+        {chips}
         <div
-          className={clsx('overflow-y-auto', isMobile ? 'max-h-[70vh]' : 'max-h-[48vh]')}
+          className={clsx('overflow-y-auto px-1.5 py-2', isMobile ? 'max-h-[70vh]' : 'h-[360px]')}
           onScroll={
             isMobile
               ? undefined
@@ -462,41 +584,44 @@ export const ModelSelectorV2 = forwardRef<HTMLDivElement, ModelSelectorV2Props>(
             )
           ) : activeTab === 'favorite' ? (
             <>
-              {chatboxAIModelList && chatboxProvider && (
-                <ChatboxProviderRows
-                  catalog={chatboxAIModelList}
-                  provider={chatboxProvider}
-                  favoriteOnly
-                  favorites={favoritedModelsSetting}
-                  search={search}
-                  groups={chatboxGroups}
-                  collapsed={collapsedProviders[chatboxProvider.id] || false}
-                  collapsedGroupIds={collapsedGroupIds}
-                  advancedExpanded={advancedExpanded}
-                  selectedProviderId={selectedProviderId}
-                  selectedModelId={selectedModelId}
-                  isMobile={isMobile}
-                  modelDisabledCheck={modelDisabledCheck}
-                  chatboxFilter={chatboxFilter}
-                  isFavorited={isFavorited}
-                  onToggleProvider={() => toggleProvider(chatboxProvider.id)}
-                  onToggleGroup={toggleGroup}
-                  onSetAdvancedExpanded={setAdvancedExpanded}
-                  onSelect={handleSelect}
-                  onToggleFavorite={toggleFavorite}
-                  onShowMobileDetail={setMobileDetail}
-                  onDesktopDetailOpen={openDesktopDetail}
-                  onDesktopDetailClose={scheduleDesktopDetailClose}
-                  onDisabledSelect={handleDisabledSelect}
-                  pageName={pageName}
-                />
-              )}
+              {chatboxAIModelList &&
+                chatboxProvider &&
+                (!providerFilter || providerFilter === providerKey(chatboxProvider.name)) && (
+                  <ChatboxProviderRows
+                    catalog={chatboxAIModelList}
+                    provider={chatboxProvider}
+                    favoriteOnly
+                    favorites={favoritedModelsSetting}
+                    search={search}
+                    groups={chatboxGroups}
+                    collapsed={chatboxCollapsed}
+                    collapsedGroupIds={collapsedGroupIds}
+                    advancedExpanded={advancedExpanded}
+                    selectedProviderId={selectedProviderId}
+                    selectedModelId={selectedModelId}
+                    isMobile={isMobile}
+                    modelDisabledCheck={modelDisabledCheck}
+                    chatboxFilter={chatboxFilter}
+                    isFavorited={isFavorited}
+                    onToggleProvider={() => toggleProvider(chatboxProvider.id, chatboxCollapsed)}
+                    onToggleGroup={toggleGroup}
+                    onSetAdvancedExpanded={setAdvancedExpanded}
+                    onSelect={handleSelect}
+                    onToggleFavorite={toggleFavorite}
+                    onShowMobileDetail={setMobileDetail}
+                    onDesktopDetailOpen={openDesktopDetail}
+                    onDesktopDetailClose={scheduleDesktopDetailClose}
+                    onDisabledSelect={handleDisabledSelect}
+                    pageName={pageName}
+                  />
+                )}
               <GenericProviderRows
                 hasChatboxCatalog={!!chatboxAIModelList}
                 favoriteOnly
                 favoritedModels={favoritedModels}
                 genericProviders={genericProviders}
-                collapsedProviders={collapsedProviders}
+                providerFilter={providerFilter}
+                showProviderLabel={!providerFilter}
                 search={search}
                 selectedProviderId={selectedProviderId}
                 selectedModelId={selectedModelId}
@@ -504,7 +629,6 @@ export const ModelSelectorV2 = forwardRef<HTMLDivElement, ModelSelectorV2Props>(
                 modelFilter={modelFilter}
                 modelDisabledCheck={modelDisabledCheck}
                 isFavorited={isFavorited}
-                onToggleProvider={toggleProvider}
                 onSelect={handleSelect}
                 onToggleFavorite={toggleFavorite}
                 onShowMobileDetail={setMobileDetail}
@@ -515,56 +639,76 @@ export const ModelSelectorV2 = forwardRef<HTMLDivElement, ModelSelectorV2Props>(
             </>
           ) : (
             <>
-              {chatboxAIModelList && chatboxProvider && (
-                <ChatboxProviderRows
-                  catalog={chatboxAIModelList}
-                  provider={chatboxProvider}
-                  favoriteOnly={false}
-                  favorites={favoritedModelsSetting}
-                  search={search}
-                  groups={chatboxGroups}
-                  collapsed={collapsedProviders[chatboxProvider.id] || false}
-                  collapsedGroupIds={collapsedGroupIds}
-                  advancedExpanded={advancedExpanded}
+              {quickPicks.length > 0 ? (
+                <QuickPickRows
+                  picks={quickPicks}
                   selectedProviderId={selectedProviderId}
                   selectedModelId={selectedModelId}
                   isMobile={isMobile}
-                  modelDisabledCheck={modelDisabledCheck}
-                  chatboxFilter={chatboxFilter}
                   isFavorited={isFavorited}
-                  onToggleProvider={() => toggleProvider(chatboxProvider.id)}
-                  onToggleGroup={toggleGroup}
-                  onSetAdvancedExpanded={setAdvancedExpanded}
                   onSelect={handleSelect}
                   onToggleFavorite={toggleFavorite}
                   onShowMobileDetail={setMobileDetail}
                   onDesktopDetailOpen={openDesktopDetail}
                   onDesktopDetailClose={scheduleDesktopDetailClose}
                   onDisabledSelect={handleDisabledSelect}
-                  pageName={pageName}
                 />
+              ) : (
+                <>
+                  {chatboxAIModelList &&
+                    chatboxProvider &&
+                    (!providerFilter || providerFilter === providerKey(chatboxProvider.name)) && (
+                      <ChatboxProviderRows
+                        catalog={chatboxAIModelList}
+                        provider={chatboxProvider}
+                        favoriteOnly={false}
+                        favorites={favoritedModelsSetting}
+                        search={search}
+                        groups={chatboxGroups}
+                        collapsed={chatboxCollapsed}
+                        collapsedGroupIds={collapsedGroupIds}
+                        advancedExpanded={advancedExpanded}
+                        selectedProviderId={selectedProviderId}
+                        selectedModelId={selectedModelId}
+                        isMobile={isMobile}
+                        modelDisabledCheck={modelDisabledCheck}
+                        chatboxFilter={chatboxFilter}
+                        isFavorited={isFavorited}
+                        onToggleProvider={() => toggleProvider(chatboxProvider.id, chatboxCollapsed)}
+                        onToggleGroup={toggleGroup}
+                        onSetAdvancedExpanded={setAdvancedExpanded}
+                        onSelect={handleSelect}
+                        onToggleFavorite={toggleFavorite}
+                        onShowMobileDetail={setMobileDetail}
+                        onDesktopDetailOpen={openDesktopDetail}
+                        onDesktopDetailClose={scheduleDesktopDetailClose}
+                        onDisabledSelect={handleDisabledSelect}
+                        pageName={pageName}
+                      />
+                    )}
+                  <GenericProviderRows
+                    hasChatboxCatalog={!!chatboxAIModelList}
+                    favoriteOnly={false}
+                    favoritedModels={favoritedModels}
+                    genericProviders={genericProviders}
+                    providerFilter={providerFilter}
+                    showProviderLabel={!providerFilter}
+                    search={search}
+                    selectedProviderId={selectedProviderId}
+                    selectedModelId={selectedModelId}
+                    isMobile={isMobile}
+                    modelFilter={modelFilter}
+                    modelDisabledCheck={modelDisabledCheck}
+                    isFavorited={isFavorited}
+                    onSelect={handleSelect}
+                    onToggleFavorite={toggleFavorite}
+                    onShowMobileDetail={setMobileDetail}
+                    onDesktopDetailOpen={openDesktopDetail}
+                    onDesktopDetailClose={scheduleDesktopDetailClose}
+                    onDisabledSelect={handleDisabledSelect}
+                  />
+                </>
               )}
-              <GenericProviderRows
-                hasChatboxCatalog={!!chatboxAIModelList}
-                favoriteOnly={false}
-                favoritedModels={favoritedModels}
-                genericProviders={genericProviders}
-                collapsedProviders={collapsedProviders}
-                search={search}
-                selectedProviderId={selectedProviderId}
-                selectedModelId={selectedModelId}
-                isMobile={isMobile}
-                modelFilter={modelFilter}
-                modelDisabledCheck={modelDisabledCheck}
-                isFavorited={isFavorited}
-                onToggleProvider={toggleProvider}
-                onSelect={handleSelect}
-                onToggleFavorite={toggleFavorite}
-                onShowMobileDetail={setMobileDetail}
-                onDesktopDetailOpen={openDesktopDetail}
-                onDesktopDetailClose={scheduleDesktopDetailClose}
-                onDisabledSelect={handleDisabledSelect}
-              />
             </>
           )}
         </div>

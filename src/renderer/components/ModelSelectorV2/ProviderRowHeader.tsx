@@ -28,8 +28,7 @@ export function ProviderRowHeader({
         isChatbox
           ? ['sticky top-0 z-20 h-11 pl-4 pr-2.5 border-chatbox-border-primary', MODEL_SELECTOR_SURFACE_CLASS]
           : [
-              'h-10 px-2.5 border-chatbox-border-primary hover:bg-chatbox-background-secondary-hover',
-              MODEL_SELECTOR_SURFACE_CLASS,
+              'sticky top-0 z-10 h-10 px-2.5 border-chatbox-border-primary bg-chatbox-background-secondary hover:bg-chatbox-background-secondary-hover',
             ]
       )}
     >
@@ -44,7 +43,7 @@ export function ProviderRowHeader({
           isChatbox && 'h-6 w-6 rounded bg-chatbox-background-secondary'
         )}
       >
-        <ProviderIcon provider={provider.id} size={isChatbox ? 19 : 18} />
+        <ProviderIcon provider={provider.id} size={isChatbox ? 19 : 20} />
       </span>
       <Text span fw={isChatbox ? 720 : 650} size="sm" lh={1.2} className="min-w-0 flex-1 text-left truncate">
         {provider.name}

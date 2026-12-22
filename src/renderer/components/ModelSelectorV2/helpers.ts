@@ -54,3 +54,7 @@ export function getCostLevelBarCount(costLevel: string | undefined) {
 export function getCostLabel(costLevel: string | undefined, t: (key: string) => string) {
   return getCostLevelBarCount(costLevel) > 1 ? t('Consumes more token') : ''
 }
+
+export function providerKey(name: string) {
+  return name.trim().toLowerCase()
+}

@@ -1,14 +1,15 @@
 import { ActionIcon, Flex, Text } from '@mantine/core'
 import { AutomationAdjacentAttr, TestId } from '@shared/automation/testids'
 import type { ProviderModelInfo } from '@shared/types'
-import { IconBulb, IconEye, IconInfoCircle, IconLock, IconStar, IconStarFilled } from '@tabler/icons-react'
+import { IconBulb, IconCheck, IconEye, IconInfoCircle, IconLock, IconStar, IconStarFilled } from '@tabler/icons-react'
 import clsx from 'clsx'
-import type { KeyboardEvent, MouseEvent } from 'react'
+import type { KeyboardEvent } from 'react'
 import { useTranslation } from 'react-i18next'
 import { ScalableIcon } from '../common/ScalableIcon'
 import { ModelIcon } from '../icons/ModelIcon'
-import { CAPABILITY_ICON_COLOR_CLASSES } from './CapabilityIconRow'
-import { HOVER_CLASS, MOBILE_TAP_RESET_STYLE, SELECTED_CLASS } from './constants'
+import { getModelLogoConfig } from '@/utils/modelLogo'
+import { HOVER_CLASS, MOBILE_TAP_RESET_STYLE } from './constants'
+import { SelectorProviderIcon } from './SelectorProviderIcon'
 import type { DetailModel } from './types'
 
 export function ModelRow({
@@ -20,11 +21,10 @@ export function ModelRow({
   mobile,
   hideFavorite,
   brandedInset,
+  providerLabel,
   onSelect,
   onFavorite,
   onShowDetail,
-  onDesktopDetailOpen,
-  onDesktopDetailClose,
   onDisabledSelect,
 }: {
   detail: DetailModel
@@ -35,6 +35,7 @@ export function ModelRow({
   mobile?: boolean
   hideFavorite?: boolean
   brandedInset?: boolean
+  providerLabel?: string
   onSelect: () => void
   onFavorite: () => void
   onShowDetail?: () => void
@@ -62,9 +63,6 @@ export function ModelRow({
     event.preventDefault()
     handleRowAction()
   }
-  const handleMouseEnter = (event: MouseEvent<HTMLDivElement>) => {
-    onDesktopDetailOpen?.(event.currentTarget)
-  }
   return (
     <div
       data-testid={TestId.model.option}
@@ -75,31 +73,43 @@ export function ModelRow({
       tabIndex={0}
       aria-current={selected ? 'true' : undefined}
       aria-disabled={isDisabled}
+      title={isDisabled ? detail.disabledReason : undefined}
       className={clsx(
-        'w-full flex items-center border-0 bg-transparent text-left cursor-pointer text-chatbox-tint-primary focus:outline-none focus-visible:outline-none',
+        'group w-full flex items-center rounded-[10px] border-0 bg-transparent text-left cursor-pointer text-chatbox-tint-primary focus:outline-none focus-visible:outline-none',
         mobile
           ? clsx('min-h-11 pr-3 gap-2.5', brandedInset ? 'pl-4' : 'pl-3')
-          : clsx('h-9 pr-2.5 gap-1.5', brandedInset ? 'pl-4' : 'pl-2.5'),
-        selected ? SELECTED_CLASS : HOVER_CLASS,
+          : clsx('h-10 pr-2.5 gap-2', brandedInset ? 'pl-4' : 'pl-2.5'),
+        HOVER_CLASS,
         isDisabled && 'opacity-50 cursor-not-allowed'
       )}
       style={mobile ? MOBILE_TAP_RESET_STYLE : undefined}
       onClick={handleRowAction}
       onKeyDown={handleRowKeyDown}
-      onMouseEnter={mobile ? undefined : handleMouseEnter}
-      onMouseLeave={mobile ? undefined : onDesktopDetailClose}
     >
-      <ModelIcon
-        providerId={detail.providerId}
-        modelId={detail.modelId}
-        size={mobile ? 20 : 18}
-        className="flex-shrink-0"
-      />
+      <span className={clsx('flex flex-shrink-0 items-center justify-center', mobile ? 'w-[18px]' : 'w-4')}>
+        {selected && <ScalableIcon icon={IconCheck} size={mobile ? 18 : 16} className="text-chatbox-tint-primary" />}
+      </span>
+      <span
+        className={clsx(
+          'flex flex-shrink-0 items-center justify-center overflow-hidden',
+          mobile ? 'h-[22px] w-[22px]' : 'h-5 w-5'
+        )}
+      >
+        {getModelLogoConfig(detail.modelId) ? (
+          <ModelIcon providerId={detail.providerId} modelId={detail.modelId} size={mobile ? 18 : 16} />
+        ) : (
+          <SelectorProviderIcon
+            providerId={detail.providerId}
+            providerName={detail.providerName}
+            size={mobile ? 18 : 16}
+          />
+        )}
+      </span>
       <Text
         data-testid={TestId.model.optionName}
         span
-        size="sm"
-        fw={500}
+        size="13px"
+        fw={400}
         lh={1.15}
         className="min-w-0 flex-shrink truncate"
       >
@@ -111,7 +121,7 @@ export function ModelRow({
             icon={IconEye}
             size={mobile ? 16 : 14}
             aria-label={t('Vision') as string}
-            className={CAPABILITY_ICON_COLOR_CLASSES.vision}
+            className="text-chatbox-tint-tertiary"
           />
         )}
         {providerModel.capabilities?.includes('reasoning') && (
@@ -119,7 +129,7 @@ export function ModelRow({
             icon={IconBulb}
             size={mobile ? 16 : 14}
             aria-label={t('Reasoning') as string}
-            className={CAPABILITY_ICON_COLOR_CLASSES.reasoning}
+            className="text-chatbox-tint-tertiary"
           />
         )}
         {mobile && (
@@ -138,6 +148,11 @@ export function ModelRow({
         )}
       </Flex>
       <Flex align="center" gap={4} ml="auto" className="flex-shrink-0">
+        {providerLabel && (
+          <Text span size="xs" c="chatbox-tertiary" className="truncate max-w-[96px]">
+            {providerLabel}
+          </Text>
+        )}
         {locked && <ScalableIcon icon={IconLock} size={mobile ? 16 : 15} className="text-chatbox-tint-tertiary" />}
         {!hideFavorite && (
           <ActionIcon
@@ -145,14 +160,19 @@ export function ModelRow({
             variant="transparent"
             size="sm"
             className={
-              favorited ? 'text-chatbox-tint-brand' : 'text-chatbox-tint-tertiary hover:text-chatbox-tint-brand'
+              favorited
+                ? 'text-amber-500'
+                : clsx(
+                    'text-chatbox-tint-tertiary hover:text-amber-500',
+                    !mobile && 'opacity-0 group-hover:opacity-100 focus-visible:opacity-100'
+                  )
             }
             onClick={(event) => {
               event.stopPropagation()
               onFavorite()
             }}
           >
-            <ScalableIcon icon={favorited ? IconStarFilled : IconStar} size={mobile ? 19 : 17} />
+            <ScalableIcon icon={favorited ? IconStarFilled : IconStar} size={mobile ? 18 : 14} />
           </ActionIcon>
         )}
       </Flex>

@@ -27,3 +27,6 @@ export const inputBoxPreConstructedMessageFamily = atomFamily((_sessionId: strin
 
 // Atom to store collapsed state of providers
 export const collapsedProvidersAtom = atomWithStorage<Record<string, boolean>>('collapsedProviders', {})
+
+// Last few models picked in the model selector (most recent first)
+export const recentModelsAtom = atomWithStorage<Array<{ providerId: string; modelId: string }>>('recentModels', [])
