@@ -45,7 +45,8 @@ export function isNamingInstructionEcho(name: string): boolean {
 
 /** A grounded fallback, using the user's own opening rather than the naming instruction. */
 export function fallbackConversationName(opening: string): string {
-  const text = opening.replace(/\s+/g, ' ').trim().split(' ').slice(0, 10).join(' ')
+  // Colons and semicolons read as prompt syntax in a title; the words stay.
+  const text = opening.replace(/[:;]+/g, ' ').replace(/\s+/g, ' ').trim().split(' ').slice(0, 10).join(' ')
   const bounded = Array.from(text).slice(0, 64).join('').trimEnd()
   return bounded ? bounded[0].toUpperCase() + bounded.slice(1) : ''
 }

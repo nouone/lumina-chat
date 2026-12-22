@@ -7,7 +7,9 @@ function makeRecord(overrides: Partial<SessionMetaRecord> & { id: string }): Ses
   return {
     name: 'Test Session',
     sortOrder: Date.now(),
-    createdAt: Date.now(),
+    // One creation time for every record, so the display order falls to sortOrder as each test intends;
+    // Date.now() here could tick between creates and reorder rows at random.
+    createdAt: 1_000,
     ...overrides,
   }
 }
