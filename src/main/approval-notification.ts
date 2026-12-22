@@ -16,6 +16,7 @@ export function pendingApprovalSummary(request: BasicChatApprovalRequest): strin
       return command.length > 180 ? `${command.slice(0, 177)}...` : command
     }
     case 'file_mutation_approval':
+    case 'app_action_approval':
       return payload.title
     case 'mcp_tool_approval':
       return `${payload.serverName} / ${payload.toolName}`

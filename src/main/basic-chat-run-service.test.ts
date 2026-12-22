@@ -17,7 +17,7 @@ import { resolveConversationPrompt } from '@shared/prompts/project-prompt'
 import { createMessage, type Settings } from '@shared/types'
 import type { ModelMessage } from 'ai'
 import { IDBFactory } from 'fake-indexeddb'
-import { afterEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { createMemoryTools } from '@chatbox/core/application/memory'
 import { createKnowledgeBaseToolSet } from '@shared/tools/knowledge-base-toolset'
 import { CurrentSessionRepository } from '@/adapters/CurrentSessionRepository'
@@ -810,6 +810,7 @@ async function setupWorkMode(options: {
   sandboxCode?: import('./main-host-tool-executor').MainHostToolExecutorOptions['sandboxCode']
   memory?: import('./basic-chat-approval').BasicChatApprovalOptions['memory']
   knowledgeBase?: import('./basic-chat-approval').BasicChatApprovalOptions['knowledgeBase']
+  browser?: import('./basic-chat-approval').BasicChatApprovalOptions['browser']
   /** Gates a provider step (index) before it yields its scripted parts. */
   beforeStep?: (index: number) => Promise<void>
   /** Whether the fake model advertises vision (image parts reach the prompt). */
@@ -864,6 +865,7 @@ async function setupWorkMode(options: {
       ...(options.sandboxCode ? { sandboxCode: options.sandboxCode } : {}),
       ...(options.memory ? { memory: options.memory } : {}),
       ...(options.knowledgeBase ? { knowledgeBase: options.knowledgeBase } : {}),
+      ...(options.browser ? { browser: options.browser } : {}),
     }
   )
   const session = await service.create(selection)
@@ -961,6 +963,82 @@ describe('main-host memory tools and chat-mode toolset (Slice 7l.2)', () => {
     await service.send(command(session.id))
     await vi.waitFor(async () => expect((await service.read(session.id))?.runs[0].status).toBe('completed'))
     expect(port.addMemoryForScope).toHaveBeenCalledWith({ type: 'global' }, 'Lives in Indiana')
+  })
+})
+
+describe('main-host browser tool (7i)', () => {
+  const chatMode = { agentMode: { value: 'off', locked: false, lockReason: null } }
+  beforeEach(() => {
+    vi.stubEnv('VITE_RUN_HISTORY', '')
+  })
+  afterEach(() => {
+    vi.unstubAllEnvs()
+  })
+  function browserSeam() {
+    const request = vi.fn(async (call: { kind: string }) =>
+      call.kind === 'run'
+        ? { url: 'https://example.com/', title: 'Example', page: 't1.1', run: { operationId: 'op_1', status: 'completed', value: '"ok"' } }
+        : { url: 'https://example.com/', title: 'Example', page: 't1.1', content: 'Repair status: shipped' }
+    )
+    const endRun = vi.fn()
+    const browser = {
+      sessionId: 's',
+      request,
+      getTabs: async () => ({ tabs: [{ id: 't1', url: 'https://example.com/', title: 'Example', loading: false }] }),
+      endRun,
+    } as unknown as import('./built-in-browser').MainHostBrowser
+    return { request, endRun, browser: () => browser }
+  }
+
+  it('reads a page in chat mode, keeps the formatted text and releases the run', async () => {
+    const { request, endRun, browser } = browserSeam()
+    const { service, session, store, optionsSeen } = await setupWorkMode({
+      settings: chatMode,
+      browser,
+      script: [
+        [toolCallPart('call-1', 'browser', { command: 'read', url: 'https://example.com/' }), toolFinish()],
+        [text('Shipped.')],
+      ],
+    })
+    const sent = await service.send(command(session.id))
+    if (!('user' in sent)) throw new Error('Expected admission')
+    await vi.waitFor(async () => expect((await service.read(session.id))?.runs[0].status).toBe('completed'))
+    expect(Object.keys(optionsSeen[0].tools ?? {})).toContain('browser')
+    expect(request).toHaveBeenCalledWith(expect.objectContaining({ kind: 'read', url: 'https://example.com/' }), expect.anything())
+    const reply = (await store.read(session.id))?.messages.find((message) => message.id === sent.reply.id)
+    const part = reply?.contentParts.find((p) => p.type === 'tool-call' && p.toolCallId === 'call-1') as
+      | { state?: string; modelOutputText?: string }
+      | undefined
+    expect(part?.state).toBe('result')
+    expect(part?.modelOutputText).toContain('Repair status: shipped')
+    expect(endRun).toHaveBeenCalled()
+  })
+
+  it('asks before running a browser script outside Full Access', async () => {
+    const { request, browser } = browserSeam()
+    const { service, session } = await setupWorkMode({
+      settings: chatMode,
+      browser,
+      script: [[toolCallPart('call-1', 'browser', { command: 'run', page: 't1.1', code: 'return 1' }), toolFinish()]],
+    })
+    await service.send(command(session.id))
+    await vi.waitFor(async () => expect((await service.read(session.id))?.runs[0].status).toBe('waiting'))
+    expect(request).not.toHaveBeenCalled()
+  })
+
+  it('runs a browser script directly in Full Access', async () => {
+    const { request, browser } = browserSeam()
+    const { service, session } = await setupWorkMode({
+      settings: { ...chatMode, commandApprovalMode: 'full_access' },
+      browser,
+      script: [
+        [toolCallPart('call-1', 'browser', { command: 'run', page: 't1.1', code: 'return 1' }), toolFinish()],
+        [text('Done.')],
+      ],
+    })
+    await service.send(command(session.id))
+    await vi.waitFor(async () => expect((await service.read(session.id))?.runs[0].status).toBe('completed'))
+    expect(request).toHaveBeenCalledWith(expect.objectContaining({ kind: 'run', page: 't1.1', code: 'return 1' }), expect.anything())
   })
 })
 

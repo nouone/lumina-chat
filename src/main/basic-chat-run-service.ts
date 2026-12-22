@@ -109,6 +109,21 @@ import { applyConversationPrompt } from '@shared/prompts/project-prompt'
 import type { BasicChatPromptPreparation, BasicChatPromptPreparationInput } from './basic-chat-prompt-preparation'
 import { UNCLASSIFIED_REMOTE_TOOL_DENY_REASON } from '@shared/tool-policy'
 import { ptcOutcomeModelResult } from '@shared/ptc/contract'
+import { browserNetworkOrigin } from '@shared/browser-origin'
+import { BUILT_IN_BROWSER_TOOL_NAME } from '@shared/built-in-browser'
+import { builtInBrowserSkillBody } from '@shared/tools/built-in-browser-skill'
+import {
+  type BrowserToolInput,
+  browserToolInputSchema,
+  describeTool as describeBrowserTool,
+  jsonModelOutput as browserJsonModelOutput,
+  originsFromUserText,
+  readModelOutput as browserReadModelOutput,
+  readPage as readBrowserPage,
+  runScript as runBrowserScript,
+  snapshotModelOutput as browserSnapshotModelOutput,
+  snapshotPage as snapshotBrowserPage,
+} from '@shared/tools/built-in-browser-toolset'
 import { USER_CANCELED_ERROR } from '@shared/main-host-tools'
 import { PTC_MAX_TIMEOUT_MS, PTC_TOOLS, type PtcBridgeRequest, type PtcExecOutcome } from '@shared/ptc/protocol'
 import { ptcPausedInfoFor, type PtcInnerDispatchResult, type MainPtcRunResult } from './ptc/main-ptc-host'
@@ -1665,6 +1680,18 @@ export class BasicChatRunService {
       const intentRequest = intent.request
       let result: unknown
       try {
+        if (request.toolName === BUILT_IN_BROWSER_TOOL_NAME) {
+          // An approved browser script runs on the side-panel page, under the run's origin scope.
+          const boundRun = read.session.runs.find((candidate) => candidate.id === request.runId)
+          const browserTool = this.mainHostBrowserTool(
+            command.sessionId,
+            request.runId,
+            boundRun ? getMessageText(boundRun.user) : '',
+            true
+          ) as { execute?: (input: unknown, options: unknown) => Promise<unknown> } | undefined
+          if (!browserTool?.execute) throw new Error('The built-in browser needs the app window open.')
+          result = await browserTool.execute(partArgs, { toolCallId: request.toolCallId, messages: [] })
+        } else {
         if (!approvals.executeTool) throw new Error('Tool execution is unavailable.')
         result = await approvals.executeTool({
           sessionId: command.sessionId,
@@ -1680,6 +1707,7 @@ export class BasicChatRunService {
           approvalMode: currentPolicy.approvalMode,
           uiPayload: request.uiPayload,
         })
+        }
       } catch (error) {
         const reason = error instanceof Error ? error.message : String(error)
         await this.projectResolvedApproval(command.sessionId, approved, { reason, error: true })
@@ -1688,6 +1716,10 @@ export class BasicChatRunService {
         return { status: 'approved', request: completed ?? intentRequest, error: reason }
       }
       await this.projectToolCallResult(command.sessionId, approved, result)
+      if (request.toolName === BUILT_IN_BROWSER_TOOL_NAME && !(result as { error?: unknown } | null)?.error) {
+        // Page content taints the run, as a direct browser call does.
+        await this.markRunTainted(command.sessionId, request.replyMessageId)
+      }
       if (request.uiPayload.type === 'mcp_tool_approval' && mcpResultSucceeded(result)) {
         // Successful remote output taints the run durably; later policy contexts read it.
         await this.markRunTainted(command.sessionId, request.replyMessageId)
@@ -2345,6 +2377,57 @@ export class BasicChatRunService {
     return requests.some((request) => request.status === 'pending')
   }
 
+  /**
+   * The browser tool of a main-host run (7i): read, snapshot and run on the conversation's side-panel
+   * pages, and guide, which serves the built-in-browser skill. Upload and screenshots stay renderer-only.
+   * Under run history a script is limited to the page's origin and the origins the user's message names.
+   */
+  private mainHostBrowserTool(
+    sessionId: string,
+    runId: string,
+    userText: string,
+    hasParseLink: boolean
+  ): ToolSet[string] | undefined {
+    const browser = this.approvals?.browser?.(sessionId)
+    if (!browser) return undefined
+    const commandOf = (input: unknown) => (input as { command?: unknown } | null)?.command
+    return {
+      description: describeBrowserTool({ hasParseLink, screenshot: false, guide: true, upload: false }),
+      inputSchema: browserToolInputSchema(['read', 'snapshot', 'run', 'guide']),
+      execute: async (rawInput: unknown, options: { abortSignal?: AbortSignal }) => {
+        const input = rawInput as BrowserToolInput
+        const signal = options?.abortSignal
+        const command = commandOf(input)
+        if (command === 'guide') return { guide: builtInBrowserSkillBody({ screenshot: false }) }
+        if (command === 'snapshot') return snapshotBrowserPage(browser, input, signal)
+        if (command === 'read') return readBrowserPage(browser, input, signal)
+        if (command !== 'run') return { error: `The ${String(command)} command is not available here.` }
+        if (process.env.VITE_RUN_HISTORY !== '1') return runBrowserScript(browser, input, signal)
+        const tabId = input.page?.split('.', 1)[0]
+        const tab = (await browser.getTabs()).tabs.find(({ id }) => id === tabId)
+        const pageOrigin = tab && !tab.loading ? browserNetworkOrigin(tab.url) : undefined
+        if (!runId || !pageOrigin) {
+          return { status: 'not_started', error: 'Read the current browser page before running a script.' }
+        }
+        return runBrowserScript(browser, input, signal, {
+          runId,
+          pageOrigin,
+          userOrigins: originsFromUserText(userText),
+          actionOrigins: [],
+        })
+      },
+      toModelOutput: (options: { toolCallId: string; input: unknown; output: unknown }) => {
+        const command = commandOf(options.input)
+        if (command === 'guide') {
+          const guide = (options.output as { guide?: unknown } | null)?.guide
+          return { type: 'text', value: typeof guide === 'string' ? guide : JSON.stringify(options.output) }
+        }
+        if (command === 'snapshot') return browserSnapshotModelOutput(options)
+        return command === 'run' ? browserJsonModelOutput(options) : browserReadModelOutput(options)
+      },
+    } as unknown as ToolSet[string]
+  }
+
   /** The main-host toolset for a work-mode session; undefined outside work mode or when unconfigured. */
   private async mainHostToolsFor(
     settings: SessionSettings | undefined,
@@ -2413,6 +2496,11 @@ export class BasicChatRunService {
           inputSchema: tool.inputSchema,
         } as ToolSet[string]
       }
+    }
+    // The built-in browser, in both modes, on the pages the side panel shows; execute stays in main.
+    const browserTool = this.mainHostBrowserTool(sessionId, '', '', 'parse_link' in tools)
+    if (browserTool) {
+      tools[BUILT_IN_BROWSER_TOOL_NAME] = { description: browserTool.description, inputSchema: browserTool.inputSchema } as ToolSet[string]
     }
     // The chat's attached knowledge base, in both modes; execute stays in main.
     const knowledgeBaseSet = await this.approvals.knowledgeBase?.(sessionId).catch(() => undefined)
@@ -4179,6 +4267,7 @@ export class BasicChatRunService {
     const unattended = settings?.executorJudge?.mode === 'autonomous'
     let tainted = run.tainted === true || run.reply.basicChatRun?.tainted === true
     let pausedTurn = false
+    let usedBrowser = false
     let toolSteps = 0
     let recoverySteps = 0
     let stepNumber = 0
@@ -4653,20 +4742,35 @@ export class BasicChatRunService {
               patchPart({ state: 'call', args, startTime, result: undefined, pauseReason: undefined, duration: undefined })
               await this.recordToolCallIntent(session.id, run.reply.id, { toolCallId, toolName, args, startTime })
               const bindDirectory = resolveApprovalWorkingDirectory({ args }, settings ?? {})
-              if (toolName === 'save_memory' || toolName === 'delete_memory' || toolName === 'knowledge_base') {
-                // Memory and knowledge-base tools run their own execute closures in main.
+              if (
+                toolName === 'save_memory' ||
+                toolName === 'delete_memory' ||
+                toolName === 'knowledge_base' ||
+                toolName === BUILT_IN_BROWSER_TOOL_NAME
+              ) {
+                // Memory, knowledge-base and browser tools run their own execute closures in main.
                 const isKnowledgeBase = toolName === 'knowledge_base'
+                const isBrowser = toolName === BUILT_IN_BROWSER_TOOL_NAME
+                if (isBrowser) usedBrowser = true
                 let memoryResult: unknown
                 let memorySucceeded = true
                 let modelOutputText: string | undefined
                 try {
-                  const memoryTool = isKnowledgeBase
-                    ? (await this.approvals?.knowledgeBase?.(session.id))?.tools[toolName]
-                    : (await this.approvals?.memory?.(session.copilotId))?.tools[toolName]
+                  const memoryTool = isBrowser
+                    ? this.mainHostBrowserTool(session.id, run.id, getMessageText(run.user), 'parse_link' in (mainHostTools ?? {}))
+                    : isKnowledgeBase
+                      ? (await this.approvals?.knowledgeBase?.(session.id))?.tools[toolName]
+                      : (await this.approvals?.memory?.(session.copilotId))?.tools[toolName]
                   if (!memoryTool?.execute) {
-                    throw new Error(isKnowledgeBase ? 'No knowledge base is attached to this chat.' : 'Memory is unavailable for this chat.')
+                    throw new Error(
+                      isBrowser
+                        ? 'The built-in browser needs the app window open.'
+                        : isKnowledgeBase
+                          ? 'No knowledge base is attached to this chat.'
+                          : 'Memory is unavailable for this chat.'
+                    )
                   }
-                  memoryResult = await memoryTool.execute(args, { toolCallId, messages: [] } as never)
+                  memoryResult = await memoryTool.execute(args, { toolCallId, messages: [], abortSignal: signal } as never)
                   if (memoryResult && typeof memoryResult === 'object' && 'error' in memoryResult) memorySucceeded = false
                   // Same model-facing text the renderer's toModelOutput captured onto the part.
                   const formatted = (await memoryTool.toModelOutput?.({ toolCallId, input: args, output: memoryResult } as never)) as
@@ -4677,8 +4781,8 @@ export class BasicChatRunService {
                   memorySucceeded = false
                   memoryResult = { error: error instanceof Error ? error.message : String(error) }
                 }
-                if (isKnowledgeBase && memorySucceeded) {
-                  // A knowledge-base read taints the run, as on the renderer path.
+                if ((isKnowledgeBase || (isBrowser && args.command !== 'guide')) && memorySucceeded) {
+                  // Knowledge-base and page content taints the run, as on the renderer path.
                   tainted = true
                   run.tainted = true
                 }
@@ -4890,6 +4994,10 @@ export class BasicChatRunService {
         await pendingSteerClear
       }
       this.steerSignals.delete(session.id)
+      // A finished run releases its browser tabs' origin scope, so a later run can script them.
+      if (!pausedTurn && (usedBrowser || run.reply.contentParts?.some((part) => part.type === 'tool-call' && part.toolName === BUILT_IN_BROWSER_TOOL_NAME))) {
+        this.approvals?.browser?.(session.id)?.endRun(run.id)
+      }
       if (!pausedTurn) {
         run.reply.generating = false
         if (run.reply.status?.length) run.reply.status = []

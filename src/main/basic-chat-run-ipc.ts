@@ -23,6 +23,7 @@ import { createBasicChatInferenceReservation } from './basic-chat-inference-rese
 import { createMemoryTools } from '@chatbox/core/application/memory'
 import { createKnowledgeBaseToolSet } from '@shared/tools/knowledge-base-toolset'
 import { mainKnowledgeBaseToolPort } from './knowledge-base/tool-port'
+import { mainHostBrowserFor } from './built-in-browser'
 import { BasicChatPromptPreparer, createBasicChatPromptHostRepository } from './basic-chat-prompt-preparation'
 import { BasicChatRunService, setBasicChatStepTrace } from './basic-chat-run-service'
 import { openBasicChatStorage } from './basic-chat-session-storage'
@@ -304,6 +305,10 @@ export function registerBasicChatRunHandlers(
                   selection.scope.type === 'copilot' ||
                   desktopSettings.readForOperation().settings.memoryEnabled !== false
                 return enabled ? createMemoryTools({ memory: writes, scope: selection.scope }) : undefined
+              },
+              browser: (sessionId) => {
+                const owner = getOwner()
+                return owner && !owner.isDestroyed() ? mainHostBrowserFor(owner, sessionId) : undefined
               },
               knowledgeBase: async (sessionId) => {
                 const knowledgeBase = knowledgeBases[sessionId]

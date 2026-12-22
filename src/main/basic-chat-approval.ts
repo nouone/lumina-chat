@@ -5,6 +5,7 @@ import {
   type BasicChatApprovalPolicyContext,
   type BasicChatApprovalUiPayload,
 } from '@shared/basic-chat-approvals'
+import { UNVERIFIABLE_EFFECTS_WARNING } from '@shared/tool-policy'
 import type { SafetyLists } from '@shared/safety-lists'
 import type { SessionSettings, Settings } from '@shared/types'
 import { type CommandApprovalMode, resolveCommandApprovalMode, type RunCommandShell } from '@shared/types/command-execution'
@@ -135,6 +136,8 @@ export interface BasicChatApprovalOptions {
    * main-owned store and the session's memory scope, or undefined when memory is off for it.
    */
   memory?: (copilotId: string | undefined) => Promise<{ tools: import('ai').ToolSet; description: string } | undefined>
+  /** The conversation's built-in browser pages, shared with the side panel; absent without an app window. */
+  browser?: (sessionId: string) => import('./built-in-browser').MainHostBrowser | undefined
   /** The knowledge_base tool for a session's attached knowledge base, or undefined when none is attached. */
   knowledgeBase?: (sessionId: string) => Promise<{ tools: import('ai').ToolSet } | undefined>
   /** Display-only push of the in-progress reply while a model step streams. */
@@ -259,6 +262,15 @@ export function approvalUiPayload(
       preview: '',
     }
   }
+  if (toolName === 'browser') {
+    const code = typeof args.code === 'string' ? args.code : ''
+    return {
+      type: 'app_action_approval',
+      action: 'browser.script',
+      title: 'Approve browser script',
+      preview: `${UNVERIFIABLE_EFFECTS_WARNING}\n\n${code}`,
+    }
+  }
   throw new Error('No main-host approval payload is defined for this tool')
 }
 
@@ -314,6 +326,12 @@ export function approvalDeniedResult(
         : reason
           ? `File mutation denied: ${reason}`
           : 'File mutation denied by user.',
+    }
+  }
+  if (payload.type === 'app_action_approval') {
+    return {
+      status: 'not_started',
+      error: expired ? 'Browser script not run. The approval expired.' : reason ? `Browser script denied: ${reason}` : 'Browser script denied by user.',
     }
   }
   if (payload.type === 'mcp_tool_approval') {

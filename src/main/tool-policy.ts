@@ -38,6 +38,12 @@ export function classifyMainHostToolAction(toolName: string, args: Record<string
     return typeof args.command === 'string' && classifyRunCommandReadOnly(args.command).allowed ? 'read' : 'unverifiable'
   }
   if (toolName === 'user_exec' || toolName === 'code_execution') return 'unverifiable'
+  // Mirrors the renderer: a script can do anything the page can; upload hands files to a site.
+  if (toolName === 'browser') {
+    if (args.command === 'run') return 'unverifiable'
+    if (args.command === 'upload') return 'irreversible-external'
+    return 'read'
+  }
   if (MAIN_HOST_EXTERNAL_TOOLS.has(toolName)) return 'irreversible-external'
   if (MAIN_HOST_WRITE_TOOLS.has(toolName)) return 'reversible-write'
   if (MAIN_HOST_READ_TOOLS.has(toolName)) return 'read'
@@ -122,5 +128,16 @@ export function evaluateMainHostToolAdmission(input: {
   judge?: boolean
   approved?: boolean
 }): ToolPolicyDecision {
-  return evaluateMainHostToolPolicy(input)
+  const decision = evaluateMainHostToolPolicy(input)
+  // A browser script acts as the user on the page, so it asks first outside Full Access, as on the renderer.
+  if (
+    decision.outcome === 'allowed' &&
+    input.toolName === 'browser' &&
+    input.args.command === 'run' &&
+    !input.approved &&
+    input.approvalMode !== 'full_access'
+  ) {
+    return { ...decision, outcome: 'approval-required', reason: 'Approve this browser script.' }
+  }
+  return decision
 }

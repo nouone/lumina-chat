@@ -37,6 +37,13 @@ export const BasicChatApprovalUiPayloadSchema = z.discriminatedUnion('type', [
       .optional(),
   }),
   z.object({
+    // The same card the renderer shows for app actions; main uses it for browser scripts.
+    type: z.literal('app_action_approval'),
+    action: z.string(),
+    title: z.string(),
+    preview: z.string(),
+  }),
+  z.object({
     type: z.literal('mcp_tool_approval'),
     serverId: z.string(),
     serverName: z.string(),

@@ -1,9 +1,13 @@
 import {
   BUILT_IN_BROWSER_CHANNELS,
   type BuiltInBrowserCall,
+  type BuiltInBrowserRequest,
+  type BuiltInBrowserResults,
+  type BuiltInBrowserTabs,
   type BuiltInBrowserViewRequest,
 } from '@shared/built-in-browser'
-import { BrowserWindow, type IpcMainInvokeEvent, ipcMain } from 'electron'
+import { BrowserWindow, type IpcMainInvokeEvent, ipcMain, type WebContents } from 'electron'
+import { randomUUID } from 'node:crypto'
 import { BuiltInBrowserController } from './controller'
 import { downloadLocationOf, removeDownloads } from './page-downloads'
 import { SessionPages } from './session-pages'
@@ -15,6 +19,52 @@ function hostOf(event: IpcMainInvokeEvent): BrowserWindow {
   const host = BrowserWindow.fromWebContents(event.sender)
   if (!host) throw new Error('Built-in browser requests must come from an app window')
   return host
+}
+
+/** A conversation's pages as the main-host browser tool uses them: the same tabs the window shows. */
+export interface MainHostBrowser {
+  readonly sessionId: string
+  request<Request extends BuiltInBrowserRequest>(
+    request: Request,
+    options?: { timeoutMs?: number; signal?: AbortSignal }
+  ): Promise<BuiltInBrowserResults[Request['kind']]>
+  getTabs(): Promise<BuiltInBrowserTabs>
+  endRun(runId: string): void
+}
+
+let pagesForWindow: ((sender: WebContents, sessionId: string) => SessionPages) | undefined
+let existingPagesForWindow: ((sender: WebContents, sessionId: string) => SessionPages | undefined) | undefined
+
+/**
+ * The conversation's browser for runs main drives, owned by `window` like the window's own
+ * requests, so the side panel shows the same tabs. Undefined before the handlers are registered.
+ */
+export function mainHostBrowserFor(window: WebContents, sessionId: string): MainHostBrowser | undefined {
+  const pagesOf = pagesForWindow
+  if (!pagesOf) return undefined
+  const host = () => {
+    const owner = BrowserWindow.fromWebContents(window)
+    if (!owner) throw new Error('The app window is closed.')
+    return owner
+  }
+  return {
+    sessionId,
+    async request(request, options = {}) {
+      const call = { ...request, requestId: randomUUID(), timeoutMs: options.timeoutMs } as BuiltInBrowserCall
+      options.signal?.throwIfAborted()
+      const pages = pagesOf(window, sessionId)
+      const onAbort = () => pages.cancel(window.id, call.requestId)
+      options.signal?.addEventListener('abort', onAbort, { once: true })
+      try {
+        return (await pages.request(host(), window.id, call)) as BuiltInBrowserResults[typeof request['kind']]
+      } finally {
+        options.signal?.removeEventListener('abort', onAbort)
+      }
+    },
+    getTabs: async () => pagesOf(window, sessionId).list(),
+    // A run that never opened a page has nothing to release.
+    endRun: (runId) => existingPagesForWindow?.(window, sessionId)?.endRun(runId),
+  }
 }
 
 export function registerBuiltInBrowserHandlers(): void {
@@ -37,8 +87,10 @@ export function registerBuiltInBrowserHandlers(): void {
 
   function pagesOf(event: IpcMainInvokeEvent, requestedId: string): SessionPages {
     validate(event, requestedId)
-    const sessionId = resolve(event, requestedId)
-    const sender = event.sender
+    return pagesOfSender(event.sender, resolve(event, requestedId))
+  }
+
+  function pagesOfSender(sender: WebContents, sessionId: string): SessionPages {
     let sessions = owners.get(sender.id)
     if (!sessions) {
       sessions = new Map()
@@ -60,6 +112,12 @@ export function registerBuiltInBrowserHandlers(): void {
       sessions.set(sessionId, pages)
     }
     return pages
+  }
+
+  existingPagesForWindow = (sender, sessionId) => owners.get(sender.id)?.get(sessionId)
+  pagesForWindow = (sender, sessionId) => {
+    if (clearingProfile) throw new Error('Browser data is being cleared. Try again when clearing finishes.')
+    return pagesOfSender(sender, sessionId)
   }
 
   function usablePagesOf(event: IpcMainInvokeEvent, sessionId: string): SessionPages {
