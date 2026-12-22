@@ -5,6 +5,7 @@ import {
   type CompactionRequest,
   CompactionService,
   compactionFailureError,
+  isAutoCompactionEnabled,
   type CompactionSummaryPort,
   getRequestOverheadBeyond,
   type RequestOverheadTokens,
@@ -31,6 +32,7 @@ import {
 } from '@chatbox/core/application/token-estimation/math'
 import {
   createInitialState,
+  MidRunCompactionController,
   processStreamChunk,
   hasPendingSessionGeneration,
   withSessionGenerationLock,
@@ -3933,6 +3935,24 @@ export class BasicChatRunService {
    * conversation (plus the pending draft) against the configured or registry
    * context window. Engine-anchored calibration stays renderer-side for now.
    */
+  /** The auto-compaction budget for a selection: configured or registry window, threshold, output reserve. */
+  private compactionBudgetFor(
+    selection: { provider: string; modelId: string },
+    sessionSettings: SessionSettings,
+    globalSettings: Settings
+  ) {
+    const configured = globalSettings.providers?.[selection.provider]?.models?.find(
+      (model) => model.modelId === selection.modelId
+    )?.contextWindow
+    const metadata = getRegistryModelMeta(selection.provider, selection.modelId)
+    return (
+      getCompactionBudget(configured ?? metadata?.contextWindow ?? FALLBACK_CONTEXT_WINDOW_TOKENS, {
+        compactionThreshold: globalSettings.compactionThreshold,
+        maxOutputTokens: sessionSettings.maxTokens ?? metadata?.maxOutput,
+      }) ?? null
+    )
+  }
+
   private async measureCompactionPressure(input: {
     sessionId: string
     header: SessionHeader
@@ -4224,8 +4244,87 @@ export class BasicChatRunService {
       let steerAnchorId = preSteerAnchorId
       let lastCheckpoint = 0
       let baseParts: MessageContentParts = run.reply.contentParts
+      // Mid-run compaction (main host): the renderer path's controller, fed with this
+      // loop's transcript, the engine's per-step prompt size and this service's
+      // 'generation' compaction. Work Mode/tool loop only, behind the auto-compaction switch.
+      const runGlobalSettings = this.readGlobalSettings?.() ?? ({} as Settings)
+      const midRunCompaction =
+        toolLoopEnabled && isAutoCompactionEnabled(settings, runGlobalSettings)
+          ? new MidRunCompactionController({
+              budget: this.compactionBudgetFor(session.selection, settings ?? {}, runGlobalSettings),
+              getMeasuredTokens: () => {
+                const usage = run.reply.usage
+                return usage?.lastStepInputTokens
+                  ? { stepNumber: usage.lastStepNumber ?? 0, promptTokens: usage.lastStepInputTokens }
+                  : undefined
+              },
+              ...(runGlobalSettings.language ? { language: runGlobalSettings.language } : {}),
+              signal,
+              getContentParts: () => run.reply.contentParts,
+              splitPrefix: async (prefixParts, tailParts) => {
+                if (!splitGeneratingReply || signal.aborted) return false
+                const { basicChatRun: _basicChatRun, ...segment } = run.reply
+                const continuation: Message = {
+                  ...createMessage('assistant'),
+                  generating: true,
+                  contentParts: tailParts,
+                  ...(run.reply.model !== undefined ? { model: run.reply.model } : {}),
+                  ...(run.reply.modelId !== undefined ? { modelId: run.reply.modelId } : {}),
+                  ...(run.reply.usage !== undefined ? { usage: run.reply.usage } : {}),
+                  basicChatRun: {
+                    id: run.id,
+                    commandId: run.commandId,
+                    userId: run.user.id,
+                    status: run.status,
+                    ...(run.tainted || tainted ? { tainted: true } : {}),
+                  },
+                }
+                try {
+                  await splitGeneratingReply(session.id, {
+                    prefix: { ...segment, generating: false, contentParts: prefixParts, status: [], finishReason: 'compacted' },
+                    continuation,
+                    afterMessageId: run.reply.id,
+                  })
+                } catch (error) {
+                  this.reportError(error)
+                  return false
+                }
+                run.reply = continuation
+                baseParts = tailParts
+                lastCheckpoint = 0
+                return true
+              },
+              getTargetMessageId: () => run.reply.id,
+              compact: async (request) => {
+                // Planning reads persisted ancestry: publish the retained round first.
+                await this.store.checkpoint(session.id, run)
+                if (signal.aborted) return { status: 'cancelled' }
+                const result = await this.compact({
+                  sessionId: session.id,
+                  kind: 'generation',
+                  targetMessageId: request.targetMessageId,
+                  retainedToolCallId: request.retainedToolCallId,
+                })
+                return result.status === 'queued' ? { status: 'skipped', reason: 'busy' } : result
+              },
+              onFailure: (error) => {
+                traceStep('[compaction] mid-run failed; keeping the last valid context', {
+                  sessionId: session.id,
+                  error: error instanceof Error ? error.message.slice(0, 200) : String(error).slice(0, 200),
+                })
+              },
+              onInsufficientHeadroom: (info) => {
+                traceStep('[compaction] mid-run left the request above its threshold', { sessionId: session.id, ...info })
+              },
+            })
+          : undefined
       for (;;) {
         stepNumber += 1
+        // The request about to go out, numbered like the stream processor numbers steps,
+        // so the engine's measurement of a step pairs with the transcript it measured.
+        const requestNumber = createInitialState(baseParts.length > 0 ? baseParts : undefined).stepIndex
+        const sentPrompt = midRunCompaction ? await midRunCompaction.prepareStep(requestPrompt, requestNumber) : requestPrompt
+        signal.throwIfAborted()
         const stepStartedAt = Date.now()
         const partsBeforeStep = run.reply.contentParts
         const partTypesSeen = new Set<string>()
@@ -4234,7 +4333,7 @@ export class BasicChatRunService {
         if (signal.aborted) stepController.abort(signal.reason)
         else signal.addEventListener('abort', forwardAbort, { once: true })
         const stream = watchStepStream(
-          provider.model.chatStream(requestPrompt, {
+          provider.model.chatStream(sentPrompt, {
             sessionId: session.id,
             conversationCacheKey: true,
             signal: stepController.signal,
