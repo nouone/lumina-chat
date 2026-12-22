@@ -1,6 +1,6 @@
 import type { SessionHeaderRead } from '@chatbox/core/ports'
 import { getSessionActionGate } from '@chatbox/core/session/action-gates'
-import { isActionAvailableInMode, resolveSessionMode, type SessionMode } from '@chatbox/core/session/mode-policy'
+import { resolveSessionMode, type SessionMode } from '@chatbox/core/session/mode-policy'
 import type { PromptCacheDeleteTarget } from '@chatbox/core/session/prompt-cache-policy'
 import type { SessionTranscriptViewportAnchor } from '@chatbox/react/query'
 import NiceModal from '@ebay/nice-modal-react'
@@ -89,12 +89,10 @@ const MessageList = forwardRef<
   generatingRef.current = activity === 'generating'
   const platformType = useAtomValue(platformTypeAtom)
   const widthFull = useUIStore((state) => state.widthFull)
-  const hideSystemPromptSetting = useSettingsStore((state) => state.hideSystemPromptMessage)
   const globalMaxContextMessageCount = useSettingsStore((state) => state.maxContextMessageCount)
   const sessionMode = resolveSessionMode(useSessionAgentMode(session.id).value)
   const controls = useSessionControls(session, session.id)
   const sessionLocks = controls.locks
-  const hideSystemPrompt = hideSystemPromptSetting || !isActionAvailableInMode('session-system-prompt', sessionMode)
   const container = useRef<HTMLDivElement>(null)
   const scroller = useRef<HTMLElement | null>(null)
   const reportedScrollTop = useRef(0)
@@ -687,7 +685,8 @@ const MessageList = forwardRef<
     const row = rowsById.get(message.id)!
     const thread = threadById.get(row.threadId)
     const showThread = showThreadLabels && row.messageId === thread?.rootMessageId
-    const hidden = hideSystemPrompt && message.role === 'system'
+    // The system prompt is sent with every request but never shown as a chat message.
+    const hidden = message.role === 'system'
     const spacing = first ? 'pt-4' : last ? '!pb-4' : ''
     return (
       <Stack key={message.id} gap={0} pt={message.role === 'user' ? 4 : 0} data-transcript-message={message.id}>

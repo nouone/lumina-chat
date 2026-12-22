@@ -13,7 +13,6 @@ import { currentSessionIdAtom } from '@/stores/atoms'
 import { switchCurrentSession } from '@/stores/session/crud'
 import { prepareSessionSearchTarget } from '@/stores/session-search-target'
 import { searchSessions } from '@/stores/sessionHelpers'
-import { useSettingsStore } from '@/stores/settingsStore'
 import { uiStore, useUIStore } from '@/stores/uiStore'
 
 export default function SearchDialog() {
@@ -32,7 +31,6 @@ export default function SearchDialog() {
   const { t } = useTranslation()
   const ref = useRef<HTMLInputElement>(null)
   const currentSessionId = useAtomValue(currentSessionIdAtom)
-  const hideSystemPromptMessage = useSettingsStore((s) => s.hideSystemPromptMessage)
   const groups = new Map<string, SessionSearchHit[]>()
   for (const hit of searchResult) {
     const group = groups.get(hit.sessionId) ?? []
@@ -90,7 +88,7 @@ export default function SearchDialog() {
     try {
       const result = await searchSessions(query, {
         sessionId: flag === 'current-session' ? (currentSessionId ?? undefined) : undefined,
-        hideSystemPromptMessage,
+        hideSystemPromptMessage: true,
         signal: controller.signal,
         onProgress: (progress) => {
           if (!isCurrent()) return

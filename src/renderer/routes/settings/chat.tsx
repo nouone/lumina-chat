@@ -269,12 +269,6 @@ export function RouteComponent() {
           onChange={(checked) => setSettings({ showAvatar: checked })}
         />
         <SettingSwitchRow
-          id="hide-system-prompt"
-          label={t('Hide system prompt')}
-          checked={settings.hideSystemPromptMessage}
-          onChange={toggle('hideSystemPromptMessage')}
-        />
-        <SettingSwitchRow
           id="auto-scroll"
           label={t('Auto-scroll new messages to top')}
           checked={settings.autoScrollNewMessagesToTop}

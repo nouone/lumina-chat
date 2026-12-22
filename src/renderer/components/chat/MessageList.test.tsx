@@ -832,10 +832,8 @@ describe('row transcript host', () => {
   })
   test.each([
     { role: 'user' as const, hideSystem: false },
-    { role: 'system' as const, hideSystem: false },
     { role: 'system' as const, hideSystem: true },
-  ])('retains the first thread title for a $role root with hideSystem=$hideSystem', async ({ role, hideSystem }) => {
-    h.hideSystem = hideSystem
+  ])('retains the first thread title for a $role root (system prompt hidden: $hideSystem)', async ({ role, hideSystem }) => {
     h.threadCount = 2
     h.read.mockImplementation(async (request: SessionTranscriptRequest) => {
       const result = page(request)
