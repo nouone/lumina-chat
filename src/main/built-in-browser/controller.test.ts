@@ -151,6 +151,8 @@ vi.mock('electron', () => {
     setPermissionCheckHandler: vi.fn(),
     on: vi.fn(),
     webRequest: {
+      // Site and origin policy blocks install here; the fake allows every request.
+      onBeforeRequest: () => undefined,
       onResponseStarted: (listener: (details: RequestDetails) => void) => webRequest.responseStarted.push(listener),
       onErrorOccurred: (listener: (details: RequestDetails) => void) => webRequest.failed.push(listener),
     },
