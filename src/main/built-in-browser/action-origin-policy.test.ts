@@ -1,4 +1,4 @@
-import { expect, it, vi } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import { createBrowserActionOriginPolicy } from './action-origin-policy'
 import { createBrowserSitePolicy, installBrowserRequestBlock } from './site-policy'
 
@@ -61,4 +61,22 @@ it('never lets a later action on the tab turn a local approval into a run-wide o
     webContentsId: 11, runId: 'run', currentUrl: 'https://one-action.example',
     userOrigins: [], actionOrigins: [], report: vi.fn(),
   })).toThrow('not approved for this run')
+})
+
+describe('any-origin scope', () => {
+  it('lets an approved run reach other sites but still blocks blocked sites', () => {
+    const policy = createBrowserActionOriginPolicy((url) => url.includes('blocked.example'), true)
+    policy.startAction({
+      webContentsId: 7,
+      runId: 'r1',
+      currentUrl: 'https://www.asus.com/support/',
+      userOrigins: [],
+      actionOrigins: [],
+      anyOrigin: true,
+      report: () => undefined,
+    })
+    expect(policy.deny({ url: 'https://nomos.asus.com/api/v1/Token/Get', webContentsId: 7, method: 'POST' })).toBe(false)
+    expect(policy.deny({ url: 'https://www.google.com/recaptcha/enterprise.js', webContentsId: 7 })).toBe(false)
+    expect(policy.deny({ url: 'https://blocked.example/x', webContentsId: 7 })).toBe(true)
+  })
 })

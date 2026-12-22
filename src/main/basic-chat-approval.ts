@@ -268,7 +268,7 @@ export function approvalUiPayload(
       type: 'app_action_approval',
       action: 'browser.script',
       title: 'Approve browser script',
-      preview: `${UNVERIFIABLE_EFFECTS_WARNING}\n\n${code}`,
+      preview: `${UNVERIFIABLE_EFFECTS_WARNING}\n\nWhile it runs, the page may reach any site that is not on your blocked list.\n\n${code}`,
     }
   }
   throw new Error('No main-host approval payload is defined for this tool')

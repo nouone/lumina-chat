@@ -64,7 +64,11 @@ export type BuiltInBrowserRequest =
       page: string
       code: string
       download?: boolean
-      originScope?: { runId: string; pageOrigin: string; userOrigins: string[]; actionOrigins: string[] }
+      /**
+       * `anyOrigin`: the user approved this script (or runs Full Access), so the tab may reach any site
+       * not on the blocked list while the run owns it, as the main host grants.
+       */
+      originScope?: { runId: string; pageOrigin: string; userOrigins: string[]; actionOrigins: string[]; anyOrigin?: boolean }
     }
   | ({ kind: 'upload' } & BuiltInBrowserUploadRequest)
 

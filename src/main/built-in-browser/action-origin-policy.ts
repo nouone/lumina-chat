@@ -12,6 +12,8 @@ interface OriginScope {
   pageOrigin: string
   userOrigins: ReadonlySet<string>
   actionOrigins: ReadonlySet<string>
+  /** The run may reach any origin that is not blocked. */
+  anyOrigin: boolean
   report: (request: BlockedBrowserRequest) => void
 }
 
@@ -29,13 +31,14 @@ export function createBrowserActionOriginPolicy(isBlockedSite: (url: string) => 
     currentUrl: string
     userOrigins: readonly string[]
     actionOrigins: readonly string[]
+    anyOrigin?: boolean
     report: OriginScope['report']
   }) {
     const pageOrigin = browserNetworkOrigin(input.currentUrl)
     if (!pageOrigin || isBlockedSite(pageOrigin)) throw new Error('Scripts are forbidden on this origin.')
     const existing = tabs.get(input.webContentsId)
     if (existing && existing.runId !== input.runId) throw new Error('This tab belongs to another active run.')
-    if (existing && existing.pageOrigin !== pageOrigin && !existing.userOrigins.has(pageOrigin)) {
+    if (existing && !existing.anyOrigin && existing.pageOrigin !== pageOrigin && !existing.userOrigins.has(pageOrigin)) {
       throw new Error('The current page origin was not approved for this run.')
     }
     const actionOrigins = exactOrigins(input.actionOrigins)
@@ -47,6 +50,7 @@ export function createBrowserActionOriginPolicy(isBlockedSite: (url: string) => 
       pageOrigin,
       userOrigins: exactOrigins(input.userOrigins),
       actionOrigins,
+      anyOrigin: input.anyOrigin === true,
       report: input.report,
     }
     tabs.set(input.webContentsId, scope)
@@ -67,7 +71,7 @@ export function createBrowserActionOriginPolicy(isBlockedSite: (url: string) => 
       ? 'blocked-site'
       : unattributed && (blockUnattributed || tabs.size > 0)
         ? 'unattributed-request'
-        : (socket && !scope) || (scope && (!origin || (origin !== scope.pageOrigin && !scope.userOrigins.has(origin) && (socket || !scope.actionOrigins.has(origin)))))
+        : (socket && !scope) || (scope && !scope.anyOrigin && (!origin || (origin !== scope.pageOrigin && !scope.userOrigins.has(origin) && (socket || !scope.actionOrigins.has(origin)))))
           ? 'outside-approved-origins'
           : undefined
     if (!reason) return false

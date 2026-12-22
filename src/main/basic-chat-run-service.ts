@@ -2380,7 +2380,8 @@ export class BasicChatRunService {
   /**
    * The browser tool of a main-host run (7i): read, snapshot and run on the conversation's side-panel
    * pages, and guide, which serves the built-in-browser skill. Upload and screenshots stay renderer-only.
-   * Under run history a script is limited to the page's origin and the origins the user's message names.
+   * Under run history a script runs under the run's origin scope with any non-blocked origin allowed:
+   * the user approved the script (or chose Full Access), and pages need their own APIs and CAPTCHAs.
    */
   private mainHostBrowserTool(
     sessionId: string,
@@ -2414,6 +2415,8 @@ export class BasicChatRunService {
           pageOrigin,
           userOrigins: originsFromUserText(userText),
           actionOrigins: [],
+          // Approved (or Full Access) scripts may reach the page's APIs, CAPTCHAs and other sites; blocked sites stay blocked.
+          anyOrigin: true,
         })
       },
       toModelOutput: (options: { toolCallId: string; input: unknown; output: unknown }) => {
