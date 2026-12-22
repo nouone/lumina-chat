@@ -400,8 +400,7 @@ export async function handleLocalChatCall(call: LocalChatCall): Promise<LocalCha
     if (call.action === 'touch') {
       // Startup resume: the web page marks the chat it opened as last used,
       // the same stamp the desktop sidebar writes on every switch.
-      const { touchSessionLastUsed } = await import('@/stores/session/crud')
-      touchSessionLastUsed(call.chatId)
+      // Opening a chat is not activity: only sends move the chat's time label.
       return { status: 200, body: { touched: true } }
     }
     if (call.action === 'attachment') {

@@ -134,7 +134,7 @@ export async function copyAndSwitchSession(sessionId: string) {
 
 /**
  * Stamps a session as just used: `lastAccessedAt` becomes now, driving the
- * sidebar time label. The position in the list is fixed by creation time and
+ * sidebar time label. Called when a message is sent or its run finishes, not when a chat is opened. The position in the list is fixed by creation time and
  * does not move while the app runs. The write and the cache patch mirror
  * `reorderSessions` so no full list reset is needed. Repeated opens within a
  * few seconds skip the write; the stamp has already landed from the first.
@@ -182,7 +182,7 @@ export function switchCurrentSession(sessionId: string) {
     to: `/session/${sessionId}`,
   })
   scrollActions.clearAutoScroll()
-  stampSessionLastUsed(sessionId)
+  // Opening a chat is not activity: only sending (and its run finishing) moves the time label.
 }
 
 /**

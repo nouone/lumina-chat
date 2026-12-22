@@ -353,10 +353,10 @@ it('lists conversations with live generating state and folder membership for the
   })
 })
 
-it('stamps a web-opened chat as last used for the startup resume', async () => {
+it('does not stamp a chat as used just because the web page opened it', async () => {
   const result = await handleLocalChatCall({ action: 'touch', chatId: 'chat' })
   expect(result).toEqual({ status: 200, body: { touched: true } })
-  expect(mocks.touch).toHaveBeenCalledWith('chat')
+  expect(mocks.touch).not.toHaveBeenCalled()
 })
 
 it('serves attachment image bytes from the desktop blob store', async () => {
