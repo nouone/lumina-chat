@@ -250,6 +250,25 @@ describe('monitor tab creation for the conversation panel', () => {
     expect(openTab).toHaveBeenCalledOnce()
   })
 
+  it('leaves the monitor tab alone when the user moves around inside the monitor', async () => {
+    MONITOR_URL = 'http://localhost:8080/#monitor'
+    uiStore.setState({ sessionPanels: { s1: { open: true, tab: 'web', webTab: 't7', unseenWebTabs: [] } } })
+    const { browser, openTab, navigate } = mockBrowser()
+    // Same server, different view: the user clicked to another page of the monitor.
+    vi.mocked(browser.getTabs).mockResolvedValue({
+      sessionId: 's1',
+      tabs: [{ ...EMPTY_BUILT_IN_BROWSER_STATE, id: 't7', url: 'http://localhost:8080/#chat?x=1' }],
+    })
+    renderPanel(browser)
+    await waitFor(() => expect(browser.getTabs).toHaveBeenCalled())
+    await act(async () => {
+      await Promise.resolve()
+      await Promise.resolve()
+    })
+    expect(navigate).not.toHaveBeenCalled()
+    expect(openTab).not.toHaveBeenCalled()
+  })
+
   it('navigates the chat\u2019s provider-page tab to the new page when the provider changes', async () => {
     MONITOR_URL = 'http://localhost:8080/#monitor'
     uiStore.setState({ sessionPanels: { s1: { open: true, tab: 'web', webTab: 't9', unseenWebTabs: [] } } })

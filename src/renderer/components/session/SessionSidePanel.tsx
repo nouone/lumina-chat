@@ -366,6 +366,14 @@ function useMonitorTabId(key: string): string | undefined {
  * current provider page even when the provider changed while a creation was
  * already in flight, instead of pinning the tab to the URL at fire time.
  */
+function sameOrigin(pageUrl: string, monitorUrl: string): boolean {
+  try {
+    return new URL(pageUrl).origin === new URL(monitorUrl).origin
+  } catch {
+    return false
+  }
+}
+
 function ensureMonitorTab(
   sessionId: string,
   target: string,
@@ -379,6 +387,8 @@ function ensureMonitorTab(
     const existing =
       tabs.find((tab) => tab.id === remembered) ??
       tabs.find((tab) => isMonitorAddress(tab.url, target)) ??
+      // The monitor tab after the user moved to another view of the same server.
+      tabs.find((tab) => Boolean(tab.url) && sameOrigin(tab.url, target)) ??
       // An unremembered empty tab (e.g. opened by hand or by the sidebar
       // provider-page button, still loading about:blank) becomes the monitor
       // page instead of a duplicate blank one being opened beside it.
@@ -388,7 +398,7 @@ function ensureMonitorTab(
       // provider's page, is navigated to this chat's provider page instead
       // of opening yet another tab; re-navigating a tab already heading
       // there is harmless.
-      if (!existing.url || !isMonitorAddress(existing.url, target)) {
+      if (!existing.url || !sameOrigin(existing.url, target)) {
         await builtInBrowser.tab(existing.id).navigate(target).catch(reportPanelError)
       }
       setMonitorTabId(monitorKey, existing.id, target)
@@ -461,7 +471,8 @@ function OpenSessionPanel({
   const monitorClosed = useSyncExternalStore(subscribeMonitorTabs, () => monitorTabClosed.has(monitorKey))
   const monitorPage = sessionMonitorUrl
     ? (pages.find((page) => page.id === rememberedMonitorTab) ??
-      pages.find((page) => isMonitorAddress(page.url, sessionMonitorUrl)))
+      pages.find((page) => isMonitorAddress(page.url, sessionMonitorUrl)) ??
+      pages.find((page) => Boolean(page.url) && sameOrigin(page.url, sessionMonitorUrl)))
     : undefined
   // A chat that shows the monitor as its view gets the monitor tab created when
   // it is missing (tab list still arriving, or the one-time creation in flight);
@@ -494,11 +505,14 @@ function OpenSessionPanel({
   // The tab needs the chat's current provider page when it has none yet, is on
   // a different page (the chat switched provider), or the panel has never sent
   // it anywhere (a hand-off or restart).
+  // Moving around inside the monitor (another view, a hash route, a query string)
+  // is the user's own navigation and must not be undone; only an empty tab, a tab
+  // on another server, or a provider change sends it back to the monitor page.
   const monitorNeedsNavigation =
     Boolean(sessionMonitorUrl) &&
     (!monitorPage ||
       !monitorPage.url ||
-      !isMonitorAddress(monitorPage.url, sessionMonitorUrl) ||
+      !sameOrigin(monitorPage.url, sessionMonitorUrl) ||
       monitorTabUrls.get(monitorKey) !== sessionMonitorUrl)
   useEffect(() => {
     if (!monitorViewWanted || !builtInBrowser || !sessionMonitorUrl || !monitorReady || !monitorNeedsNavigation) return
