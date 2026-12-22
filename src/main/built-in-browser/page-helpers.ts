@@ -288,6 +288,8 @@ export function pageHelpersSource(operation: string): string {
       const label = labelFor(element);
       return act(async () => {
         const at = hostPoint(element, pointAt(element));
+        // Covered, hidden or not laid out: a real click would miss, so fall back and say so in the main log.
+        if (!at) await host({ kind: 'note', text: 'click fell back to synthetic events: the element is covered or the page is not laid out' });
         if (!at || !(await host({ kind: 'click', x: at.x, y: at.y }))) syntheticClick(element);
         return label;
       }, () => {

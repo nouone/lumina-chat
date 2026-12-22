@@ -14,6 +14,8 @@ export type PageInputRequest = { operation: string; id: number } & (
   | { kind: 'click'; x: number; y: number }
   | { kind: 'insertText'; text: string }
   | { kind: 'key'; key: string }
+  /** No input: a line for the main log, such as why a click fell back to synthetic events. */
+  | { kind: 'note'; text: string }
 )
 
 const MAX_TEXT = 100_000
@@ -34,6 +36,9 @@ export function parsePageInputRequest(payload: string): PageInputRequest | undef
     return { ...base, kind, x: raw.x as number, y: raw.y as number }
   }
   if (kind === 'insertText' && typeof raw.text === 'string' && raw.text.length <= MAX_TEXT) {
+    return { ...base, kind, text: raw.text }
+  }
+  if (kind === 'note' && typeof raw.text === 'string' && raw.text.length <= 500) {
     return { ...base, kind, text: raw.text }
   }
   if (kind === 'key' && typeof raw.key === 'string' && raw.key.length > 0 && raw.key.length <= 32) {
@@ -78,6 +83,7 @@ export async function dispatchPageInput(debug: PageDebugger, request: PageInputR
     await debug.send('Input.dispatchMouseEvent', { type: 'mouseReleased', ...at, button: 'left', buttons: 0, clickCount: 1 })
     return
   }
+  if (request.kind === 'note') return
   if (request.kind === 'insertText') {
     await debug.send('Input.insertText', { text: request.text })
     return
@@ -98,6 +104,9 @@ export class PageInputBridge {
   /** Run operation keys that may ask for input, with their page. */
   private readonly runs = new Map<string, PageTracker>()
   private readonly sessions = new WeakMap<PageDebugger, { session: number; stop: () => void }>()
+
+  /** `trace` writes one line per delivered or failed input to the main log. */
+  constructor(private readonly trace: (line: string) => void = () => undefined) {}
 
   /** Makes the binding available in `contents`; throws when the debugger is held elsewhere. */
   async prepare(debug: PageDebugger, contents: WebContents): Promise<void> {
@@ -132,6 +141,11 @@ export class PageInputBridge {
     } catch (failure) {
       error = failure instanceof Error ? failure.message : String(failure)
     }
+    this.trace(
+      request.kind === 'note'
+        ? `[browser] ${request.text}`
+        : `[browser] real input ${request.kind}${error ? ` failed: ${error}` : ' delivered'}`
+    )
     if (contents.isDestroyed()) return
     const answer = `(() => {
       const operation = window[${JSON.stringify(request.operation)}];

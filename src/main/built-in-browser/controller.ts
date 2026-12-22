@@ -38,6 +38,7 @@ import { createBrowserActionOriginPolicy } from './action-origin-policy'
 import { installBrowserRequestBlock } from './site-policy'
 import { PageOperation, type PageRefusal, pageToActOn, ReadTimeoutError } from './page-operation'
 import { type PageOutcomeTarget, PendingOutcomes } from './page-outcomes'
+import log from 'electron-log/main'
 import { PageInputBridge } from './page-input'
 import { PageRun, reportFailedRequest } from './page-run'
 import { type PageSnapshotOutcome, pageOfLines, pageSnapshotSource } from './page-snapshot'
@@ -148,7 +149,7 @@ export class BuiltInBrowserController {
   private viewGeneration = 0
   private restoreCapture: (() => void) | null = null
   private readonly debuggers = new WeakMap<WebContents, PageDebugger>()
-  private readonly inputBridge = new PageInputBridge()
+  private readonly inputBridge = new PageInputBridge((line) => log.info(line))
   /** Color the current view paints where its page has not drawn; see {@link setView}. */
   private background: string | null = null
 
@@ -590,7 +591,10 @@ export class BuiltInBrowserController {
     // Real input for the script's clicks and keys; without it (debugger held elsewhere) they stay synthetic.
     const realInput = await this.inputBridge.prepare(this.debuggerOf(contents), contents).then(
       () => true,
-      () => false
+      (error: unknown) => {
+        log.info(`[browser] real input unavailable, scripts use synthetic events: ${error instanceof Error ? error.message : String(error)}`)
+        return false
+      }
     )
     // Register before sending the script so page navigations are attributed to it.
     const running = page.startScript(operation.id)
