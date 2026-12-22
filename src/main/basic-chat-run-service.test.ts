@@ -1418,7 +1418,8 @@ describe('main-host work-mode tool loop', () => {
     const reply = (await service.read(session.id))?.runs[0].reply
     expect(reply?.error).toContain('Stopped after 500 tool steps')
     expect(executeTool).toHaveBeenCalledTimes(500)
-  })
+    // 500 real loop steps (each with a mid-run compaction pressure check) take longer than the 10s default.
+  }, 60_000)
 
   it('recovers a tool-error step without a tool-call and feeds the error back to the model', async () => {
     const { service, session, calls, executeTool } = await setupWorkMode({
