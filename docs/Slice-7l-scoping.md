@@ -170,3 +170,12 @@ drop-on-equal-value, corrupt value cleared only on a completed pass, failure kee
 - `save_memory` / `delete_memory` are still not offered to main-host Work Mode; the store mismatch
   that blocked them is gone, so porting them is now a tool-definition/gate task (Slice 7k open item).
 - Web and mobile keep their own storage; only the desktop host changed.
+
+## Slice 7l.2 result — memory tools and the Chat-mode toolset
+
+- `save_memory` / `delete_memory` run on the main host in both Chat mode and Work Mode. The tools are the core `createMemoryTools` (shared contract, same descriptions and schemas as the renderer) bound to the main-owned store through `BasicChatPromptHostRepository.memoryWrites`, exposed to the run service as the `memory(copilotId)` approval seam. Gate matches the renderer: a Copilot with its own memory, or the global memory switch. The persistent-memory guidance the renderer added to its instructions rides on the `save_memory` description.
+- Execution happens in `BasicChatRunService.generate()` (like `run_program`), not in `executeMainHostTool`; outcomes are recorded like every other tool call.
+- Policy: `save_memory` stays a reversible write; `delete_memory` is now classified `irreversible-external` on main, matching the renderer's EXTERNAL_TOOLS.
+- Chat mode (agent mode off) now gets a main-host toolset instead of none: web_search / parse_link (Web Search toggle), the session-attachment tools (their gate) and the memory tools. File, command, run_program, skill, download and MCP tools stay Work Mode only. `agentMode` on the provider call now follows the session's Work Mode setting, not whether tools are present.
+- Not on the main host yet (renderer offered them in Chat mode): image generation and knowledge_base.
+- Trade-off: a Chat-mode turn that has tools runs through the tool loop, so mid-stream steering (which the main host only does outside the tool loop) does not apply to it; a message sent mid-reply is queued for the next turn instead.

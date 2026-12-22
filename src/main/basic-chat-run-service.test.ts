@@ -18,6 +18,7 @@ import { createMessage, type Settings } from '@shared/types'
 import type { ModelMessage } from 'ai'
 import { IDBFactory } from 'fake-indexeddb'
 import { afterEach, describe, expect, it, vi } from 'vitest'
+import { createMemoryTools } from '@chatbox/core/application/memory'
 import { CurrentSessionRepository } from '@/adapters/CurrentSessionRepository'
 import { createBasicChatRunClient } from '@/packages/basic-chat-run-client'
 import { IndexedDBSessionMetaStorage } from '@/storage/SessionMetaStorage'
@@ -806,6 +807,7 @@ async function setupWorkMode(options: {
   skills?: import('./main-host-tool-executor').MainHostToolExecutorOptions['skills']
   attachmentRag?: import('./main-host-tool-executor').MainHostToolExecutorOptions['attachmentRag']
   sandboxCode?: import('./main-host-tool-executor').MainHostToolExecutorOptions['sandboxCode']
+  memory?: import('./basic-chat-approval').BasicChatApprovalOptions['memory']
   /** Gates a provider step (index) before it yields its scripted parts. */
   beforeStep?: (index: number) => Promise<void>
   /** Whether the fake model advertises vision (image parts reach the prompt). */
@@ -858,6 +860,7 @@ async function setupWorkMode(options: {
       ...(options.skills ? { skills: options.skills } : {}),
       ...(options.attachmentRag ? { attachmentRag: options.attachmentRag } : {}),
       ...(options.sandboxCode ? { sandboxCode: options.sandboxCode } : {}),
+      ...(options.memory ? { memory: options.memory } : {}),
     }
   )
   const session = await service.create(selection)
@@ -873,6 +876,90 @@ async function setupWorkMode(options: {
   )
   return { service, session, store: rawStore, calls, optionsSeen, executeTool, resolveProvider, report }
 }
+
+describe('main-host memory tools and chat-mode toolset (Slice 7l.2)', () => {
+  function memorySeam() {
+    const port = {
+      addMemoryForScope: vi.fn(async (_scope: unknown, content: string) => ({
+        ok: true as const,
+        entry: { id: 'm1', content, createdAt: 1 },
+      })),
+      deleteMemoryForScope: vi.fn(async () => true),
+    }
+    const memory = vi.fn(async () =>
+      createMemoryTools({ memory: port as unknown as Parameters<typeof createMemoryTools>[0]['memory'] })
+    )
+    return { port, memory }
+  }
+  const chatMode = { agentMode: { value: 'off', locked: false, lockReason: null } }
+  const webTools = (() => ({ managedPageFetch: false })) as unknown as NonNullable<
+    import('./main-host-tool-executor').MainHostToolExecutorOptions['webTools']
+  >
+
+  it('offers memory and web tools in chat mode, and no file or command tools', async () => {
+    const { memory } = memorySeam()
+    const { service, session, optionsSeen } = await setupWorkMode({
+      settings: chatMode,
+      memory,
+      webTools,
+      script: [[text('Hi.')]],
+    })
+    await service.send(command(session.id))
+    await vi.waitFor(async () => expect((await service.read(session.id))?.runs[0].status).toBe('completed'))
+    const names = Object.keys(optionsSeen[0].tools ?? {}).sort()
+    expect(names).toEqual(expect.arrayContaining(['delete_memory', 'parse_link', 'save_memory', 'web_search']))
+    expect(names).not.toContain('read_file')
+    expect(names).not.toContain('run_command')
+    expect(optionsSeen[0]).toMatchObject({ agentMode: false })
+  })
+
+  it('gives chat mode no tools when memory and web search are unavailable', async () => {
+    const { service, session, optionsSeen } = await setupWorkMode({
+      settings: chatMode,
+      memory: async () => undefined,
+      script: [[text('Hi.')]],
+    })
+    await service.send(command(session.id))
+    await vi.waitFor(async () => expect((await service.read(session.id))?.runs[0].status).toBe('completed'))
+    expect(optionsSeen[0].tools).toBeUndefined()
+  })
+
+  it('runs save_memory in main against the memory store and continues the turn', async () => {
+    const { port, memory } = memorySeam()
+    const { service, session, executeTool, store } = await setupWorkMode({
+      settings: { commandApprovalMode: 'full_access' },
+      memory,
+      script: [
+        [toolCallPart('call-1', 'save_memory', { content: 'Prefers tabs' }), toolFinish()],
+        [text('Saved.')],
+      ],
+    })
+    const sent = await service.send(command(session.id))
+    if (!('user' in sent)) throw new Error('Expected admission')
+    await vi.waitFor(async () => expect((await service.read(session.id))?.runs[0].status).toBe('completed'))
+    expect(port.addMemoryForScope).toHaveBeenCalledWith({ type: 'global' }, 'Prefers tabs')
+    expect(executeTool).not.toHaveBeenCalled()
+    const reply = (await store.read(session.id))?.messages.find((message) => message.id === sent.reply.id)
+    expect(reply?.contentParts).toEqual(
+      expect.arrayContaining([expect.objectContaining({ type: 'tool-call', toolCallId: 'call-1', state: 'result' })])
+    )
+  })
+
+  it('runs save_memory in chat mode too', async () => {
+    const { port, memory } = memorySeam()
+    const { service, session } = await setupWorkMode({
+      settings: { ...chatMode, commandApprovalMode: 'full_access' },
+      memory,
+      script: [
+        [toolCallPart('call-1', 'save_memory', { content: 'Lives in Indiana' }), toolFinish()],
+        [text('Noted.')],
+      ],
+    })
+    await service.send(command(session.id))
+    await vi.waitFor(async () => expect((await service.read(session.id))?.runs[0].status).toBe('completed'))
+    expect(port.addMemoryForScope).toHaveBeenCalledWith({ type: 'global' }, 'Lives in Indiana')
+  })
+})
 
 describe('main-host work-mode tool loop', () => {
   it('executes an auto-approved tool call, appends the result and continues to the next provider step', async () => {

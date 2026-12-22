@@ -2346,10 +2346,14 @@ export class BasicChatRunService {
   /** The main-host toolset for a work-mode session; undefined outside work mode or when unconfigured. */
   private async mainHostToolsFor(
     settings: SessionSettings | undefined,
-    sessionId: string
+    sessionId: string,
+    copilotId?: string
   ): Promise<ToolSet | undefined> {
     if (!this.approvals?.executeTool) return undefined
-    if (settings?.agentMode?.value !== 'on') return undefined
+    // Chat mode gets the toolset the renderer offered outside agent mode: web search,
+    // session attachments and memory. File, command, program, skill, download and MCP
+    // tools stay Work Mode only.
+    const workMode = settings?.agentMode?.value === 'on'
     const fullAccess = resolveCommandApprovalMode(settings) === 'full_access'
     const sandboxAvailable = process.platform !== 'win32'
     // Resolved before the definitions loop so the attachment gate reads durable state once.
@@ -2358,6 +2362,12 @@ export class BasicChatRunService {
       : []
     const tools: ToolSet = {}
     for (const definition of mainHostToolDefinitions({ platform: process.platform, fullAccess, sandboxAvailable })) {
+      if (
+        !workMode &&
+        !(MAIN_HOST_NETWORK_READ_TOOLS as readonly string[]).includes(definition.name) &&
+        !(MAIN_HOST_ATTACHMENT_RAG_TOOLS as readonly string[]).includes(definition.name)
+      )
+        continue
       // run_program is offered only when the main-host PTC bridge is wired.
       if (definition.name === 'run_program' && !this.approvals?.ptc) continue
       // Web tools follow the global Web Search toggle, as on the renderer path.
@@ -2391,6 +2401,18 @@ export class BasicChatRunService {
         ),
       }
     }
+    // Memory tools in both modes (Slice 7l.2); their execute closures stay in main.
+    const memorySet = await this.approvals.memory?.(copilotId).catch(() => undefined)
+    if (memorySet) {
+      for (const [name, tool] of Object.entries(memorySet.tools)) {
+        tools[name] = {
+          // The persistent-memory guidance the renderer put in its instructions rides on save_memory.
+          description: name === 'save_memory' ? `${tool.description}\n${memorySet.description.trim()}` : tool.description,
+          inputSchema: tool.inputSchema,
+        } as ToolSet[string]
+      }
+    }
+    if (!workMode) return Object.keys(tools).length > 0 ? tools : undefined
     // MCP tool schemas come from the main-owned service; execute closures stay in main.
     for (const [name, tool] of Object.entries(this.approvals.mcp?.getAvailableTools() ?? {})) {
       if (!isMcpToolName(name)) continue
@@ -4125,7 +4147,7 @@ export class BasicChatRunService {
     let pendingSteerClear: Promise<void> | undefined
     // Main-host work-mode tool loop (flag-gated by the host wiring that supplies
     // executeTool; work mode is read from durable session settings only).
-    const mainHostTools = await this.mainHostToolsFor(settings, session.id)
+    const mainHostTools = await this.mainHostToolsFor(settings, session.id, session.copilotId)
     const toolLoopEnabled = mainHostTools !== undefined
     const workingDirectories = (settings?.workingDirectories ?? []).filter((directory) => directory.trim().length > 0)
     const approvalMode = resolveCommandApprovalMode(settings ?? {})
@@ -4216,7 +4238,7 @@ export class BasicChatRunService {
             sessionId: session.id,
             conversationCacheKey: true,
             signal: stepController.signal,
-            agentMode: toolLoopEnabled,
+            agentMode: settings?.agentMode?.value === 'on',
             ...(mainHostTools ? { tools: mainHostTools, maxSteps: 1 } : {}),
           }),
           stepController
@@ -4527,6 +4549,36 @@ export class BasicChatRunService {
               patchPart({ state: 'call', args, startTime, result: undefined, pauseReason: undefined, duration: undefined })
               await this.recordToolCallIntent(session.id, run.reply.id, { toolCallId, toolName, args, startTime })
               const bindDirectory = resolveApprovalWorkingDirectory({ args }, settings ?? {})
+              if (toolName === 'save_memory' || toolName === 'delete_memory') {
+                let memoryResult: unknown
+                let memorySucceeded = true
+                try {
+                  const memoryTool = (await this.approvals?.memory?.(session.copilotId))?.tools[toolName]
+                  if (!memoryTool?.execute) throw new Error('Memory is unavailable for this chat.')
+                  memoryResult = await memoryTool.execute(args, { toolCallId, messages: [] } as never)
+                  if (memoryResult && typeof memoryResult === 'object' && 'error' in memoryResult) memorySucceeded = false
+                } catch (error) {
+                  memorySucceeded = false
+                  memoryResult = { error: error instanceof Error ? error.message : String(error) }
+                }
+                const memoryDuration = this.approvalNow() - startTime
+                await this.recordToolCallOutcome(session.id, run.reply.id, {
+                  toolCallId,
+                  toolName,
+                  args,
+                  result: memoryResult,
+                  state: memorySucceeded ? 'result' : 'error',
+                  startTime,
+                  duration: memoryDuration,
+                })
+                patchPart({
+                  state: memorySucceeded ? 'result' : 'error',
+                  result: memoryResult,
+                  duration: memoryDuration,
+                  pauseReason: undefined,
+                })
+                continue
+              }
               if (toolName === 'run_program') {
                 try {
                   const program = await this.executeRunProgramCall(

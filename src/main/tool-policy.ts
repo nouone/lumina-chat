@@ -28,7 +28,7 @@ const MAIN_HOST_READ_TOOLS = new Set([
 ])
 
 /** Mirrors the renderer's EXTERNAL_TOOLS class: local writes with no verified destination. */
-const MAIN_HOST_EXTERNAL_TOOLS = new Set(['install_skill'])
+const MAIN_HOST_EXTERNAL_TOOLS = new Set(['install_skill', 'delete_memory'])
 
 const MAIN_HOST_WRITE_TOOLS = new Set(['write_file', 'edit_file', 'save_memory', 'create_download'])
 

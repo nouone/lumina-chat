@@ -4,6 +4,7 @@ import {
   type MemoryEntry,
   type MemoryScope,
   MemoryService,
+  type MemoryToolsPort,
   resolveSessionPromptContextSnapshot,
   SESSION_PROMPT_CONTEXT_SNAPSHOT_VERSION,
   type SessionPromptContextSnapshot,
@@ -76,6 +77,8 @@ export interface BasicChatPromptHostRepository {
   listMemoriesForScope(scope: MemoryScope): Promise<MemoryEntry[]>
   /** Durable Soul document content; empty when never written. */
   readSoul(): Promise<string>
+  /** Writes for the save_memory / delete_memory tools, against the same main-owned store. */
+  memoryWrites?: MemoryToolsPort
 }
 
 /**
@@ -130,6 +133,7 @@ export function createBasicChatPromptHostRepository(storage: Pick<KeyValueStorag
   return {
     selectCopilotMemory: (copilotId) => memory.livePreferences.select(copilotId),
     listMemoriesForScope: (scope) => memory.listMemoriesForScope(scope),
+    memoryWrites: memory,
     readSoul: async () => {
       const record = SoulRecordSchema.safeParse(await storage.get(AGENT_SOUL_STORAGE_KEY))
       return record.success ? record.data.content : ''

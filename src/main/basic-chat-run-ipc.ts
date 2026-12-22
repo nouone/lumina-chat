@@ -19,6 +19,7 @@ import { sessionRetrievalAttachmentIds } from '@shared/session-attachment-rag/at
 import { app, ipcMain, type WebContents } from 'electron'
 import { createModel } from './adapters'
 import { createBasicChatInferenceReservation } from './basic-chat-inference-reservation'
+import { createMemoryTools } from '@chatbox/core/application/memory'
 import { BasicChatPromptPreparer, createBasicChatPromptHostRepository } from './basic-chat-prompt-preparation'
 import { BasicChatRunService, setBasicChatStepTrace } from './basic-chat-run-service'
 import { openBasicChatStorage } from './basic-chat-session-storage'
@@ -198,10 +199,11 @@ export function registerBasicChatRunHandlers(
   if (mainInferenceSchedulingEnabled) {
     const hub = new BasicChatEventHub()
     setMainBasicChatEventHub(hub)
+    // Slice 7l: one repository over the main-owned memory store, the same keys the
+    // renderer's memory UI writes; prompts read it and the memory tools write it.
+    const memoryRepository = createBasicChatPromptHostRepository(mainMemoryStorage())
     const promptPreparer = new BasicChatPromptPreparer({
-      // Slice 7l: the prompt repository reads the one main-owned memory store, the same
-      // keys the renderer's memory UI now writes through the generic store channel.
-      repository: createBasicChatPromptHostRepository(mainMemoryStorage()),
+      repository: memoryRepository,
       loadWorkspaceInstructions,
     })
     function openMain(): Promise<MainBasicChatHandle> {
@@ -280,6 +282,16 @@ export function registerBasicChatRunHandlers(
               skills: mainHostSkills,
               attachmentRag: () => mainHostAttachmentRag(storage),
               sandboxCode: mainHostSandboxCode,
+              // Memory tools follow the renderer gate: a Copilot with its own memory, or the global switch.
+              memory: async (copilotId) => {
+                const writes = memoryRepository.memoryWrites
+                if (!writes) return undefined
+                const selection = await memoryRepository.selectCopilotMemory(copilotId)
+                const enabled =
+                  selection.scope.type === 'copilot' ||
+                  desktopSettings.readForOperation().settings.memoryEnabled !== false
+                return enabled ? createMemoryTools({ memory: writes, scope: selection.scope }) : undefined
+              },
               executeTool: (input) =>
                 executeMainHostTool(input, {
                   ...(mcp ? { mcp: mcp.service } : {}),

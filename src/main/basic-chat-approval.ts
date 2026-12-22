@@ -130,6 +130,11 @@ export interface BasicChatApprovalOptions {
    * ported); absent leaves those tools unoffered — the renderer's code-execution gate.
    */
   sandboxCode?: import('./main-host-tool-executor').MainHostToolExecutorOptions['sandboxCode']
+  /**
+   * save_memory / delete_memory for a session (Slice 7l.2): the core memory tools bound to the
+   * main-owned store and the session's memory scope, or undefined when memory is off for it.
+   */
+  memory?: (copilotId: string | undefined) => Promise<{ tools: import('ai').ToolSet; description: string } | undefined>
   /** Display-only push of the in-progress reply while a model step streams. */
   onReplyStream?: (event: import('@shared/basic-chat-runs').BasicChatReplyStreamEvent) => void
   /** Pushes run_program progress events (basic-chat:tool-progress). */
