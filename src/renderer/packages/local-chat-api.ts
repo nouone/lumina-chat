@@ -154,6 +154,8 @@ export async function handleLocalChatCall(call: LocalChatCall): Promise<LocalCha
               // the web page can reopen the most recently used chat at startup
               // instead of creating a new one.
               lastUsed: s.sortOrder,
+              // Last activity (a send or its run finishing), for the list's time label like Desktop's.
+              lastActivity: s.lastAccessedAt ?? s.createdAt,
               // Read-only folder grouping (field: the phone showed foldered
               // chats loose in one stream). Membership only; creating,
               // renaming and moving folders stays a Desktop operation.
