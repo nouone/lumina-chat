@@ -706,6 +706,9 @@ export async function handleLocalChatCall(call: LocalChatCall): Promise<LocalCha
         if ('status' in result && result.status === 'queued') {
           return { status: 202, body: { status: 'queued', chatId, messageId: result.entryId } }
         }
+        // Same follow-ups as a desktop send: the title starts now and the chat counts as just used.
+        void import('@/stores/session/naming').then(({ syncSessionAutoTitle }) => syncSessionAutoTitle(chatId)).catch(() => {})
+        void import('@/stores/session/crud').then(({ touchSessionLastUsed }) => touchSessionLastUsed(chatId)).catch(() => {})
         return { status: 202, body: { status: 'accepted', chatId, messageId: result.user.id } }
       } catch (error) {
         return {

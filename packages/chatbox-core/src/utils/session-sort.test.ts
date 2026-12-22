@@ -195,3 +195,18 @@ describe('getSessionListGroup', () => {
     })
   })
 })
+
+describe('launch activity order', () => {
+  it('opens in last-activity order and keeps that order when chats are used later', async () => {
+    const { resetSessionLaunchActivityForTests, sortSessionRecords: sort } = await import('./session-sort')
+    resetSessionLaunchActivityForTests()
+    const row = (id: string, createdAt: number, lastAccessedAt?: number) =>
+      ({ id, name: id, type: 'chat', sortOrder: 0, createdAt, ...(lastAccessedAt ? { lastAccessedAt } : {}) }) as never
+    const launch = sort([row('old-but-used', 1_000, 9_000), row('new-idle', 5_000), row('older', 2_000)])
+    expect(launch.map((r: { id: string }) => r.id)).toEqual(['old-but-used', 'new-idle', 'older'])
+    // Using 'older' now does not move it during this app run.
+    const later = sort([row('old-but-used', 1_000, 9_000), row('new-idle', 5_000), row('older', 2_000, 99_000)])
+    expect(later.map((r: { id: string }) => r.id)).toEqual(['old-but-used', 'new-idle', 'older'])
+    resetSessionLaunchActivityForTests()
+  })
+})

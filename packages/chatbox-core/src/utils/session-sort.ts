@@ -88,11 +88,38 @@ export function excludeCollapsedFolderSessions<T extends Pick<SessionMeta, 'star
 }
 
 /**
+ * Each chat's last activity (`lastAccessedAt`, else `createdAt`) as it stood when this
+ * process first sorted the list: the list opens in recent-activity order, then stays put
+ * for the rest of the app run. Chats created later sort by their creation time, so they
+ * land on top.
+ */
+const launchActivity = new Map<string, number>()
+let launchActivityTaken = false
+
+function captureLaunchActivity(sessions: readonly Pick<SessionMetaRecord, 'id' | 'lastAccessedAt'>[]): void {
+  if (launchActivityTaken) return
+  launchActivityTaken = true
+  for (const session of sessions) {
+    if (session.lastAccessedAt !== undefined) launchActivity.set(session.id, session.lastAccessedAt)
+  }
+}
+
+function activityOf(session: Pick<SessionMetaRecord, 'id' | 'createdAt'>): number {
+  return Math.max(launchActivity.get(session.id) ?? 0, session.createdAt)
+}
+
+/** Test hook: forget the launch snapshot so the next sort takes a new one. */
+export function resetSessionLaunchActivityForTests(): void {
+  launchActivity.clear()
+  launchActivityTaken = false
+}
+
+/**
  * Sort session meta records in display order: grouped by `getSessionListGroupRank`
- * (pinned, folders in the given order, unfiled), then by creation time newest
- * first (createdAt descending, sortOrder descending as the tie-break, so rows
- * that predate createdAt keep a stable order). The order is fixed for the life
- * of the app run: opening or using a chat never moves it. Filters out hidden
+ * (pinned, folders in the given order, unfiled), then by last activity at launch, newest
+ * first (sortOrder descending as the tie-break, so rows that predate createdAt keep a
+ * stable order). The order is fixed for the life of the app run: opening or using a chat
+ * never moves it. Filters out hidden
  * sessions. Shared by the renderer SessionMetaStorage, the native SQLite
  * session repository and the list cache, so paginated storage reads and cache
  * patches agree on one order.
@@ -106,19 +133,20 @@ export function sortSessionRecords(
   sessions: SessionMetaRecord[],
   folderIds: readonly string[] = []
 ): SessionMetaRecord[] {
+  captureLaunchActivity(sessions)
   return sessions.filter((s) => !s.hidden).sort((a, b) => compareSessionRecords(a, b, folderIds))
 }
 
-/** Display order of `sortSessionRecords`: group rank, then createdAt descending. */
+/** Display order of `sortSessionRecords`: group rank, then last activity at launch descending. */
 export function compareSessionRecords(
-  a: Pick<SessionMetaRecord, 'starred' | 'folderId' | 'sortOrder' | 'createdAt'>,
-  b: Pick<SessionMetaRecord, 'starred' | 'folderId' | 'sortOrder' | 'createdAt'>,
+  a: Pick<SessionMetaRecord, 'id' | 'starred' | 'folderId' | 'sortOrder' | 'createdAt'>,
+  b: Pick<SessionMetaRecord, 'id' | 'starred' | 'folderId' | 'sortOrder' | 'createdAt'>,
   folderIds: readonly string[]
 ): number {
   const rankDelta = getSessionListGroupRank(a, folderIds) - getSessionListGroupRank(b, folderIds)
   if (rankDelta !== 0) return rankDelta
-  const createdDelta = b.createdAt - a.createdAt
-  if (createdDelta !== 0) return createdDelta
+  const activityDelta = activityOf(b) - activityOf(a)
+  if (activityDelta !== 0) return activityDelta
   return b.sortOrder - a.sortOrder
 }
 
