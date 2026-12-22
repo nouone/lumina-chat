@@ -320,6 +320,8 @@ export async function submitNewUserMessage(
         ...(params.newUserMsg.suppressDesktopAutoRead ? { suppressDesktopAutoRead: true } : {}),
       })
       params.onUserMessageReady?.()
+      // Sending counts as activity for the chat list's time label.
+      void import('./crud').then(({ touchSessionLastUsed }) => touchSessionLastUsed(sessionId))
       // The main-host send skips the renderer path below, which used to start
       // auto-title; start it here (default settle delay lets the rows mirror in).
       void syncSessionAutoTitle(sessionId)

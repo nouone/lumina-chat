@@ -19,6 +19,10 @@ export function startBasicChatRunMirror(): void {
     void applyMirrorEvent(event).catch(() => {})
     // Chat list spinner / unread dot for host-driven runs.
     markMainHostRun(event.sessionId, event.status)
+    // The row's time label shows last activity: a finished run counts as activity.
+    if (event.status !== 'running' && event.status !== 'waiting') {
+      void import('@/stores/session/crud').then(({ touchSessionLastUsed }) => touchSessionLastUsed(event.sessionId))
+    }
     // Auto-title defers while a reply is generating and waits for a settle
     // re-arm; host-driven runs never pass the renderer path that gave it.
     if (event.status !== 'running') void syncSessionAutoTitle(event.sessionId)

@@ -14,7 +14,7 @@ import {
 } from '@tabler/icons-react'
 import clsx from 'clsx'
 import dayjs from 'dayjs'
-import { type MouseEvent, memo, type PointerEvent, useRef, useState } from 'react'
+import { type MouseEvent, memo, type PointerEvent, useRef, useState, useSyncExternalStore } from 'react'
 import { useTranslation } from 'react-i18next'
 import { rendererApplication } from '@/app/renderer-application'
 import { ShortcutKeysChip } from '@/components/Shortcut'
@@ -37,16 +37,58 @@ import { useSidebarContextMenu } from './useSidebarContextMenu'
 
 const ARCHIVED_SESSION_CLEANUP_THRESHOLD = 600
 
-function formatSessionTime(createdAt: number) {
-  const created = dayjs(createdAt)
-  const now = dayjs()
-  if (created.isSame(now, 'day')) {
-    return created.format('HH:mm')
+/** Relative "last activity" label: Now, 5m, 3h, Yesterday, Mon, 12/09, 25/12/09. */
+export function formatSessionTime(at: number, nowMs: number = Date.now()) {
+  const elapsed = Math.max(0, nowMs - at)
+  if (elapsed < 60_000) return 'Now'
+  if (elapsed < 3_600_000) return `${Math.floor(elapsed / 60_000)}m`
+  const then = dayjs(at)
+  const now = dayjs(nowMs)
+  if (then.isSame(now, 'day')) return `${Math.floor(elapsed / 3_600_000)}h`
+  if (then.isSame(now.subtract(1, 'day'), 'day')) return 'Yesterday'
+  if (elapsed < 7 * 86_400_000) return then.format('ddd')
+  if (then.isSame(now, 'year')) return then.format('MM/DD')
+  return then.format('YY/MM/DD')
+}
+
+// One shared minute tick for every row, so relative labels stay current without a timer per row.
+const minuteListeners = new Set<() => void>()
+let minuteNow = Date.now()
+let minuteTimer: ReturnType<typeof setInterval> | undefined
+function subscribeMinute(listener: () => void) {
+  minuteListeners.add(listener)
+  if (!minuteTimer) {
+    minuteTimer = setInterval(() => {
+      minuteNow = Date.now()
+      for (const notify of minuteListeners) notify()
+    }, 60_000)
   }
-  if (created.isSame(now, 'year')) {
-    return created.format('MM/DD')
+  return () => {
+    minuteListeners.delete(listener)
+    if (minuteListeners.size === 0 && minuteTimer) {
+      clearInterval(minuteTimer)
+      minuteTimer = undefined
+    }
   }
-  return created.format('YY/MM/DD')
+}
+function useMinuteNow(): number {
+  return useSyncExternalStore(subscribeMinute, () => minuteNow, () => minuteNow)
+}
+
+function SessionTimeLabel({ at }: { at: number }) {
+  const now = useMinuteNow()
+  // A freshly stamped row shows "Now" before the next tick; Date.now() keeps it honest.
+  const label = formatSessionTime(at, Math.max(now, Date.now()))
+  return (
+    <Text
+      span
+      c={label === 'Now' ? 'var(--chatbox-tint-brand)' : 'chatbox-tertiary'}
+      fz={11}
+      className="shrink-0 tabular-nums group-hover/session-item:hidden"
+    >
+      {label}
+    </Text>
+  )
 }
 
 export interface Props {
@@ -389,14 +431,7 @@ function SessionItem(props: Props) {
       )}
 
       {!renaming && activity === 'idle' && switchShortcutDigit === undefined && (
-        <Text
-          span
-          c="chatbox-tertiary"
-          fz={11}
-          className="shrink-0 tabular-nums group-hover/session-item:hidden"
-        >
-          {formatSessionTime(session.lastAccessedAt ?? session.createdAt)}
-        </Text>
+        <SessionTimeLabel at={session.lastAccessedAt ?? session.createdAt} />
       )}
 
       {/* Conversation cache key: the session id, sent to the engine as
