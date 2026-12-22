@@ -815,6 +815,10 @@ async function setupWorkMode(options: {
   beforeStep?: (index: number) => Promise<void>
   /** Whether the fake model advertises vision (image parts reach the prompt). */
   vision?: boolean
+  /** Global settings beyond the default run budgets (context window, auto-compaction). */
+  globalSettings?: Record<string, unknown>
+  /** Answers summary requests (no tools offered) with this text instead of a scripted step. */
+  summaryText?: string
 }) {
   vi.stubGlobal('indexedDB', new IDBFactory())
   const rows = new IndexedDBSessionRowStore()
@@ -824,8 +828,14 @@ async function setupWorkMode(options: {
   const store = options.beforeService ? options.beforeService(rawStore) : rawStore
   const calls: ModelMessage[][] = []
   const optionsSeen: ChatStreamOptions[] = []
+  const summaryCalls: ModelMessage[][] = []
   let call = 0
   const chatStream = async function* (prompt: ModelMessage[], streamOptions: ChatStreamOptions) {
+    if (options.summaryText !== undefined && !streamOptions.tools) {
+      summaryCalls.push(prompt)
+      yield { type: 'text-delta', id: 'summary', text: options.summaryText } as ModelStreamPart
+      return
+    }
     calls.push(prompt)
     optionsSeen.push(streamOptions)
     const index = call
@@ -838,7 +848,7 @@ async function setupWorkMode(options: {
     model: { chatStream, paint: async () => [], isSupportVision: () => options.vision === true },
     concurrency: 1,
   }))
-  const globalSettings = { runBudgets: { approvalMinutes: 1 } } as unknown as Settings
+  const globalSettings = { runBudgets: { approvalMinutes: 1 }, ...options.globalSettings } as unknown as Settings
   const executeTool = vi.fn(options.executeTool ?? (async () => ({ ok: true })))
   const report = vi.fn()
   const service = new BasicChatRunService(
@@ -879,7 +889,7 @@ async function setupWorkMode(options: {
     },
     null
   )
-  return { service, session, store: rawStore, calls, optionsSeen, executeTool, resolveProvider, report }
+  return { service, session, store: rawStore, calls, optionsSeen, executeTool, resolveProvider, report, summaryCalls }
 }
 
 describe('main-host memory tools and chat-mode toolset (Slice 7l.2)', () => {
@@ -964,6 +974,49 @@ describe('main-host memory tools and chat-mode toolset (Slice 7l.2)', () => {
     await vi.waitFor(async () => expect((await service.read(session.id))?.runs[0].status).toBe('completed'))
     expect(port.addMemoryForScope).toHaveBeenCalledWith({ type: 'global' }, 'Lives in Indiana')
   })
+})
+
+describe('main-host mid-run compaction', () => {
+  it('compacts a long tool loop mid-run on a single-slot provider and keeps going', async () => {
+    const steps = 8
+    const script: ModelStreamPart[][] = [
+      ...Array.from({ length: steps }, (_unused, index) => [
+        toolCallPart(`call-${index}`, 'read_file', { file_path: `part-${index}.txt` }),
+        toolFinish(),
+      ]),
+      [text('All parts read.')],
+    ]
+    const { service, session, store, calls, summaryCalls } = await setupWorkMode({
+      settings: { commandApprovalMode: 'full_access' },
+      // Each tool result is large, so the transcript crosses 40% of an 8K window after a few steps.
+      executeTool: async () => ({ content: 'lorem ipsum dolor sit amet '.repeat(120) }),
+      globalSettings: {
+        autoCompaction: true,
+        compactionThreshold: 0.4,
+        language: 'en',
+        defaultChatModel: selection,
+        providers: { [selection.provider]: { models: [{ modelId: selection.modelId, contextWindow: 8000 }] } },
+      },
+      summaryText: 'Summary of the earlier parts.',
+      script,
+    })
+    await service.send(command(session.id))
+    // The resolver reports concurrency 1: a summary that queued for a second slot would never run.
+    await vi.waitFor(async () => expect((await service.read(session.id))?.runs[0].status).toBe('completed'), {
+      timeout: 15_000,
+    })
+    expect(summaryCalls.length).toBeGreaterThan(0)
+    expect(calls).toHaveLength(steps + 1)
+    // After compaction the request carries the summary in place of the earliest tool rounds.
+    const last = JSON.stringify(calls[calls.length - 1])
+    expect(last).toContain('Summary of the earlier parts.')
+    expect(last).not.toContain('part-0.txt')
+    expect(last).toContain(`part-${steps - 1}.txt`)
+    // The generating reply was split at the compaction point and the run finished below it.
+    const read = await store.read(session.id)
+    expect(read?.messages.some((message) => message.finishReason === 'compacted')).toBe(true)
+    expect(read?.session.runs[0].reply.generating).toBe(false)
+  }, 30_000)
 })
 
 describe('main-host tool-loop steering', () => {

@@ -661,6 +661,8 @@ export class BasicChatRunService {
   // generation to check at its next safe chunk boundary. A restart has no
   // running generation, so the entry simply delivers in order.
   private readonly steerSignals = new Set<string>()
+  /** Sessions whose running reply is compacting mid-run, with the provider whose slot the reply holds. */
+  private readonly midRunCompactionProviders = new Map<string, string>()
 
   private emitJudge(review: BasicChatJudgeReview | undefined): void {
     if (review) this.mirrorJudge?.({ sessionId: review.sessionId, review })
@@ -3435,7 +3437,9 @@ export class BasicChatRunService {
   async auxiliary(
     raw: unknown,
     abortSignal?: AbortSignal,
-    onTextDelta?: (delta: string) => void
+    onTextDelta?: (delta: string) => void,
+    /** Runs inside a slot the caller already holds (a mid-run summary on the run's own provider). */
+    options: { ownSlot?: boolean } = {}
   ): Promise<BasicChatAuxiliaryResult> {
     const command = auxiliaryCommandSchema.parse(raw)
     const auxStartedAt = Date.now()
@@ -3455,15 +3459,17 @@ export class BasicChatRunService {
       if (handle?.status().state === 'queued') handle.cancel()
     }
     try {
+      const queuedAt = Date.now()
+      if (!options.ownSlot) {
       this.scheduler.registerProvider(selection.provider, { concurrency: provider.concurrency })
-      handle = this.scheduler.enqueue({
+      const queued = this.scheduler.enqueue({
         priority: auxiliaryPriority[command.purpose],
         providerId: selection.provider,
         model: selection.modelId,
         sessionKey: `auxiliary-${operationId}`,
       })
+      handle = queued
       controller.signal.addEventListener('abort', cancelQueued, { once: true })
-      const queuedAt = Date.now()
       const queuedTrace = setTimeout(() => {
         const status = handle?.status()
         traceStep('[aux] still queued', {
@@ -3475,9 +3481,10 @@ export class BasicChatRunService {
         })
       }, 15_000)
       try {
-        await handle.whenRunning()
+        await queued.whenRunning()
       } finally {
         clearTimeout(queuedTrace)
+      }
       }
       const queuedMs = Date.now() - queuedAt
       controller.signal.throwIfAborted()
@@ -4138,13 +4145,17 @@ export class BasicChatRunService {
         }
       }
       let progress = ''
+      // A mid-run summary on the running reply's provider uses the run's slot: queueing for
+      // another would wait on the run itself, forever on a single-slot provider.
+      const ownSlot = this.midRunCompactionProviders.get(input.sessionId) === selection.provider
       const result = await this.auxiliary(
         { purpose: 'summary', sessionId: input.sessionId, selection, messages },
         input.abortSignal,
         (delta) => {
           progress += delta
           input.onStreamUpdate?.(progress)
-        }
+        },
+        { ownSlot }
       )
       if (this.reservation) {
         const usage = result.usage
@@ -4395,13 +4406,18 @@ export class BasicChatRunService {
                 // Planning reads persisted ancestry: publish the retained round first.
                 await this.store.checkpoint(session.id, run)
                 if (signal.aborted) return { status: 'cancelled' }
-                const result = await this.compact({
-                  sessionId: session.id,
-                  kind: 'generation',
-                  targetMessageId: request.targetMessageId,
-                  retainedToolCallId: request.retainedToolCallId,
-                })
-                return result.status === 'queued' ? { status: 'skipped', reason: 'busy' } : result
+                this.midRunCompactionProviders.set(session.id, session.selection.provider)
+                try {
+                  const result = await this.compact({
+                    sessionId: session.id,
+                    kind: 'generation',
+                    targetMessageId: request.targetMessageId,
+                    retainedToolCallId: request.retainedToolCallId,
+                  })
+                  return result.status === 'queued' ? { status: 'skipped', reason: 'busy' } : result
+                } finally {
+                  this.midRunCompactionProviders.delete(session.id)
+                }
               },
               onFailure: (error) => {
                 traceStep('[compaction] mid-run failed; keeping the last valid context', {
