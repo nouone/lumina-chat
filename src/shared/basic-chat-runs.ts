@@ -97,6 +97,7 @@ export interface BasicChatRun {
 export interface BasicChatSession {
   id: string
   selection: BasicChatSelection
+  folderId?: string
   /** Copilot this session was started from, when any; drives its memory defaults. */
   copilotId?: string
   runs: BasicChatRun[]

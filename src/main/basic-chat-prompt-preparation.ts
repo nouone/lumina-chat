@@ -37,7 +37,7 @@ export interface BasicChatMemoryState {
 }
 
 export interface BasicChatPromptPreparationInput {
-  session: { id: string; copilotId?: string }
+  session: { id: string; folderId?: string; copilotId?: string }
   /** Authoritative session settings (working directories, frozen snapshot, provider options). */
   settings: SessionSettings
   /** Full active-path conversation, ending with the message being prepared. */
@@ -57,6 +57,7 @@ export interface BasicChatPromptPreparationInput {
 }
 
 export interface BasicChatPromptPreparation {
+  conversationPrompt?: string
   promptContextSnapshot?: SessionPromptContextSnapshot
   memoryScope: MemoryScope
   memoryEnabled: boolean

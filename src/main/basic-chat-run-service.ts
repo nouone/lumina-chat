@@ -103,6 +103,7 @@ import {
   type BasicChatApprovalOptions,
   type BasicChatToolExecutionInput,
 } from './basic-chat-approval'
+import { applyConversationPrompt } from '@shared/prompts/project-prompt'
 import type { BasicChatPromptPreparation, BasicChatPromptPreparationInput } from './basic-chat-prompt-preparation'
 import { UNCLASSIFIED_REMOTE_TOOL_DENY_REASON } from '@shared/tool-policy'
 import { ptcOutcomeModelResult } from '@shared/ptc/contract'
@@ -348,6 +349,29 @@ const STEP_FIRST_CHUNK_TIMEOUT_MS = 90_000
 const CHECKPOINT_INTERVAL_MS = 2_000
 /** How often the in-progress reply is pushed to the window (display only). */
 const REPLY_STREAM_INTERVAL_MS = 150
+/**
+ * Thinking-only frames are pushed at this cadence. Reasoning renders as plain
+ * pre-wrapped text (no markdown parse), so the frame is cheap and does not need
+ * the answer-text throttle; this keeps the reasoning trail at the pre-main-host
+ * streaming speed.
+ */
+const THINKING_STREAM_INTERVAL_MS = 50
+
+/** Total characters of answer text (reasoning parts excluded) in a part list. */
+function answerTextChars(parts: MessageContentParts): number {
+  let chars = 0
+  for (const part of parts) if (part.type === 'text') chars += part.text.length
+  return chars
+}
+
+/**
+ * Frame cadence for the next push: the fast thinking cadence while the step is
+ * only reasoning, the base cadence once answer text has grown (the window
+ * re-parses the answer text; `from` still makes each frame carry only the new tail).
+ */
+export function replyStreamIntervalMs(answerTextGrew: boolean): number {
+  return answerTextGrew ? REPLY_STREAM_INTERVAL_MS : THINKING_STREAM_INTERVAL_MS
+}
 
 function createReplyStream(
   send: ((event: BasicChatReplyStreamEvent) => void) | undefined,
@@ -358,16 +382,23 @@ function createReplyStream(
 ) {
   let timer: ReturnType<typeof setTimeout> | undefined
   let last = 0
+  // Seeded from the step's starting parts so a continued step's first frame is
+  // judged on its own growth, not on text carried over from an earlier step.
+  let lastTextChars = answerTextChars(read().parts)
+  let nextDelay = replyStreamIntervalMs(false)
   const emit = () => {
     timer = undefined
     last = Date.now()
     const { parts, status } = read()
     send?.({ sessionId, messageId, from, parts: parts.slice(from), status })
+    const textChars = answerTextChars(parts)
+    nextDelay = replyStreamIntervalMs(textChars > lastTextChars)
+    lastTextChars = textChars
   }
   return {
     push() {
       if (!send || timer) return
-      timer = setTimeout(emit, Math.max(0, REPLY_STREAM_INTERVAL_MS - (Date.now() - last)))
+      timer = setTimeout(emit, Math.max(0, nextDelay - (Date.now() - last)))
     },
     close() {
       if (timer) clearTimeout(timer)
@@ -543,6 +574,7 @@ interface ActiveJudgeReviewControl {
   pausedResolvers: Array<() => void>
   gateResolvers: Array<(decision: 'continue' | 'stop') => void>
   executionIds: Set<string>
+  correctionActive?: boolean
 }
 
 export class BasicChatRunService {
@@ -787,12 +819,79 @@ export class BasicChatRunService {
     try {
       const selection = resolveJudgeSelection(settings)
       if (!selection.provider || !selection.modelId) throw new Error('Judge model is not configured.')
+      const judgeProviderId = selection.provider
+      const judgeModelId = selection.modelId
       const sessionProvider = settings.provider ? await this.resolveProvider({ provider: settings.provider, modelId: settings.modelId ?? '' }) : undefined
       const judgeProvider = await this.resolveProvider({ provider: selection.provider, modelId: selection.modelId })
       this.scheduler.registerProvider(selection.provider, { concurrency: judgeProvider.concurrency })
-      slot = this.scheduler.enqueue({ priority: 'judge', providerId: selection.provider, model: selection.modelId })
-      await slot.whenRunning()
-      if (controller.signal.aborted) throw new DOMException('The operation was aborted.', 'AbortError')
+      const acquireJudgeSlot = async () => {
+        controller.signal.throwIfAborted()
+        const queued = this.scheduler.enqueue({ priority: 'judge', providerId: judgeProviderId, model: judgeModelId })
+        slot = queued
+        const cancel = () => queued.cancel()
+        controller.signal.addEventListener('abort', cancel, { once: true })
+        try {
+          await queued.whenRunning()
+          controller.signal.throwIfAborted()
+        } finally {
+          controller.signal.removeEventListener('abort', cancel)
+        }
+      }
+      await acquireJudgeSlot()
+      // Every correction is admitted as an ordinary turn, using the existing
+      // workspace permissions, prompt preparation, scheduler and tool ledger.
+      let correctionAnchor = reply.id
+      const runCorrection = async (instruction: string) => {
+        slot?.markTerminated()
+        slot = undefined
+        control.correctionActive = true
+        try {
+          const corrected = await withSessionGenerationLock(sessionId, async () => {
+            controller.signal.throwIfAborted()
+            const current = await this.store.read(sessionId)
+            if (!current || current.messages.at(-1)?.id !== correctionAnchor ||
+                current.messages.some((message) => message.generating) ||
+                await this.hasPendingApproval(sessionId)) {
+              throw new Error('Correction blocked: the conversation changed or another turn needs attention.')
+            }
+            if (settings.agentMode?.value === 'on' &&
+                !(await this.mainHostToolsFor(current.settings, sessionId))) {
+              throw new Error('Correction blocked: the managed Executor tools are unavailable.')
+            }
+            let admitted: BasicChatRun | undefined
+            const cancel = () => {
+              if (admitted) this.cancel(admitted.id)
+            }
+            controller.signal.addEventListener('abort', cancel, { once: true })
+            try {
+              const outcome = await this.admitSend(commandSchema.parse({
+                sessionId, commandId: randomUUID(), text: instruction, suppressDesktopAutoRead: true,
+              }), (run) => {
+                admitted = run
+                if (controller.signal.aborted) cancel()
+              })
+              controller.signal.throwIfAborted()
+              if (outcome || !admitted) throw new Error('Correction was not admitted as a managed run.')
+              const saved = (await this.store.read(sessionId))?.session.runs.find((run) => run.id === admitted?.id)
+              if (saved?.status === 'waiting') {
+                throw new Error('Correction is waiting for a normal tool approval. Resolve it in the chat before reviewing again.')
+              }
+              if (!saved || saved.status !== 'completed' || saved.reply.error) {
+                throw new Error('Correction did not complete successfully.')
+              }
+              return saved.reply
+            } finally {
+              controller.signal.removeEventListener('abort', cancel)
+            }
+          })
+          correctionAnchor = corrected.id
+          await acquireJudgeSlot()
+          return { text: getMessageText(corrected, true, false), usage: corrected.usage,
+            timing: { wallMs: corrected.generationDuration } }
+        } finally {
+          control.correctionActive = false
+        }
+      }
       const reasoning = resolveMainJudgeReasoning(settings, this.readGlobalSettings?.(), selection.provider, selection.modelId)
       const judgeTools = this.approvals?.ptc
         ? (await import('./judge-tools')).buildMainJudgeToolset({
@@ -810,6 +909,10 @@ export class BasicChatRunService {
       const languageName = languageNameMap[languageCode] ?? 'English'
       const gate = mode === 'supervised'
         ? async (_cycle: number, issues: string[]): Promise<'continue' | 'stop'> => {
+            // Do not occupy an inference slot while awaiting a human decision.
+            slot?.markTerminated()
+            slot = undefined
+            const decisionPromise = new Promise<'continue' | 'stop'>((resolve) => control.gateResolvers.push(resolve))
             await persist({ status: 'awaiting_approval', issues })
             const waitForResume = async () => {
               while (control.paused && !controller.signal.aborted) {
@@ -818,7 +921,7 @@ export class BasicChatRunService {
             }
             await waitForResume()
             if (controller.signal.aborted) return 'stop'
-            const decision = await new Promise<'continue' | 'stop'>((resolve) => control.gateResolvers.push(resolve))
+            const decision = await decisionPromise
             await waitForResume()
             if (controller.signal.aborted) return 'stop'
             await persist({ status: 'running' })
@@ -834,6 +937,7 @@ export class BasicChatRunService {
         },
         ports: {
           executor: sessionProvider?.model as unknown as ModelInterface,
+          runCorrection,
           judge: judgeProvider.model as unknown as ModelInterface,
           ...(judgeTools ? { judgeTools } : {}),
           ...(reasoning.providerOptions ? { judgeProviderOptions: reasoning.providerOptions } : {}),
@@ -893,7 +997,7 @@ export class BasicChatRunService {
   async judgeAnswer(raw: unknown): Promise<BasicChatJudgeAnswerOutcome> {
     const command = judgeAnswerSchema.parse(raw)
     const { sessionId, reviewId, action } = command
-    return await withSessionGenerationLock(sessionId, async () => {
+    const answer = async (): Promise<BasicChatJudgeAnswerOutcome> => {
       const review = (await this.store.readJudgeReviews?.(sessionId))?.find((r) => r.reviewId === reviewId)
       if (!review) return { status: 'not-found' }
       const control = this.judgeControls.get(reviewId)
@@ -966,7 +1070,12 @@ export class BasicChatRunService {
         default:
           return { status: 'conflict', review, reason: 'Unknown review action.' }
       }
-    })
+    }
+    // The managed correction owns the generation lock; cancellation must be
+    // able to signal it without waiting for the turn to finish.
+    const active = this.judgeControls.get(reviewId)
+    if (action === 'cancel' && active?.sessionId === sessionId && active.correctionActive) return await answer()
+    return await withSessionGenerationLock(sessionId, answer)
   }
 
   /** Main-host auto-review admission evaluated from durable state; no model judgment. */
@@ -2774,10 +2883,9 @@ export class BasicChatRunService {
     }
     const history = read.messages.filter((message) => message.id !== replyMessageId)
     const provider = await this.resolveProvider(read.session.selection)
-    const prompt: ModelMessage[] = this.historyPrompt(history, provider.model.isSupportVision?.() ?? false)
     const preparation = this.preparePrompt
       ? await this.preparePrompt({
-          session: { id: sessionId, ...(read.session.copilotId ? { copilotId: read.session.copilotId } : {}) },
+          session: { id: sessionId, folderId: read.session.folderId, ...(read.session.copilotId ? { copilotId: read.session.copilotId } : {}) },
           settings,
           messages: history,
           targetMsgIx: Math.max(0, history.length - 1),
@@ -2785,6 +2893,10 @@ export class BasicChatRunService {
           persist: () => {},
         })
       : undefined
+    const prompt = this.historyPrompt(
+      applyConversationPrompt(history, preparation?.conversationPrompt, read.session.copilotId),
+      provider.model.isSupportVision?.() ?? false
+    )
     if (preparation?.instructions) prompt.unshift({ role: 'system', content: preparation.instructions })
     prompt.push(...this.mainHostResumeMessages(reply.contentParts))
     await this.updateReplyMessage(sessionId, replyMessageId, (current) => ({
@@ -3098,7 +3210,7 @@ export class BasicChatRunService {
       let pendingSnapshot: SessionPromptContextSnapshot | undefined
       const preparation = this.preparePrompt
         ? await this.preparePrompt({
-            session: { id: session.id, copilotId: session.copilotId },
+            session: { id: session.id, copilotId: session.copilotId, ...(session.folderId ? { folderId: session.folderId } : {}) },
             settings: settings ?? {},
             messages: [...messages, run.user],
             targetMsgIx: messages.length,
@@ -3109,7 +3221,7 @@ export class BasicChatRunService {
           })
         : undefined
       const vision = provider.model.isSupportVision?.() ?? false
-      const prompt: ModelMessage[] = this.historyPrompt(messages, vision)
+      const prompt: ModelMessage[] = this.historyPrompt(applyConversationPrompt(messages, preparation?.conversationPrompt, session.copilotId), vision)
       prompt.push({
         role: 'user',
         content: this.userPromptContent(command.text, command.image ? [{ type: 'image', storageKey: imageDataUrl(command.image) }] : [], vision),

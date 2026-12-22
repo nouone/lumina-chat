@@ -245,6 +245,10 @@ export const TestId = {
     addPrompt: 'settings-add-prompt',
     theme: 'settings-theme',
     defaultPrompt: 'settings-default-prompt',
+    /** Chooses which project the system-prompt text box is editing. */
+    promptProject: 'settings-prompt-project',
+    /** The text box while it edits the selected project's own prompt. */
+    projectPrompt: 'settings-project-prompt',
     temperature: 'settings-temperature',
     topP: 'settings-top-p',
     maxContext: 'settings-max-context',

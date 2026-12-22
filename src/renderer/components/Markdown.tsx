@@ -72,6 +72,7 @@ import { SandboxFileLink } from './message-parts/SandboxFileLink'
 import { parseSandboxLinkHref } from './message-parts/sandbox-link'
 import { type StreamingTextSegment, useStreamingTextSegments, wrapStreamingSegmentsInHast } from './streaming-text-fade'
 import { rehypeTranscriptBlocks } from './chat/transcript-markdown-blocks'
+import { splitStreamingMarkdown, type StreamingMarkdownChunk } from './streaming-markdown-chunks'
 import './shiki-code.css'
 
 const CODE_BLOCK_COLLAPSE_LINE_THRESHOLD = 7
@@ -122,6 +123,130 @@ function rehypeWrapStreamingSegments(options: StreamingTextSegment[]) {
   }
 }
 
+const NO_STREAMING_SEGMENTS: StreamingTextSegment[] = []
+
+interface MarkdownChunkOptions {
+  sessionId?: string
+  enableLaTeXRendering: boolean
+  enableMermaidRendering: boolean
+  hiddenCodeActions?: boolean
+  hiddenCodeCopyButton?: boolean
+  forceColorScheme?: 'light' | 'dark'
+  onCodeCopy?: () => void
+  onPreviewWebpage?: () => void
+}
+
+/**
+ * One parsed Markdown block group. While a reply streams, a finished chunk keeps
+ * the same source and options, so memo keeps its parsed tree and only the live
+ * tail is re-parsed on each frame.
+ */
+const MarkdownChunk = memo(function MarkdownChunk(props: {
+  source: string
+  sourceId: string
+  offsetBase: number
+  idBase: string
+  generating: boolean
+  options: MarkdownChunkOptions
+  streamingSegments: StreamingTextSegment[]
+}) {
+  const { source, sourceId, offsetBase, idBase, generating, options, streamingSegments } = props
+  const {
+    sessionId,
+    enableLaTeXRendering,
+    enableMermaidRendering,
+    hiddenCodeActions,
+    hiddenCodeCopyButton,
+    forceColorScheme,
+    onCodeCopy,
+    onPreviewWebpage,
+  } = options
+  const remarkPlugins = useMemo<RemarkPlugins>(
+    () => [...messageRemarkPlugins(enableLaTeXRendering), [remarkAddCodeIndex, { generating }]],
+    [enableLaTeXRendering, generating]
+  )
+  const rehypePlugins = useMemo<RehypePlugins>(() => {
+    const plugins: RehypePlugins = [rehypeKatex]
+    if (streamingSegments.length > 0) plugins.push([rehypeWrapStreamingSegments, streamingSegments])
+    plugins.push([rehypeTranscriptBlocks, { sourceId, offsetBase }])
+    return plugins
+  }, [streamingSegments, sourceId, offsetBase])
+  const components = useMemo<ComponentProps<typeof ReactMarkdown>['components']>(
+    () => ({
+      // biome-ignore lint/suspicious/noExplicitAny: react-markdown code component props are loosely typed
+      code: (props: any) => {
+        const codeIndex = typeof props['data-code-index'] === 'number' ? props['data-code-index'] : -1
+        return (
+          <CodeRenderer
+            {...props}
+            uniqueId={`${idBase}-code-${codeIndex}`}
+            wrapStateId={`${idBase}-code-${codeIndex}`}
+            sessionId={sessionId}
+            hiddenCodeActions={hiddenCodeActions}
+            hiddenCodeCopyButton={hiddenCodeCopyButton}
+            enableMermaidRendering={enableMermaidRendering}
+            generating={generating && Boolean(props['data-code-generating'])}
+            forceColorScheme={forceColorScheme}
+            onCodeCopy={onCodeCopy}
+            onPreviewWebpage={onPreviewWebpage}
+          />
+        )
+      },
+      a: ({ node, href, children: linkChildren, ...props }) => {
+        // Models sometimes hand-write sandbox "download links" (sandbox:/mnt/data/...)
+        // instead of calling create_download. Those hrefs are dead — render a file
+        // chip that rescues the file from the session sandbox instead.
+        const sandboxTarget = parseSandboxLinkHref(href)
+        if (sandboxTarget) {
+          return (
+            <SandboxFileLink target={sandboxTarget} sessionId={sessionId}>
+              {linkChildren}
+            </SandboxFileLink>
+          )
+        }
+        return (
+          <a
+            {...props}
+            href={href}
+            target="_blank"
+            rel="noreferrer"
+            onClick={(e) => {
+              e.stopPropagation()
+            }}
+          >
+            {linkChildren}
+          </a>
+        )
+      },
+      img: ({ node, ...props }) => <MarkdownImage {...props} />,
+    }),
+    [
+      idBase,
+      sessionId,
+      hiddenCodeActions,
+      hiddenCodeCopyButton,
+      enableMermaidRendering,
+      generating,
+      forceColorScheme,
+      onCodeCopy,
+      onPreviewWebpage,
+    ]
+  )
+
+  return (
+    <MessageMarkdown
+      remarkPlugins={remarkPlugins}
+      rehypePlugins={rehypePlugins}
+      // react-markdown's default defaultUrlTransform will incorrectly encode query parameters in URLs (e.g. & becomes &amp;)
+      // Use sanitizeUrl here to avoid that and to prevent XSS attacks
+      urlTransform={(url) => sanitizeUrl(url)}
+      components={components}
+    >
+      {source}
+    </MessageMarkdown>
+  )
+})
+
 function Markdown(props: {
   children: string
   uniqueId?: string
@@ -152,96 +277,61 @@ function Markdown(props: {
   } = props
 
   const fallbackId = useId()
+  const sourceId = uniqueId ?? fallbackId
   const processedChildren = useMemo(
     () => (enableLaTeXRendering ? latex.processLaTeX(children) : children),
     [children, enableLaTeXRendering]
   )
-  const remarkPlugins = useMemo<RemarkPlugins>(
-    () => [...messageRemarkPlugins(enableLaTeXRendering), [remarkAddCodeIndex, { generating }]],
-    [enableLaTeXRendering, generating]
+  // A live reply re-parses on every push; freezing finished block groups keeps
+  // that work proportional to the tail instead of the whole reply.
+  const chunks = useMemo(
+    () => (generating ? splitStreamingMarkdown(processedChildren) : [{ start: 0, text: processedChildren }]),
+    [generating, processedChildren]
   )
-  const streamingSegments = useStreamingTextSegments(processedChildren, generating, uniqueId)
-  const rehypePlugins = useMemo<RehypePlugins>(() => {
-    const plugins: RehypePlugins = [rehypeKatex]
-    if (streamingSegments.length > 0) plugins.push([rehypeWrapStreamingSegments, streamingSegments])
-    plugins.push([rehypeTranscriptBlocks, { sourceId: uniqueId ?? fallbackId }])
-    return plugins
-  }, [streamingSegments, uniqueId, fallbackId])
+  const tail = chunks[chunks.length - 1]
+  const tailSegments = useStreamingTextSegments(tail.text, generating, uniqueId)
+  const options = useMemo<MarkdownChunkOptions>(
+    () => ({
+      sessionId,
+      enableLaTeXRendering,
+      enableMermaidRendering,
+      hiddenCodeActions,
+      hiddenCodeCopyButton,
+      forceColorScheme,
+      onCodeCopy,
+      onPreviewWebpage,
+    }),
+    [
+      sessionId,
+      enableLaTeXRendering,
+      enableMermaidRendering,
+      hiddenCodeActions,
+      hiddenCodeCopyButton,
+      forceColorScheme,
+      onCodeCopy,
+      onPreviewWebpage,
+    ]
+  )
 
   return (
     <ImageViewer>
-      <MessageMarkdown
-        className={`break-words [overflow-wrap:anywhere] ${className || ''}`}
-        remarkPlugins={remarkPlugins}
-        rehypePlugins={rehypePlugins}
-        // react-markdown's default defaultUrlTransform will incorrectly encode query parameters in URLs (e.g. & becomes &amp;)
-        // Use sanitizeUrl here to avoid that and to prevent XSS attacks
-        urlTransform={(url) => sanitizeUrl(url)}
-        components={useMemo(
-          () => ({
-            // biome-ignore lint/suspicious/noExplicitAny: react-markdown code component props are loosely typed
-            code: (props: any) => {
-              const codeIndex = typeof props['data-code-index'] === 'number' ? props['data-code-index'] : -1
-              return (
-                <CodeRenderer
-                  {...props}
-                  uniqueId={uniqueId ? `${uniqueId}-code-${codeIndex}` : undefined}
-                  wrapStateId={`${uniqueId || fallbackId}-code-${codeIndex}`}
-                  sessionId={sessionId}
-                  hiddenCodeActions={hiddenCodeActions}
-                  hiddenCodeCopyButton={hiddenCodeCopyButton}
-                  enableMermaidRendering={enableMermaidRendering}
-                  generating={generating && Boolean(props['data-code-generating'])}
-                  forceColorScheme={forceColorScheme}
-                  onCodeCopy={onCodeCopy}
-                  onPreviewWebpage={onPreviewWebpage}
-                />
-              )
-            },
-            a: ({ node, href, children: linkChildren, ...props }) => {
-              // Models sometimes hand-write sandbox "download links" (sandbox:/mnt/data/...)
-              // instead of calling create_download. Those hrefs are dead — render a file
-              // chip that rescues the file from the session sandbox instead.
-              const sandboxTarget = parseSandboxLinkHref(href)
-              if (sandboxTarget) {
-                return (
-                  <SandboxFileLink target={sandboxTarget} sessionId={sessionId}>
-                    {linkChildren}
-                  </SandboxFileLink>
-                )
-              }
-              return (
-                <a
-                  {...props}
-                  href={href}
-                  target="_blank"
-                  rel="noreferrer"
-                  onClick={(e) => {
-                    e.stopPropagation()
-                  }}
-                >
-                  {linkChildren}
-                </a>
-              )
-            },
-            img: ({ node, ...props }) => <MarkdownImage {...props} />,
-          }),
-          [
-            uniqueId,
-            fallbackId,
-            sessionId,
-            hiddenCodeActions,
-            hiddenCodeCopyButton,
-            enableMermaidRendering,
-            generating,
-            forceColorScheme,
-            onCodeCopy,
-            onPreviewWebpage,
-          ]
-        )}
-      >
-        {processedChildren}
-      </MessageMarkdown>
+      {/* One wrapper, so the message stylesheet's sibling selectors and the
+          image gallery still span every chunk, exactly as for a single parse. */}
+      <div className={`wao-message-markdown break-words [overflow-wrap:anywhere] ${className || ''}`}>
+        {chunks.map((chunk, index) => (
+          <MarkdownChunk
+            key={chunk.start}
+            source={chunk.text}
+            sourceId={sourceId}
+            offsetBase={chunk.start}
+            idBase={chunk.start === 0 ? sourceId : `${sourceId}-c${chunk.start}`}
+            // A completed chunk ends outside any fence, so it has no streaming block.
+            generating={index === chunks.length - 1 ? Boolean(generating) : false}
+            options={options}
+            streamingSegments={index === chunks.length - 1 ? tailSegments : NO_STREAMING_SEGMENTS}
+          />
+        ))}
+      </div>
     </ImageViewer>
   )
 }

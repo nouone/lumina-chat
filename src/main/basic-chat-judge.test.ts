@@ -1,7 +1,7 @@
 // Slice 7h pass 3: service-owned Judge review lifecycle on the fake provider seam.
 import 'fake-indexeddb/auto'
 import { randomUUID } from 'node:crypto'
-import { mkdtempSync } from 'node:fs'
+import { mkdtempSync, readFileSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { SessionEventBus } from '@chatbox/core/application/session'
@@ -60,6 +60,7 @@ interface HarnessOptions {
   store?: BasicChatStorage
   judgeScript?: Step[]
   executorScript?: Step[]
+  executeTool?: (input: import('./basic-chat-approval').BasicChatToolExecutionInput) => Promise<unknown>
   judgeWorker?: boolean
   judgeResponse?: string
 }
@@ -128,6 +129,7 @@ function createHarness(options: HarnessOptions = {}) {
     undefined,
     {
       readSafetyLists: safety,
+      executeTool: options.executeTool,
     }
   )
   return { service, store, judgeCalls, executorCalls, resolveProvider }
@@ -236,6 +238,72 @@ describe('service-owned Judge review lifecycle (7h pass 3)', () => {
     const late = await service.judgeAnswer({ sessionId, reviewId: final!.reviewId, action: 'approve', clientId: 'client-b' })
     expect(late.status).toBe('conflict')
     expect(harness.judgeCalls).toHaveLength(2)
+  }, 20_000)
+
+  it('approved work-mode correction uses managed tools and persisted results before re-review', async () => {
+    const store = createStore()
+    const sessionId = await createSessionWithJudge(store)
+    await store.updateSessionSettings!(sessionId, {
+      agentMode: { value: 'on', locked: false, lockReason: null },
+      commandApprovalMode: 'smart',
+    }, null)
+    const original = await seedSettledReply(store, sessionId)
+    const fixture = path.join(workspace, `correction-${randomUUID()}.txt`)
+    writeFileSync(fixture, 'before')
+    const executeTool = vi.fn(async (input: import('./basic-chat-approval').BasicChatToolExecutionInput) => {
+      expect(input.toolName).toBe('write_file')
+      expect(input.args.file_path).toBe(path.basename(fixture))
+      writeFileSync(fixture, String(input.args.content))
+      return { success: true }
+    })
+    const harness = createHarness({
+      store, executeTool,
+      executorScript: [
+        [toolCallPart('correction-write', 'write_file', { file_path: path.basename(fixture), content: 'after' }), toolFinish()],
+        [textPart('Corrected work product.'), finishPart()],
+      ],
+      judgeScript: [[textPart(needsCorrection), finishPart()], [textPart(unverified), finishPart()]],
+    })
+    const started = await harness.service.judgeStart({ sessionId, replyMessageId: original.reply.id })
+    if (started.status !== 'started') throw new Error('expected start')
+    await vi.waitFor(async () => expect((await harness.service.judgeRead({ sessionId }))[0]?.status).toBe('awaiting_approval'))
+    expect(executeTool).not.toHaveBeenCalled()
+    expect(readFileSync(fixture, 'utf8')).toBe('before')
+    expect((await harness.service.judgeAnswer({ sessionId, reviewId: started.review.reviewId, action: 'approve', clientId: 'correction-test' })).status).toBe('ok')
+    await vi.waitFor(async () => expect((await harness.service.judgeRead({ sessionId }))[0]?.status).toBe('unverified'))
+    expect(executeTool).toHaveBeenCalledOnce()
+    expect(executeTool).toHaveBeenCalledWith(expect.objectContaining({ toolName: 'write_file', sessionId }))
+    expect(readFileSync(fixture, 'utf8')).toBe('after')
+    expect(harness.executorCalls).toHaveLength(2)
+    expect(JSON.stringify(harness.executorCalls[0])).toContain('Major: fix it')
+    const saved = await store.read(sessionId)
+    expect(saved?.session.runs).toHaveLength(2)
+    expect(saved?.session.runs.at(-1)?.status).toBe('completed')
+    expect(JSON.stringify(harness.judgeCalls[1])).toContain('Corrected work product.')
+  }, 20_000)
+
+  it('review approval does not approve a later restricted Executor command', async () => {
+    const store = createStore()
+    const sessionId = await createSessionWithJudge(store)
+    await store.updateSessionSettings!(sessionId, {
+      agentMode: { value: 'on', locked: false, lockReason: null },
+      commandApprovalMode: 'smart',
+    }, null)
+    const original = await seedSettledReply(store, sessionId)
+    const executeTool = vi.fn(async () => ({ success: true }))
+    const harness = createHarness({
+      store, executeTool,
+      executorScript: [[toolCallPart('restricted-correction', 'run_command', { command: 'git commit -m correction' }), toolFinish()]],
+      judgeScript: [[textPart(needsCorrection), finishPart()]],
+    })
+    const started = await harness.service.judgeStart({ sessionId, replyMessageId: original.reply.id })
+    if (started.status !== 'started') throw new Error('expected start')
+    await vi.waitFor(async () => expect((await harness.service.judgeRead({ sessionId }))[0]?.status).toBe('awaiting_approval'))
+    expect((await harness.service.judgeAnswer({ sessionId, reviewId: started.review.reviewId, action: 'approve', clientId: 'correction-test' })).status).toBe('ok')
+    await vi.waitFor(async () => expect((await harness.service.judgeRead({ sessionId }))[0]?.status).toBe('judge_error'))
+    expect(executeTool).not.toHaveBeenCalled()
+    expect((await store.readApprovalRequests?.(sessionId))?.some((approval) => approval.status === 'pending')).toBe(true)
+    expect(harness.judgeCalls).toHaveLength(1)
   }, 20_000)
 
   it('reject stops the review at the gate without an executor correction', async () => {

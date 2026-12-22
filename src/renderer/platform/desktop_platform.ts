@@ -227,10 +227,26 @@ export default class DesktopPlatform implements Platform {
    * the very values the UI wrote.
    */
   private needStoreInFile(key: string): boolean {
-    return key === 'configs' || key === 'configVersion' || isMainOwnedMemoryKey(key)
+    return key === 'configs' || key === 'configVersion' || key === 'session-folders' || isMainOwnedMemoryKey(key)
+  }
+
+  // The main-host generation path must read the same durable folder records.
+  // Promote the old IndexedDB value once, without overwriting a main-store value.
+  private folderMigration?: Promise<unknown>
+  private ensureMainFolders(): Promise<unknown> {
+    this.folderMigration ??= (async () => {
+      const current = await this.ipc.invoke('getStoreValue', 'session-folders')
+      if (current != null) return current
+      const legacy = await store.getItem<string>('session-folders')
+      const folders = legacy ? JSON.parse(legacy) : []
+      await this.ipc.invoke('setStoreValue', 'session-folders', JSON.stringify(folders))
+      return folders
+    })().catch((error) => { this.folderMigration = undefined; throw error })
+    return this.folderMigration
   }
 
   public async setStoreValue(key: string, value: any) {
+    if (key === 'session-folders') await this.ensureMainFolders()
     if (key === 'settings') return this.replaceStoredSettings({ operation: 'replace', settings: value })
     if (this.nativeSessions && key.startsWith('session:')) {
       if (value?.id !== key.slice(8)) throw new Error('Session record identity mismatch')
@@ -252,6 +268,7 @@ export default class DesktopPlatform implements Platform {
     }
   }
   public async getStoreValue(key: string) {
+    if (key === 'session-folders') await this.ensureMainFolders()
     if (key === 'settings') {
       const snapshot = await this.desktopSettings.read()
       return snapshot.status === 'missing' ? null : snapshot.settings
@@ -271,6 +288,7 @@ export default class DesktopPlatform implements Platform {
     }
   }
   public async delStoreValue(key: string) {
+    if (key === 'session-folders') return this.setStoreValue(key, [])
     if (key === 'settings') return this.replaceStoredSettings({ operation: 'reset' })
     if (this.nativeSessions && key.startsWith('session:')) return this.nativeSessions.records.removeRecord(key.slice(8))
     if (this.needStoreInFile(key)) {
@@ -280,6 +298,7 @@ export default class DesktopPlatform implements Platform {
     }
   }
   public async getAllStoreValues(): Promise<{ [key: string]: any }> {
+    await this.ensureMainFolders()
     const ret: { [key: string]: any } = {}
     const settings = await this.getStoreValue('settings')
     if (settings !== null) ret.settings = settings
@@ -303,7 +322,8 @@ export default class DesktopPlatform implements Platform {
     return ret
   }
   public async getAllStoreKeys(): Promise<string[]> {
-    const keys = (await store.keys()).filter((key) => key !== 'settings')
+    await this.ensureMainFolders()
+    const keys = (await store.keys()).filter((key) => key !== 'settings' && key !== 'session-folders')
     if ((await this.desktopSettings.read()).status !== 'missing') keys.push('settings')
     if (this.nativeSessions) {
       const legacyKeys = keys.filter((key) => !key.startsWith('session:'))

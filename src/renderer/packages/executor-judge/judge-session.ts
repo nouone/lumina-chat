@@ -134,6 +134,8 @@ export interface JudgeRuntimeDeps {
     providerOptions?: ProviderOptions
   }>
   buildJudgeTools?: () => Promise<ToolSet | undefined>
+  runCorrection?: (instruction: string, anchor: string | undefined, signal: AbortSignal, autonomous: boolean) =>
+    Promise<{ replyId: string; text: string; usage?: EjUsage }>
   /**
    * Removes the run's temporary engine-side conversation once the run ends
    * (every terminal status, including cancel and error). The default implementation
@@ -403,6 +405,7 @@ export class JudgeSessionController {
     }
     const { executor, judge, judgeTools, ledger, tracked } = setup
     this.budgetReplyId = tracked?.replyId
+    let correctionAnchor = request.replyId
     emit({
       status: 'running',
       cycle: 1,
@@ -473,6 +476,16 @@ export class JudgeSessionController {
       seedExecutorOutput: request.executorText,
       ...(options.seedIssues?.length ? { seedIssues: options.seedIssues } : {}),
       ...(judgeTools ? { judgeTools } : {}),
+      ...(deps.runCorrection ? { runCorrection: async (instruction: string) => {
+        // A new managed correction is its own run. Do not silently reset a
+        // finite budget attached to the original reviewed run.
+        if (tracked && Object.keys(tracked.limits ?? {}).length) {
+          throw new Error('Correction blocked: this review has a finite shared run budget. Submit the correction as a new task explicitly.')
+        }
+        const result = await deps.runCorrection!(instruction, correctionAnchor, controller.signal, mode === 'autonomous')
+        correctionAnchor = result.replyId
+        return result
+      } } : {}),
       ...(gate ? { gateBeforeCorrection: gate } : {}),
       takeSteeringNotes: () => {
         const notes = this.steeringNotes
@@ -647,6 +660,54 @@ function defaultDeps(sessionSettings: SessionSettings, sessionId: string, replyI
       }
     },
     buildJudgeTools: async () => buildDefaultJudgeToolset(sessionSettings.workingDirectories, sessionId, replyId),
+    runCorrection: async (instruction, anchor, signal, autonomous) => {
+      const { withSessionGenerationLock } = await import('@chatbox/core/generation')
+      const { rendererApplication } = await import('@/app/renderer-application')
+      const { guardSessionAction } = await import('@/stores/session/action-guard')
+      const { submitNewUserMessageUnlocked } = await import('@/stores/session/messages')
+      const { stopMessageGeneration } = await import('@/stores/session/generation-cancellation')
+      const { createMessage } = await import('@shared/types')
+      const { getMessageText } = await import('@shared/utils/message')
+      return withSessionGenerationLock(sessionId, async () => {
+        signal.throwIfAborted()
+        const tail = await rendererApplication.sessions.readSessionTranscriptWindow({ sessionId, origin: 'tail', limit: 1 })
+        if (!anchor || tail?.messages.at(-1)?.message.id !== anchor ||
+            !(await guardSessionAction(sessionId, 'submit-message'))) {
+          throw new Error('Correction blocked: the conversation changed or another turn needs attention.')
+        }
+        signal.throwIfAborted()
+        const user = createMessage('user', instruction)
+        user.suppressDesktopAutoRead = true
+        let correctionReplyId: string | undefined
+        const cancel = () => {
+          if (correctionReplyId) void stopMessageGeneration(sessionId, correctionReplyId).catch(console.error)
+        }
+        signal.addEventListener('abort', cancel, { once: true })
+        try {
+          await submitNewUserMessageUnlocked(sessionId, {
+            newUserMsg: user,
+            needGenerating: true,
+            runOrigin: autonomous ? 'autonomous' : 'interactive',
+            onReplyReady: (id) => {
+              correctionReplyId = id
+              if (signal.aborted) cancel()
+            },
+          })
+          signal.throwIfAborted()
+          if (!correctionReplyId) throw new Error('Correction was not admitted as a managed run.')
+          const saved = (await rendererApplication.sessions.readSessionMessages({
+            sessionId, messageIds: [correctionReplyId],
+          }))?.messages[0]
+          if (!saved || saved.generating || saved.error || saved.finishReason === 'tool-call-paused' || saved.finishReason === 'canceled' ||
+              saved.contentParts.some((part) => part.type === 'tool-call' && part.state === 'paused')) {
+            throw new Error('Correction did not settle successfully. Check the chat for pending tool approvals or generation errors.')
+          }
+          return { replyId: saved.id, text: getMessageText(saved, true, false), usage: saved.usage }
+        } finally {
+          signal.removeEventListener('abort', cancel)
+        }
+      })
+    },
     deleteRunConversation: async (sessionId, label) => {
       // Dynamic: keeps the store/platform chain out of unit tests that inject
       // their own seams, and out of any bundle path that never reviews.

@@ -1,6 +1,7 @@
 import { createDefaultSettings, DEFAULT_SYSTEM_PROMPT } from '@chatbox/core/domain/settings'
 import { v4 as uuidv4 } from 'uuid'
 import { type Config, ModelProviderEnum, type SessionSettings, type Settings } from './types'
+import { type ProjectPromptSource, resolveProjectPrompt } from './prompts/project-prompt'
 
 /**
  * Compatibility export. Global Settings defaults are owned by the Settings
@@ -19,14 +20,18 @@ export function getDefaultPrompt() {
 }
 
 /**
- * Prompt applied to a new chat: the template assigned to `folderId` (project)
- * when one exists, otherwise the global default prompt.
+ * Prompt applied to a new chat: the project's own custom prompt when it has
+ * one, otherwise the legacy template assigned to `folderId` (project),
+ * otherwise the global default prompt.
  */
 export function resolveNewChatPrompt(
   settings: Pick<Settings, 'defaultPrompt' | 'promptTemplates'>,
-  folderId?: string
+  folderId?: string,
+  folders?: readonly ProjectPromptSource[] | null
 ): string {
-  if (folderId) {
+  const projectPrompt = resolveProjectPrompt(folders, folderId, settings.promptTemplates)
+  if (projectPrompt) return projectPrompt
+  if (folderId && folders == null) {
     const template = (settings.promptTemplates ?? []).find((item) => item.assignedFolderId === folderId)
     if (template) return template.content
   }

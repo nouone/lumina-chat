@@ -218,19 +218,22 @@ async function toUpstreamMessages(coreMessages: ModelMessage[]) {
   return convertToOpenAICompatibleChatMessages(prompt)
 }
 
+/** A message exactly as it reaches the provider: content is a string or content parts. */
+type WireMessage = { content?: string | Array<{ type?: string; text?: string }> | null }
+
 /** Flattens a wire message's text parts, the way a provider joins them. */
-function wireText(message: ModelMessage): string {
+function wireText(message: WireMessage): string {
   return wireTextParts(message).join('\n')
 }
 
 /** The text parts of a wire message, in order. */
-function wireTextParts(message: ModelMessage): string[] {
-  const content = (message as { content?: unknown }).content
+function wireTextParts(message: WireMessage): string[] {
+  const content = message.content
   if (typeof content === 'string') return [content]
   if (Array.isArray(content)) {
     return content
-      .filter((part) => part && typeof part === 'object' && (part as { type?: string }).type === 'text')
-      .map((part) => (part as { text: string }).text)
+      .filter((part) => part && typeof part === 'object' && part.type === 'text')
+      .map((part) => part.text ?? '')
   }
   return []
 }
@@ -2271,5 +2274,124 @@ describe('chat mode memories', () => {
     expect(serialized).not.toContain('Stale global fact')
 
     await storageMock.setItemNow('agent-memories', [])
+  })
+})
+
+describe('project prompts', () => {
+  function message(id: string, role: Message['role'], text: string): Message {
+    return { id, role, timestamp: 1700000000000, contentParts: [{ type: 'text', text }] }
+  }
+
+  function projectPrepare(options: {
+    session?: Session
+    messages?: Message[]
+    projectPrompt?: string
+    agentModeValue?: 'off' | 'on'
+  }) {
+    const messages =
+      options.messages ?? [message('msg-system-1', MessageRoleEnum.System, 'Default chat prompt'), message('msg-user-1', MessageRoleEnum.User, 'Hello there')]
+    return prepareAgentGenerationHarness({
+      session: options.session ?? ({ ...createSession(), folderId: 'project-a' } as Session),
+      settings: { provider: ModelProviderEnum.ChatboxAI, modelId: 'test-model' } as SessionSettings,
+      globalSettings: {} as Settings,
+      configs: { uuid: 'config-1' } as Config,
+      messages,
+      targetMsgIx: messages.length,
+      model: createMockModel(),
+      dependencies: createModelDependencies(),
+      webBrowsing: false,
+      agentModeValue: options.agentModeValue ?? 'off',
+      agentModeLocked: false,
+      agentModeSupported: true,
+      signal: new AbortController().signal,
+      sandboxProviderFactory: () => sandboxProviderMock as unknown as SandboxProvider,
+      isPro: () => true,
+      projectPrompt: options.projectPrompt,
+    })
+  }
+
+  /** The full outbound request text, as the provider receives it. */
+  async function outboundText(prepared: Awaited<ReturnType<typeof projectPrepare>>): Promise<string> {
+    const wire = await toUpstreamMessages(prepared.coreMessages)
+    return wire.map((item) => wireText(item)).join('\n')
+  }
+
+  test('a project prompt replaces the default chat prompt in the outbound request, exactly once', async () => {
+    const prepared = await projectPrepare({ projectPrompt: 'Only answer in haiku.' })
+
+    const text = await outboundText(prepared)
+    expect(text).toContain('Only answer in haiku.')
+    expect(text).not.toContain('Default chat prompt')
+    expect(text.match(/Only answer in haiku\./g)).toHaveLength(1)
+  })
+
+  test('a conversation outside a project keeps the default chat prompt', async () => {
+    const prepared = await projectPrepare({ session: { ...createSession() } as Session })
+
+    const text = await outboundText(prepared)
+    expect(text).toContain('Default chat prompt')
+    expect(text).not.toContain('Project Prompt')
+  })
+
+  test('a blank project prompt inherits instead of erasing the standing prompt', async () => {
+    const prepared = await projectPrepare({ projectPrompt: 'Default chat prompt' })
+
+    const text = await outboundText(prepared)
+    expect(text).toContain('Default chat prompt')
+  })
+
+  test('a conversation with no standing prompt still carries the project prompt once', async () => {
+    const prepared = await projectPrepare({
+      projectPrompt: 'Only answer in haiku.',
+      messages: [message('msg-user-1', MessageRoleEnum.User, 'Hello there')],
+    })
+
+    const text = await outboundText(prepared)
+    expect(text.match(/Only answer in haiku\./g)).toHaveLength(1)
+  })
+
+  test('agent mode carries the project prompt once, behind the persona head', async () => {
+    const prepared = await projectPrepare({ projectPrompt: 'Only answer in haiku.', agentModeValue: 'on' })
+
+    const systemText = prepared.systemPrompt ?? ''
+    expect(systemText).toContain('## Project Prompt')
+    const text = await outboundText(prepared)
+    expect(text.match(/Only answer in haiku\./g)).toHaveLength(1)
+    // The persona and its runtime metadata survive the project prompt.
+    expect(systemText).toContain('You are Chatbox agent')
+    expect(systemText.indexOf('Only answer in haiku.')).toBeLessThan(
+      systemText.indexOf('## Runtime')
+    )
+  })
+
+  test('a Copilot conversation keeps its own persona ahead of the project prompt', async () => {
+    const prepared = await projectPrepare({
+      session: { ...createSession('copilot-pirate'), folderId: 'project-a' } as Session,
+      projectPrompt: 'Only answer in haiku.',
+    })
+
+    const text = await outboundText(prepared)
+    expect(text).toContain('Default chat prompt')
+    expect(text).toContain('Only answer in haiku.')
+  })
+
+  test('concurrent generations in two projects never leak each other prompt', async () => {
+    const [alpha, beta] = await Promise.all([
+      projectPrepare({
+        session: { ...createSession(), folderId: 'project-a' } as Session,
+        projectPrompt: 'Alpha rules.',
+      }),
+      projectPrepare({
+        session: { ...createSession(), folderId: 'project-b' } as Session,
+        projectPrompt: 'Beta rules.',
+      }),
+    ])
+
+    const alphaText = await outboundText(alpha)
+    const betaText = await outboundText(beta)
+    expect(alphaText).toContain('Alpha rules.')
+    expect(alphaText).not.toContain('Beta rules.')
+    expect(betaText).toContain('Beta rules.')
+    expect(betaText).not.toContain('Alpha rules.')
   })
 })

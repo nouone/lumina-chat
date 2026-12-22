@@ -86,11 +86,11 @@ export interface ConversationCacheSyncDependencies {
 
 export interface ConversationCacheSync {
   /**
-   * A committed session write may carry a new title. Only a change from the title
-   * already seen for that chat in this run is sent; the first sighting records the
-   * title silently, so opening the app or resuming a chat stays request-free.
+   * A committed session write may carry a new title. Send a change from the title
+   * already seen, or from the committed previous header on the first event.
+   * An unchanged first sighting stays request-free.
    */
-  syncSessionName(sessionId: string, name: string, header?: SessionHeader): Promise<void>
+  syncSessionName(sessionId: string, name: string, header?: SessionHeader, previousName?: string): Promise<void>
   /**
    * Called while the session rows still exist (session-will-delete): the provider
    * is resolved here, the network calls are left detached so an idle engine cannot
@@ -562,9 +562,11 @@ export function createConversationCacheSync(dependencies: ConversationCacheSyncD
     }
   }
 
-  async function rename(sessionId: string, requested: string, header?: SessionHeader): Promise<void> {
+  async function rename(sessionId: string, requested: string, header?: SessionHeader, previousName?: string): Promise<void> {
     const title = typeof requested === 'string' ? requested.trim() : ''
-    const seen = titles.get(sessionId)
+    // A committed rename can be the first event observed after opening or restarting.
+    // Use its durable previous header rather than dropping the actual title change.
+    const seen = titles.get(sessionId) ?? previousName?.trim()
     titles.set(sessionId, title)
     if (!title || seen === undefined || seen === title) {
       diag('rename handler fired without a new title', {
@@ -644,10 +646,10 @@ export function createConversationCacheSync(dependencies: ConversationCacheSyncD
   }
 
   return {
-    async syncSessionName(sessionId, name, header) {
+    async syncSessionName(sessionId, name, header, previousName) {
       diag('name handler entered', { sessionId, name })
       try {
-        await rename(sessionId, name, header)
+        await rename(sessionId, name, header, previousName)
       } catch (error) {
         diag('name sync threw', { sessionId, error: describeError(error) })
         log('Conversation cache name sync failed', { sessionId, error })

@@ -1,5 +1,6 @@
 import { directoryFolderName, findDirectoryFolder, normalizeWorkingDirectory } from '@chatbox/core/application/session'
-import type { SessionFolder } from '@shared/types'
+import type { SessionFolder, Settings } from '@shared/types'
+import { normalizeProjectPrompt, resolveProjectPrompt } from '@shared/prompts/project-prompt'
 import { v4 as uuidv4 } from 'uuid'
 import { rendererApplication } from '@/app/renderer-application'
 import { uiStore } from '../uiStore'
@@ -26,6 +27,41 @@ export async function createSessionFolder(name: string, workingDirectory?: strin
 export async function renameSessionFolder(folderId: string, name: string): Promise<void> {
   await rendererApplication.sessions.updateSessionFolders((folders) =>
     folders.map((folder) => (folder.id === folderId ? { ...folder, name } : folder))
+  )
+}
+
+/**
+ * The custom prompt of the project `folderId` files a chat in, read from the
+ * live folder list so an edit applies to the next generation. `undefined` when
+ * the chat has no project, the project is gone, or its prompt is blank.
+ */
+export async function getSessionProjectPrompt(folderId?: string, templates?: Settings['promptTemplates']): Promise<string | undefined> {
+  if (!folderId) return undefined
+  return resolveProjectPrompt(await rendererApplication.sessions.listSessionFolders(), folderId, templates)
+}
+
+/**
+ * Stores a project's custom chat prompt. Blank or whitespace-only text removes
+ * the field instead of storing it, so the project goes back to inheriting the
+ * default chat prompt and no blank prompt is persisted. The write is keyed on
+ * `folderId` against the live folder list, so a write queued for one project
+ * can never land on another.
+ */
+export async function setSessionFolderPrompt(folderId: string, prompt: string, hasLegacyAssignment = false): Promise<void> {
+  const next = normalizeProjectPrompt(prompt)
+  await rendererApplication.sessions.updateSessionFolders((folders) =>
+    folders.map((folder) => {
+      if (folder.id !== folderId) return folder
+      if (!next) {
+        // Explicit inheritance prevents a cleared legacy assignment reappearing.
+        if (hasLegacyAssignment) return { ...folder, prompt: '' }
+        if (folder.prompt === undefined) return folder
+        const { prompt: _removed, ...rest } = folder
+        return rest
+      }
+      if (folder.prompt === next) return folder
+      return { ...folder, prompt: next }
+    })
   )
 }
 

@@ -1,5 +1,4 @@
 import {
-  ActionIcon,
   Button,
   Chip,
   Group,
@@ -9,18 +8,17 @@ import {
   Stack,
   Text,
   Textarea,
-  TextInput,
 } from '@mantine/core'
-import { IconPlus, IconTrash } from '@tabler/icons-react'
 import { TestId } from '@shared/automation/testids'
 import { getDefaultPrompt } from '@shared/defaults'
 import type { Settings } from '@shared/types'
 import { MAX_TOOL_CALLS_BEFORE_CONFIRMATION } from '@shared/utils/tool-call-limit-pause'
 import { createFileRoute } from '@tanstack/react-router'
-import { useId } from 'react'
+import { useId, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { AdaptiveSelect } from '@/components/AdaptiveSelect'
 import { ContextLimitSettingRow, NO_CONTEXT_LIMIT, SamplingParamControl } from '@/components/settings/ParamControl'
+import { useProjectPromptEditor } from '@/hooks/useProjectPromptEditor'
 import {
   SettingRow,
   SettingSwitchRow,
@@ -83,15 +81,11 @@ export function RouteComponent() {
   }
 
   const { folders } = rendererApplication.sessionHooks.useSessionFolders()
+  // Which project the System prompt text box edits: '' is the default chat
+  // prompt, anything else is that project's own prompt.
+  const [promptProjectId, setPromptProjectId] = useState('')
   const promptTemplates = settings.promptTemplates ?? []
-  type PromptTemplate = Settings['promptTemplates'][number]
-  const setPromptTemplates = (promptTemplates: PromptTemplate[]) => setSettings({ promptTemplates })
-  const addPromptTemplate = () =>
-    setPromptTemplates([...promptTemplates, { id: crypto.randomUUID(), name: t('New prompt'), content: '' }])
-  const updatePromptTemplate = (id: string, patch: Partial<PromptTemplate>) =>
-    setPromptTemplates(promptTemplates.map((item) => (item.id === id ? { ...item, ...patch } : item)))
-  const removePromptTemplate = (id: string) =>
-    setPromptTemplates(promptTemplates.filter((item) => item.id !== id))
+  const projectPrompts = useProjectPromptEditor(folders, promptProjectId, promptTemplates)
 
   return (
     <SettingsPage
@@ -137,17 +131,44 @@ export function RouteComponent() {
           controlLayout="block"
           control={(fieldId) => (
             <div className="flex flex-col gap-1.5">
+              <AdaptiveSelect
+                id="system-prompt-project"
+                aria-label={t('Prompt for') ?? undefined}
+                data-testid={TestId.settings.promptProject}
+                data={[
+                  { value: '__default_chat_prompt__', label: t('Default chat prompt') ?? undefined },
+                  ...(folders ?? []).map((folder) => ({ value: folder.id, label: folder.name })),
+                ]}
+                value={promptProjectId || '__default_chat_prompt__'}
+                // Choosing a project only points the text box at it; the active
+                // project and conversation are untouched.
+                onChange={(value) => {
+                  projectPrompts.flush()
+                  setPromptProjectId(value === '__default_chat_prompt__' ? '' : value || '')
+                }}
+              />
               <Textarea
                 id={fieldId}
-                data-testid={TestId.settings.defaultPrompt}
+                data-testid={promptProjectId ? TestId.settings.projectPrompt : TestId.settings.defaultPrompt}
                 aria-label={t('System prompt') ?? undefined}
-                value={settings.defaultPrompt || ''}
+                value={promptProjectId ? projectPrompts.value : settings.defaultPrompt || ''}
+                placeholder={promptProjectId ? t('Inherits the default chat prompt when empty.') ?? undefined : undefined}
                 autosize
                 minRows={2}
                 maxRows={12}
-                onChange={(e) => setSettings({ defaultPrompt: e.currentTarget.value })}
+                onChange={(e) => {
+                  const value = e.currentTarget.value
+                  if (promptProjectId) projectPrompts.change(value)
+                  else setSettings({ defaultPrompt: value })
+                }}
               />
-              {promptIsDefault ? (
+              {promptProjectId ? (
+                <Text fz={12} c="chatbox-tertiary">
+                  {t(
+                    'Replaces the default chat prompt in every chat of this project, and applies from the next reply.'
+                  )}
+                </Text>
+              ) : promptIsDefault ? (
                 <Text fz={12} c="chatbox-tertiary">
                   {t('Default')}
                 </Text>
@@ -194,82 +215,6 @@ export function RouteComponent() {
           checked={settings.stream ?? true}
           onChange={(checked) => setSettings({ stream: checked })}
         />
-      </SettingsSection>
-
-      <SettingsSection
-        title={t('Prompts')}
-        description={t(
-          'Named prompts for new chats. A prompt assigned to a project applies to new chats created in it; other chats use the global system prompt above.'
-        )}
-        action={
-          <Button
-            variant="subtle"
-            color="chatbox-gray"
-            size="compact-sm"
-            data-testid={TestId.settings.addPrompt}
-            onClick={addPromptTemplate}
-          >
-            <IconPlus size={14} />
-            {t('Add prompt')}
-          </Button>
-        }
-      >
-        {promptTemplates.length === 0 ? (
-          <Text fz={13} c="chatbox-tertiary" p="sm">
-            {t('No prompts yet. Add one to reuse it across projects.')}
-          </Text>
-        ) : (
-          promptTemplates.map((template) => (
-            <SettingRow
-              key={template.id}
-              id={`prompt-${template.id}`}
-              label={
-                <TextInput
-                  aria-label={t('Prompt name') ?? undefined}
-                  data-testid={`prompt-name-${template.id}`}
-                  value={template.name}
-                  placeholder={t('Prompt name') ?? undefined}
-                  onChange={(e) => updatePromptTemplate(template.id, { name: e.currentTarget.value })}
-                />
-              }
-              controlLayout="block"
-              control={
-                <Group gap="xs" wrap="nowrap">
-                  <AdaptiveSelect
-                    aria-label={t('Project') ?? undefined}
-                    data-testid={`prompt-project-${template.id}`}
-                    data={[
-                      { value: '', label: t('No project') ?? undefined },
-                      ...(folders ?? []).map((folder) => ({ value: folder.id, label: folder.name })),
-                    ]}
-                    value={template.assignedFolderId ?? ''}
-                    onChange={(value) => updatePromptTemplate(template.id, { assignedFolderId: value || undefined })}
-                  />
-                  <ActionIcon
-                    variant="subtle"
-                    color="chatbox-error"
-                    aria-label={t('Delete prompt') ?? undefined}
-                    data-testid={`prompt-delete-${template.id}`}
-                    onClick={() => removePromptTemplate(template.id)}
-                  >
-                    <IconTrash size={16} />
-                  </ActionIcon>
-                </Group>
-              }
-            >
-              <Textarea
-                aria-label={t('Prompt content') ?? undefined}
-                data-testid={`prompt-content-${template.id}`}
-                value={template.content}
-                placeholder={t('Prompt content') ?? undefined}
-                autosize
-                minRows={2}
-                maxRows={8}
-                onChange={(e) => updatePromptTemplate(template.id, { content: e.currentTarget.value })}
-              />
-            </SettingRow>
-          ))
-        )}
       </SettingsSection>
 
       <SettingsSection title={t('Message display')}>

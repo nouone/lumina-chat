@@ -34,6 +34,22 @@ export function sanitizeGeneratedSessionName(raw: string): string {
     .trim()
 }
 
+/** Reject obvious echoes of the naming task, not actual conversation topics. */
+export function isNamingInstructionEcho(name: string): boolean {
+  const normalized = name.toLowerCase().replace(/[^a-z ]/g, ' ').replace(/\s+/g, ' ').trim()
+  return /^(?:please )?(?:name|title|rename|give a name to|give a title to) (?:this|the|a) (?:chat|conversation|thread|session)$/.test(normalized)
+    || /^(?:conversation|chat|thread|session) (?:title|name)$/.test(normalized)
+    || /^(?:the )?(?:title|name)(?: is)?$/.test(normalized)
+    || /^name this conversation\b/.test(normalized)
+}
+
+/** A grounded fallback, using the user's own opening rather than the naming instruction. */
+export function fallbackConversationName(opening: string): string {
+  const text = opening.replace(/\s+/g, ' ').trim().split(' ').slice(0, 10).join(' ')
+  const bounded = Array.from(text).slice(0, 64).join('').trimEnd()
+  return bounded ? bounded[0].toUpperCase() + bounded.slice(1) : ''
+}
+
 /**
  * Historical sessions predate `threadName` (`undefined`). New conversations
  * persist `threadName: ''` so a copilot or other preset name is not copied

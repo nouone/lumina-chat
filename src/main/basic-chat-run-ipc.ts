@@ -10,6 +10,8 @@ import {
   basicChatVisibleSession,
 } from '@shared/basic-chat-runs'
 import { z } from 'zod'
+import { SessionFolderSchema } from '@shared/types'
+import { resolveConversationPrompt } from '@shared/prompts/project-prompt'
 import type { KeyValueStoragePort } from '@chatbox/core/ports'
 import type { BasicChatStorage } from '@shared/basic-chat-runs'
 import { resolveProviderConcurrency } from '@shared/inference/provider-concurrency'
@@ -223,15 +225,18 @@ export function registerBasicChatRunHandlers(
             undefined,
             // Prompt preparation resolves the global memory state from the
             // admitted settings revision; credentials stay behind the seam.
-            (input) => {
+            async (input) => {
               const { settings } = desktopSettings.readForOperation()
-              return promptPreparer.prepare({
+              const folders = z.array(SessionFolderSchema).catch([]).parse(store.get('session-folders'))
+              const conversationPrompt = resolveConversationPrompt(settings, folders, input.session)
+              const preparation = await promptPreparer.prepare({
                 ...input,
                 globalMemoryState: {
                   memoryEnabled: settings.memoryEnabled,
                   memoryStateToken: settings.memoryStateToken,
                 },
               })
+              return { ...preparation, conversationPrompt }
             },
             // Compaction dependencies: committed global settings for policy and
             // summary defaults, the summary selection chain (minus the remote

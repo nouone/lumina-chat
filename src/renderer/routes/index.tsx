@@ -104,6 +104,9 @@ function Index() {
       : lastUsedModelStore.getState().chat || resolveChatboxLicenseDefaultModel(settings)
     return { id: 'new', name: 'Untitled', type: 'chat', threadName: '', settings: { ...model } }
   })
+  // Project filing folders, so a chat created inside a project can start from
+  // that project's own prompt instead of the global default.
+  const { folders: projectFolders } = rendererApplication.sessionHooks.useSessionFolders()
   const [systemPrompt, setSystemPrompt] = useState(() =>
     resolveNewChatPrompt(settingsStore.getState().getSettings(), folderId)
   )
@@ -240,15 +243,19 @@ function Index() {
       name: selectedCopilot?.name || 'Untitled',
       threadName: '',
     }))
-    setSystemPrompt(selectedCopilot?.prompt ?? resolveNewChatPrompt(settingsStore.getState().getSettings(), folderId))
+    setSystemPrompt(
+      selectedCopilot?.prompt ?? resolveNewChatPrompt(settingsStore.getState().getSettings(), folderId, projectFolders)
+    )
   }, [selectedCopilot, folderId])
 
-  // Switching projects re-applies that project's assigned prompt template, or
-  // the global default prompt when the project has no assignment.
+  // Switching projects re-applies that project's own prompt, or its assigned
+  // prompt template, or the global default prompt when it has neither. Reloaded
+  // when the folder list arrives or a project prompt changes, so the composer
+  // never keeps a stale prompt for the selected project.
   useEffect(() => {
     if (session.copilotId) return
-    setSystemPrompt(resolveNewChatPrompt(settingsStore.getState().getSettings(), folderId))
-  }, [folderId, session.copilotId])
+    setSystemPrompt(resolveNewChatPrompt(settingsStore.getState().getSettings(), folderId, projectFolders))
+  }, [folderId, session.copilotId, projectFolders])
 
   const routerState = useRouterState()
   useEffect(() => {

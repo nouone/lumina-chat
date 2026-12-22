@@ -70,7 +70,12 @@ export function registerSessionUiEffects(events: SessionEventBus): () => void {
       // A rename (typed, generated, or synced from another device) arrives as a
       // committed header: the engine's cache label follows the session id, never
       // the title, so this only re-labels the snapshot this chat already owns.
-      void conversationCacheSync.syncSessionName(event.delta.sessionId, event.delta.header.name, event.delta.header)
+      void conversationCacheSync.syncSessionName(
+        event.delta.sessionId,
+        event.delta.header.name,
+        event.delta.header,
+        event.delta.previousHeader?.name
+      )
       if (event.meta && !event.delta.header.hidden) {
         void syncSessionAutoTitleOnOpen(event.delta.header, () => true).catch((error: unknown) => {
           console.warn('Failed to synchronize session title:', error)

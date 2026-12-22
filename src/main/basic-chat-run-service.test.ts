@@ -13,6 +13,7 @@ import type { ChatStreamOptions, ModelStreamPart } from '@shared/models/types'
 import type { SafetyLists } from '@shared/safety-lists'
 import { DEFAULT_ALWAYS_ASK_COMMANDS } from '@shared/safety-lists'
 import { DEFAULT_BLOCKED_DOMAINS } from '@shared/tool-policy'
+import { resolveConversationPrompt } from '@shared/prompts/project-prompt'
 import { createMessage, type Settings } from '@shared/types'
 import type { ModelMessage } from 'ai'
 import { IDBFactory } from 'fake-indexeddb'
@@ -344,6 +345,30 @@ describe('main-host basic chat', () => {
     } finally {
       await rm(directory, { recursive: true, force: true })
     }
+  })
+
+  it('uses the live project prompt in the actual main-host model request and inherits after clearing', async () => {
+    const provider = vi.fn(async function* (_prompt: ModelMessage[]) {
+      yield await Promise.resolve(text('host reply'))
+    })
+    const folders = [{ id: 'a', prompt: 'Alpha rules' }, { id: 'b', prompt: 'Beta rules' }]
+    const settings = { defaultPrompt: 'Latest default', promptTemplates: [] }
+    const { service, transcript } = await setup(provider, 1, undefined, undefined, async (input) => ({
+      instructions: 'Workspace instructions',
+      memoryScope: { type: 'global' }, memoryEnabled: false,
+      conversationPrompt: resolveConversationPrompt(settings, folders, input.session),
+    }))
+    const existing = await transcript.createSession({
+      name: 'Project chat', type: 'chat', settings: selection, folderId: 'a',
+      messages: [createMessage('system', 'Old default'), createMessage('user', 'Earlier question')],
+    })
+    await service.send(command(existing.id))
+    await vi.waitFor(async () => expect((await service.read(existing.id))?.runs[0].status).toBe('completed'))
+    expect(provider.mock.calls[0][0].filter((message) => message.role === 'system').map((message) => message.content)).toEqual(['Workspace instructions', 'Alpha rules'])
+    folders[0].prompt = ''
+    await service.send(command(existing.id))
+    await vi.waitFor(async () => expect((await service.read(existing.id))?.runs[1].status).toBe('completed'))
+    expect(provider.mock.calls[1][0].filter((message) => message.role === 'system').map((message) => message.content)).toEqual(['Workspace instructions', 'Latest default'])
   })
 
   it('appends a main-host turn to an existing session created by the normal writer', async () => {

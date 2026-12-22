@@ -41,6 +41,7 @@ import {
   persistSessionPromptContextSnapshotGuarded,
   setSessionAgentMode,
 } from '@/stores/session/agent-mode'
+import { resolveConversationPrompt, applyConversationPrompt } from '@shared/prompts/project-prompt'
 import { wakeQueuedUserMessages } from '@/stores/session/message-queue'
 import {
   insertMessageAfter,
@@ -308,10 +309,21 @@ const dependencies: GenerationServiceDependencies<ModelDependencies> = {
           })
           .catch((error) => log.error('Failed to validate prompt-context memory state:', error))
       }
+      const effectivePrompt = resolveConversationPrompt(
+        request.globalSettings,
+        request.session.folderId ? await rendererApplication.sessions.listSessionFolders() : undefined,
+        request.session
+      )
       if (platform.type === 'mobile' && request.agentModeValue === 'on' && request.agentModeSupported) {
         const { prepareCapacitorWorkMode } = await import('@/packages/mobile-work-mode/runtime')
         const { prepareCapacitorMemoryContext } = await import('@/packages/mobile-work-mode/memory-context')
-        return prepareCapacitorWorkMode(request, await prepareCapacitorMemoryContext(request, persistSnapshot))
+        const history = request.messages.slice(0, request.targetMessageIndex)
+        const resolved = applyConversationPrompt(history, effectivePrompt, request.session.copilotId)
+        return prepareCapacitorWorkMode({
+          ...request,
+          messages: [...resolved, ...request.messages.slice(request.targetMessageIndex)],
+          targetMessageIndex: resolved.length,
+        }, await prepareCapacitorMemoryContext(request, persistSnapshot))
       }
       const prepared = await prepareAgentGenerationHarness({
         session: request.session,
@@ -334,6 +346,9 @@ const dependencies: GenerationServiceDependencies<ModelDependencies> = {
         providerOptions: request.providerOptions,
         preserveLastPromptMessageToolCalls: request.preserveLastPromptMessageToolCalls,
         compactionPoints: request.compactionPoints,
+        // Resolved from the conversation's own project, never the project the
+        // user happens to have open in Chat Settings.
+        projectPrompt: effectivePrompt,
         sideEffects: {
           lockAgentMode: request.lockAgentMode,
           persistSessionPromptContextSnapshot: persistSnapshot,

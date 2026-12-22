@@ -10,9 +10,12 @@ import {
   buildNameGenerationAttemptKey,
   isNameGenerationAttemptKeyForSession,
   sanitizeGeneratedSessionName,
+  isNamingInstructionEcho,
+  fallbackConversationName,
   shouldBackfillThreadName,
   UNTITLED_SESSION_NAME,
 } from '../../session/auto-title'
+import { getMessageText } from '../../utils/message'
 import type { Language, Message, ModelProvider, SessionSettings, Settings } from '../../types'
 import { SessionNotFoundError } from './SessionWriteCoordinator'
 import type { SessionUseCasePort } from './session-use-case-port'
@@ -295,6 +298,8 @@ export class SessionNamingService {
     const settings = this.buildSettings(session.header, globalSettings)
     try {
       const messages = await this.namingMessages(session)
+      // A transient missing read must not submit the naming instruction alone.
+      if (!messages.some((message) => message.role === 'user')) return false
       const attachmentContext = this.dependencies.attachmentContent
         ? await readNamingAttachments(messages, this.dependencies.attachmentContent, settings)
         : undefined
@@ -302,7 +307,7 @@ export class SessionNamingService {
       // visible to its naming prompt. Use one client naming call when we have
       // meaningful attachment content; otherwise retain the stored-title path.
       if (!attachmentContext) {
-        const storedOutcome = await this.commitStoredName(sessionId, mode, canWrite, expectedIdentity)
+        const storedOutcome = await this.commitStoredName(sessionId, mode, canWrite, expectedIdentity, messages)
         if (storedOutcome !== undefined) return storedOutcome
       }
       const model = await this.dependencies.models.createModel(settings)
@@ -314,7 +319,11 @@ export class SessionNamingService {
         ? await readBudgetedText(model, modelMessages, { sessionId, inferenceBudget: budget })
         : (await model.chat(modelMessages, { sessionId })).contentParts
           ?.flatMap((part) => part.type === 'text' ? [part.text] : []).join('') ?? ''
-      const name = sanitizeGeneratedSessionName(text)
+      let name = sanitizeGeneratedSessionName(text)
+      if (isNamingInstructionEcho(name)) {
+        const opening = messages.find((message) => message.role === 'user' && getMessageText(message).trim())
+        name = opening ? fallbackConversationName(getMessageText(opening)) : ''
+      }
       if (!name) return false
       const current = await this.dependencies.sessions.getSessionHeader(sessionId)
       if (!current || namingIdentity(current) !== expectedIdentity || !canWrite(current)) return false
@@ -339,7 +348,8 @@ export class SessionNamingService {
     sessionId: string,
     mode: GeneratedNameWriteMode,
     canWrite: (session: SessionHeaderRead) => boolean,
-    expectedIdentity: string
+    expectedIdentity: string,
+    messages: Message[]
   ): Promise<boolean | undefined> {
     const lookup = this.dependencies.lookupStoredName
     if (!lookup) return undefined
@@ -352,7 +362,11 @@ export class SessionNamingService {
         this.dependencies.reportUnexpectedError(error)
         return undefined
       }
-      const name = outcome.status === 'resolved' ? sanitizeGeneratedSessionName(outcome.title) : ''
+      let name = outcome.status === 'resolved' ? sanitizeGeneratedSessionName(outcome.title) : ''
+      if (isNamingInstructionEcho(name)) {
+        const opening = messages.find((message) => message.role === 'user' && getMessageText(message).trim())
+        name = opening ? fallbackConversationName(getMessageText(opening)) : ''
+      }
       if (name) {
         // The same guards a generated name passes: the conversation must be the one
         // scheduled, and the title slot must still be free, so a manually assigned

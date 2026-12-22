@@ -666,6 +666,12 @@ export const SessionFolderSchema = z.object({
   workingDirectory: z.string().optional(),
   // Stable copilot identity, independent of the editable folder name.
   copilotId: z.string().optional(),
+  // Project-level custom chat prompt. It replaces the default chat prompt for
+  // every chat filed in this project. Absent or blank means the project
+  // inherits the default chat prompt (see @shared/prompts/project-prompt).
+  // Keyed by the folder id, so renaming the project keeps the prompt and
+  // deleting it takes the prompt with the folder.
+  prompt: z.string().optional(),
 })
 
 export const SessionMetaPageSchema = z.object({

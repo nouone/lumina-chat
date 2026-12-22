@@ -69,7 +69,12 @@ describe('session browser cleanup', () => {
     }
     await events.publish(event)
     expect(mocks.syncTitleHeader).toHaveBeenCalledWith(result.delta.header, expect.any(Function))
-    expect(mocks.cacheName).toHaveBeenCalledWith(result.delta.sessionId, result.delta.header.name, result.delta.header)
+    expect(mocks.cacheName).toHaveBeenCalledWith(
+      result.delta.sessionId,
+      result.delta.header.name,
+      result.delta.header,
+      result.delta.previousHeader?.name
+    )
     await events.publish({ ...event, meta: null })
     await events.publish({ ...event, delta: { ...result.delta, header: { ...result.delta.header, hidden: true } } })
     expect(mocks.syncTitleHeader).toHaveBeenCalledTimes(1)

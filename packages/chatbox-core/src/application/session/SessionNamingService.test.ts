@@ -237,6 +237,17 @@ describe('SessionNamingService', () => {
     expect(outboundText(harness)).toContain('GPU memory architecture')
     expect(lookupStoredName).not.toHaveBeenCalled()
   })
+  test('does not commit an external naming model echo instead of the conversation topic', async () => {
+    const harness = createHarness()
+    const session = createSession()
+    session.messages[1] = { ...session.messages[1], contentParts: [{ type: 'text', text: 'tell me a story' }] }
+    harness.setSession(session)
+    harness.chat.mockResolvedValueOnce({ contentParts: [{ type: 'text', text: 'name the conversation' }] })
+    await expect(harness.service.generateNameAndThreadName(session.id)).resolves.toBe(true)
+    expect(harness.session?.name).toBe('Tell me a story')
+    expect(harness.session?.threadName).toBe('Tell me a story')
+  })
+
   test('uses the injected model and locale, cleans the name, and persists it', async () => {
     const harness = createHarness()
 
@@ -734,6 +745,17 @@ describe('SessionNamingService stored-title lookup', () => {
     expect(harness.session?.threadName).toBe('Beijing Travel Plan')
     expect(harness.chat).not.toHaveBeenCalled()
     expect(harness.createModel).not.toHaveBeenCalled()
+  })
+
+  test('replaces an echoed stored title with the actual opening without spending another model request', async () => {
+    const harness = createHarness({
+      lookupStoredName: async () => ({ status: 'resolved', title: 'Name this conversation: travel plan' }),
+    })
+    await expect(harness.service.generateNameAndThreadName('session-1')).resolves.toBe(true)
+    expect(harness.session?.name).toBe('Help me plan a trip')
+    expect(harness.session?.threadName).toBe('Help me plan a trip')
+    expect(harness.chat).not.toHaveBeenCalled()
+    expect(harness.reportUnexpectedError).not.toHaveBeenCalled()
   })
 
   test('syncAutoTitle reuses the stored title instead of generating a redundant one', async () => {

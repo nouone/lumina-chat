@@ -2,6 +2,7 @@ import { createMemoryToolContext, type MemoryToolContext } from '@chatbox/core/a
 import type { SessionContextBeforeTarget, SessionHeader } from '@chatbox/core/ports'
 import { buildAgentPersonaPrompt, buildMemoriesSection } from '@shared/agent-persona/prompt'
 import { buildContext, flattenToolCallPartsToText } from '@shared/context'
+import { applyConversationPrompt, buildProjectPromptSection } from '@shared/prompts/project-prompt'
 import type { AttachmentPolicy } from '@shared/context/attachments'
 import type { AttachmentResolver } from '@shared/context/types'
 import { ChatboxAIAPIError, OCRError } from '@shared/models/errors'
@@ -100,6 +101,13 @@ export interface PrepareAgentGenerationHarnessOptions {
    */
   compactionPoints?: CompactionPoint[]
   preserveLastPromptMessageToolCalls?: boolean
+  /**
+   * The custom prompt configured for the conversation's project, already
+   * resolved by the caller (see @shared/prompts/project-prompt). It replaces
+   * the chat's standing prompt for this request only; blank, absent, and a
+   * Copilot conversation all keep the existing behavior.
+   */
+  projectPrompt?: string
   attachmentResolver?: AttachmentResolver
   sideEffects?: AgentGenerationSideEffects
   sandboxProviderFactory?: () => SandboxProvider | null
@@ -216,6 +224,7 @@ export async function prepareAgentGenerationHarness(
     providerOptions,
     compactionPoints,
     preserveLastPromptMessageToolCalls = false,
+    projectPrompt,
     attachmentResolver = createAttachmentResolver(),
     sideEffects,
     sandboxProviderFactory = createSandboxProvider,
@@ -232,6 +241,11 @@ export async function prepareAgentGenerationHarness(
   }
 
   const effectiveAgentMode = computeEffectiveAgentMode(agentModeValue, agentModeSupported)
+
+  // A project's custom prompt replaces the chat's standing prompt. A Copilot
+  // conversation keeps its own persona, which IS its standing prompt, so a
+  // project prompt never overwrites a Copilot.
+  const activeProjectPrompt = projectPrompt
 
   // Memory scope: a session created from a copilot with its own memory enabled
   // reads and writes that copilot's list, and global memories stay out of the
@@ -412,7 +426,9 @@ export async function prepareAgentGenerationHarness(
       os: getOS(),
     })
     const runtimeMetadata = `\n## Runtime\nCurrent model: ${model.modelId}\nSession context captured: ${formatTimestampWithZone(promptContextSnapshot.capturedAt, promptContextSnapshot.capturedUtcOffsetMinutes)}\n${SYSTEM_REMINDER_PROMPT_INSTRUCTION}`
-    const systemText = `${personaPrompt}\n${instructions}${runtimeMetadata}`
+    // The project prompt rides behind the frozen persona head, so editing it
+    // reaches the next generation while the stable prefix is untouched.
+    const systemText = `${personaPrompt}${buildProjectPromptSection(activeProjectPrompt)}\n${instructions}${runtimeMetadata}`
     systemPrompt = systemText
     injectedMessages = [
       {
@@ -443,7 +459,13 @@ export async function prepareAgentGenerationHarness(
     // it with the first user turn — instructions still precede the request.
     // Injecting into the first user message directly would append them AFTER
     // the user's own text (appended-metadata ordering) and flip precedence.
-    injectedMessages = injectModelSystemPrompt(model.modelId, promptMsgs, instructions, 'system', systemPrompt)
+    injectedMessages = injectModelSystemPrompt(
+      model.modelId,
+      applyConversationPrompt(promptMsgs, activeProjectPrompt, session.copilotId),
+      instructions,
+      'system',
+      systemPrompt
+    )
   }
 
   // Time reminders ride ephemeral `<system-reminder>`s injected at conversation

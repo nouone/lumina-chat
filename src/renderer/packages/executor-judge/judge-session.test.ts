@@ -294,6 +294,32 @@ describe('JudgeSessionController', () => {
     expect(updates.at(-1)?.status).toBe('pass')
   })
 
+  it('routes approved correction to the managed Executor and never the bare model', async () => {
+    const controller = new JudgeSessionController()
+    const executor = fakeModel(['bare model must not be invoked'])
+    const runCorrection = vi.fn(async (_instruction: string, _anchor: string | undefined, _signal: AbortSignal, _autonomous: boolean) =>
+      ({ replyId: 'managed-reply', text: 'Persisted corrected work.' }))
+    controller.setDeps({
+      createExecutor: async () => executor,
+      createJudge: async () => ({
+        model: fakeModel(['{"status":"needs_correction","issues":["bug A"]}', '{"status":"pass","summary":"fixed"}'], true),
+        label: 'judge:fake',
+      }),
+      runCorrection,
+      ...stubJudgeTools,
+    })
+    const { req, updates } = request({ replyId: 'original-reply' })
+    const run = controller.review({ ...req, mode: 'supervised', maxCycles: 3 })
+    for (let i = 0; i < 20 && !controller['gateResolvers'].length; i++) await tick()
+    expect(runCorrection).not.toHaveBeenCalled()
+    expect(controller.approve()).toBe(true)
+    expect((await run)?.status).toBe('pass')
+    expect(runCorrection).toHaveBeenCalledOnce()
+    expect(runCorrection).toHaveBeenCalledWith(expect.stringContaining('bug A'), 'original-reply', expect.any(AbortSignal), false)
+    expect(executor.chatStream).not.toHaveBeenCalled()
+    expect(updates.at(-1)?.status).toBe('pass')
+  })
+
   it('stamps one run-scoped conversationLabel on every Executor and Judge call', async () => {
     const controller = new JudgeSessionController()
     const executor = fakeModel(['corrected v1'])

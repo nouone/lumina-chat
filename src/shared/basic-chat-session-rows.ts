@@ -71,6 +71,7 @@ export class BasicChatSessionRows implements BasicChatStorage {
         name: 'New Chat',
         type: 'chat',
         settings: session.selection,
+        ...(session.folderId ? { folderId: session.folderId } : {}),
         ...(session.copilotId ? { copilotId: session.copilotId } : {}),
         ...(importing ? { basicChatSnapshotImported: true as const } : {}),
       },
@@ -130,6 +131,7 @@ export class BasicChatSessionRows implements BasicChatStorage {
       session: {
         id: sessionId,
         selection: { provider, modelId },
+        ...(context.header.folderId ? { folderId: context.header.folderId } : {}),
         ...(context.header.copilotId ? { copilotId: context.header.copilotId } : {}),
         compaction: context.header.basicChatCompaction,
         runs,

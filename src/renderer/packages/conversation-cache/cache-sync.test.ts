@@ -202,6 +202,17 @@ describe('conversation cache rename sync', () => {
     expect(sent).toEqual([])
   })
 
+  it('posts a committed title change even when the rename is the first observed event', async () => {
+    const { sent, sync } = harness()
+    await sync.syncSessionName(SESSION, 'Generated title', undefined, 'Untitled')
+    await sync.syncSessionName(SESSION, 'Generated title', undefined, 'Untitled')
+    expect(posts(sent)).toHaveLength(1)
+    expect(posts(sent)[0]).toMatchObject({
+      path: '/api/conversation-name',
+      body: { hash: expectedHash(SESSION), name: 'Generated title' },
+    })
+  })
+
   it('posts generated and manual title changes in RAM-only mode without enabling cache lookup or deletion', async () => {
     const { sent, sync } = harness({
       propsBody: {
