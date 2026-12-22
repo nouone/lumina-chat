@@ -39,6 +39,8 @@ export default defineConfig(({ mode }) => {
         // checkout's .env can be a FIFO. Vite's synchronous loader could block indefinitely.
         ...(isOpenRouterImageLiveRun ? {} : loadEnv(mode, process.cwd(), '')),
         NODE_ENV: 'test',
+        // Release builds set VITE_RUN_HISTORY=1 (shell or .env); tests opt in with vi.stubEnv instead.
+        VITE_RUN_HISTORY: '',
       },
       include: defaultInclude,
       exclude: [
