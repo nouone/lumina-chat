@@ -2414,6 +2414,11 @@ export class BasicChatRunService {
         } as ToolSet[string]
       }
     }
+    // The chat's attached knowledge base, in both modes; execute stays in main.
+    const knowledgeBaseSet = await this.approvals.knowledgeBase?.(sessionId).catch(() => undefined)
+    for (const [name, tool] of Object.entries(knowledgeBaseSet?.tools ?? {})) {
+      tools[name] = { description: tool.description, inputSchema: tool.inputSchema } as ToolSet[string]
+    }
     if (!workMode) return Object.keys(tools).length > 0 ? tools : undefined
     // MCP tool schemas come from the main-owned service; execute closures stay in main.
     for (const [name, tool] of Object.entries(this.approvals.mcp?.getAvailableTools() ?? {})) {
@@ -4648,17 +4653,34 @@ export class BasicChatRunService {
               patchPart({ state: 'call', args, startTime, result: undefined, pauseReason: undefined, duration: undefined })
               await this.recordToolCallIntent(session.id, run.reply.id, { toolCallId, toolName, args, startTime })
               const bindDirectory = resolveApprovalWorkingDirectory({ args }, settings ?? {})
-              if (toolName === 'save_memory' || toolName === 'delete_memory') {
+              if (toolName === 'save_memory' || toolName === 'delete_memory' || toolName === 'knowledge_base') {
+                // Memory and knowledge-base tools run their own execute closures in main.
+                const isKnowledgeBase = toolName === 'knowledge_base'
                 let memoryResult: unknown
                 let memorySucceeded = true
+                let modelOutputText: string | undefined
                 try {
-                  const memoryTool = (await this.approvals?.memory?.(session.copilotId))?.tools[toolName]
-                  if (!memoryTool?.execute) throw new Error('Memory is unavailable for this chat.')
+                  const memoryTool = isKnowledgeBase
+                    ? (await this.approvals?.knowledgeBase?.(session.id))?.tools[toolName]
+                    : (await this.approvals?.memory?.(session.copilotId))?.tools[toolName]
+                  if (!memoryTool?.execute) {
+                    throw new Error(isKnowledgeBase ? 'No knowledge base is attached to this chat.' : 'Memory is unavailable for this chat.')
+                  }
                   memoryResult = await memoryTool.execute(args, { toolCallId, messages: [] } as never)
                   if (memoryResult && typeof memoryResult === 'object' && 'error' in memoryResult) memorySucceeded = false
+                  // Same model-facing text the renderer's toModelOutput captured onto the part.
+                  const formatted = (await memoryTool.toModelOutput?.({ toolCallId, input: args, output: memoryResult } as never)) as
+                    | { type?: unknown; value?: unknown }
+                    | undefined
+                  if (formatted?.type === 'text' && typeof formatted.value === 'string') modelOutputText = formatted.value
                 } catch (error) {
                   memorySucceeded = false
                   memoryResult = { error: error instanceof Error ? error.message : String(error) }
+                }
+                if (isKnowledgeBase && memorySucceeded) {
+                  // A knowledge-base read taints the run, as on the renderer path.
+                  tainted = true
+                  run.tainted = true
                 }
                 const memoryDuration = this.approvalNow() - startTime
                 await this.recordToolCallOutcome(session.id, run.reply.id, {
@@ -4675,6 +4697,7 @@ export class BasicChatRunService {
                   result: memoryResult,
                   duration: memoryDuration,
                   pauseReason: undefined,
+                  ...(modelOutputText !== undefined ? { modelOutputText } : {}),
                 })
                 continue
               }

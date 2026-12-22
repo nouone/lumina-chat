@@ -297,6 +297,8 @@ export interface BasicChatToolProgressEvent {
 export const basicChatReplyStream = 'basic-chat:reply-stream'
 /** The window reports which chat it shows; live reply pushes go only to that chat. */
 export const basicChatVisibleSession = 'basic-chat:visible-session'
+/** The window reports each chat's attached knowledge base ({ [sessionId]: { id, name } }) for the main-host knowledge_base tool. */
+export const basicChatKnowledgeBases = 'basic-chat:knowledge-bases'
 
 export type BasicChatReplyStreamEvent =
   | {

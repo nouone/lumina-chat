@@ -7,6 +7,7 @@ import {
   basicChatRunMirror,
   basicChatToolProgress,
   basicChatReplyStream,
+  basicChatKnowledgeBases,
   basicChatVisibleSession,
 } from '@shared/basic-chat-runs'
 import { z } from 'zod'
@@ -20,6 +21,8 @@ import { app, ipcMain, type WebContents } from 'electron'
 import { createModel } from './adapters'
 import { createBasicChatInferenceReservation } from './basic-chat-inference-reservation'
 import { createMemoryTools } from '@chatbox/core/application/memory'
+import { createKnowledgeBaseToolSet } from '@shared/tools/knowledge-base-toolset'
+import { mainKnowledgeBaseToolPort } from './knowledge-base/tool-port'
 import { BasicChatPromptPreparer, createBasicChatPromptHostRepository } from './basic-chat-prompt-preparation'
 import { BasicChatRunService, setBasicChatStepTrace } from './basic-chat-run-service'
 import { openBasicChatStorage } from './basic-chat-session-storage'
@@ -172,6 +175,16 @@ export function registerBasicChatRunHandlers(
     if (event.sender !== getOwner()) return
     visibleSessionId = typeof raw === 'string' && raw.length > 0 ? raw : null
   })
+  // Each chat's attached knowledge base, as the window's ui store holds it.
+  let knowledgeBases: Record<string, { id: number; name: string }> = {}
+  ipcMain.handle(basicChatKnowledgeBases, (event, raw: unknown) => {
+    if (event.sender !== getOwner()) return
+    const parsed = z.record(z.string(), z.object({ id: z.number(), name: z.string() }).optional()).safeParse(raw)
+    if (!parsed.success) return
+    knowledgeBases = Object.fromEntries(
+      Object.entries(parsed.data).filter((entry): entry is [string, { id: number; name: string }] => Boolean(entry[1]))
+    )
+  })
   const resolvePtcSupervisor = (): PtcSupervisor | undefined => {
     if (ptcSupervisor) return ptcSupervisor
     try {
@@ -291,6 +304,11 @@ export function registerBasicChatRunHandlers(
                   selection.scope.type === 'copilot' ||
                   desktopSettings.readForOperation().settings.memoryEnabled !== false
                 return enabled ? createMemoryTools({ memory: writes, scope: selection.scope }) : undefined
+              },
+              knowledgeBase: async (sessionId) => {
+                const knowledgeBase = knowledgeBases[sessionId]
+                if (!knowledgeBase) return undefined
+                return createKnowledgeBaseToolSet(mainKnowledgeBaseToolPort, knowledgeBase.id, knowledgeBase.name)
               },
               executeTool: (input) =>
                 executeMainHostTool(input, {

@@ -3,6 +3,7 @@ import { mainHostAuxiliaryEnabled } from '@/packages/host-auxiliary-generation'
 import { initializeRunLedger, runHistoryEnabled } from '@/stores/run-history'
 import { syncSessionAutoTitle } from '@/stores/session/naming'
 import { markMainHostRun } from '@/stores/sessionActivityStore'
+import { uiStore } from '@/stores/uiStore'
 
 /**
  * Main-host run mirror. Host-driven turns (BasicChatRunService via
@@ -15,6 +16,13 @@ import { markMainHostRun } from '@/stores/sessionActivityStore'
 export function startBasicChatRunMirror(): void {
   const desktop = typeof window !== 'undefined' ? window.electronAPI : undefined
   if (!desktop?.onBasicChatRunMirror) return
+  // The chat's knowledge-base binding lives in the window's ui store; main needs it to offer
+  // the knowledge_base tool. Push it now and on every change.
+  const pushKnowledgeBases = (map: unknown) => void desktop.invoke?.('basic-chat:knowledge-bases', map)?.catch?.(() => {})
+  pushKnowledgeBases(uiStore.getState().sessionKnowledgeBaseMap)
+  uiStore.subscribe((state, previous) => {
+    if (state.sessionKnowledgeBaseMap !== previous.sessionKnowledgeBaseMap) pushKnowledgeBases(state.sessionKnowledgeBaseMap)
+  })
   desktop.onBasicChatRunMirror((event) => {
     void applyMirrorEvent(event).catch(() => {})
     // Chat list spinner / unread dot for host-driven runs.

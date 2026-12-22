@@ -24,6 +24,7 @@ const MAIN_HOST_READ_TOOLS = new Set([
   'run_program',
   'web_search',
   'parse_link',
+  'knowledge_base',
   'load_skill',
 ])
 

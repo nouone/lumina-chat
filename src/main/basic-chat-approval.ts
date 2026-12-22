@@ -135,6 +135,8 @@ export interface BasicChatApprovalOptions {
    * main-owned store and the session's memory scope, or undefined when memory is off for it.
    */
   memory?: (copilotId: string | undefined) => Promise<{ tools: import('ai').ToolSet; description: string } | undefined>
+  /** The knowledge_base tool for a session's attached knowledge base, or undefined when none is attached. */
+  knowledgeBase?: (sessionId: string) => Promise<{ tools: import('ai').ToolSet } | undefined>
   /** Display-only push of the in-progress reply while a model step streams. */
   onReplyStream?: (event: import('@shared/basic-chat-runs').BasicChatReplyStreamEvent) => void
   /** Pushes run_program progress events (basic-chat:tool-progress). */

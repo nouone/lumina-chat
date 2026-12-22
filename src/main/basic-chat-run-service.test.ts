@@ -19,6 +19,7 @@ import type { ModelMessage } from 'ai'
 import { IDBFactory } from 'fake-indexeddb'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { createMemoryTools } from '@chatbox/core/application/memory'
+import { createKnowledgeBaseToolSet } from '@shared/tools/knowledge-base-toolset'
 import { CurrentSessionRepository } from '@/adapters/CurrentSessionRepository'
 import { createBasicChatRunClient } from '@/packages/basic-chat-run-client'
 import { IndexedDBSessionMetaStorage } from '@/storage/SessionMetaStorage'
@@ -808,6 +809,7 @@ async function setupWorkMode(options: {
   attachmentRag?: import('./main-host-tool-executor').MainHostToolExecutorOptions['attachmentRag']
   sandboxCode?: import('./main-host-tool-executor').MainHostToolExecutorOptions['sandboxCode']
   memory?: import('./basic-chat-approval').BasicChatApprovalOptions['memory']
+  knowledgeBase?: import('./basic-chat-approval').BasicChatApprovalOptions['knowledgeBase']
   /** Gates a provider step (index) before it yields its scripted parts. */
   beforeStep?: (index: number) => Promise<void>
   /** Whether the fake model advertises vision (image parts reach the prompt). */
@@ -861,6 +863,7 @@ async function setupWorkMode(options: {
       ...(options.attachmentRag ? { attachmentRag: options.attachmentRag } : {}),
       ...(options.sandboxCode ? { sandboxCode: options.sandboxCode } : {}),
       ...(options.memory ? { memory: options.memory } : {}),
+      ...(options.knowledgeBase ? { knowledgeBase: options.knowledgeBase } : {}),
     }
   )
   const session = await service.create(selection)
@@ -958,6 +961,59 @@ describe('main-host memory tools and chat-mode toolset (Slice 7l.2)', () => {
     await service.send(command(session.id))
     await vi.waitFor(async () => expect((await service.read(session.id))?.runs[0].status).toBe('completed'))
     expect(port.addMemoryForScope).toHaveBeenCalledWith({ type: 'global' }, 'Lives in Indiana')
+  })
+})
+
+describe('main-host knowledge_base tool', () => {
+  const chatMode = { agentMode: { value: 'off', locked: false, lockReason: null } }
+  function knowledgeBaseSeam() {
+    const port = {
+      search: vi.fn(async () => [{ fileId: 7, filename: 'guide.md', chunkIndex: 0, score: 0.9, text: 'Use tabs.' }]),
+      getFilesMeta: vi.fn(async () => [{ id: 7, filename: 'guide.md', status: 'done', chunkCount: 1, totalChunks: 1 }]),
+      readFileChunks: vi.fn(async () => []),
+      listFilesPaginated: vi.fn(async () => [{ id: 7, filename: 'guide.md', status: 'done', chunk_count: 1 }]),
+    }
+    const knowledgeBase = vi.fn(async (sessionId: string) =>
+      sessionId ? createKnowledgeBaseToolSet(port, 3, 'Docs') : undefined
+    )
+    return { port, knowledgeBase }
+  }
+
+  it('offers knowledge_base in chat mode when the chat has one attached', async () => {
+    const { knowledgeBase } = knowledgeBaseSeam()
+    const { service, session, optionsSeen } = await setupWorkMode({
+      settings: chatMode,
+      knowledgeBase,
+      script: [[text('Hi.')]],
+    })
+    await service.send(command(session.id))
+    await vi.waitFor(async () => expect((await service.read(session.id))?.runs[0].status).toBe('completed'))
+    expect(Object.keys(optionsSeen[0].tools ?? {})).toContain('knowledge_base')
+    expect(knowledgeBase).toHaveBeenCalledWith(session.id)
+  })
+
+  it('runs a knowledge_base search in main, keeps the formatted text and taints the run', async () => {
+    const { port, knowledgeBase } = knowledgeBaseSeam()
+    const { service, session, executeTool, store } = await setupWorkMode({
+      settings: { ...chatMode, commandApprovalMode: 'full_access' },
+      knowledgeBase,
+      script: [
+        [toolCallPart('call-1', 'knowledge_base', { command: 'search', query: 'indentation' }), toolFinish()],
+        [text('Tabs.')],
+      ],
+    })
+    const sent = await service.send(command(session.id))
+    if (!('user' in sent)) throw new Error('Expected admission')
+    await vi.waitFor(async () => expect((await service.read(session.id))?.runs[0].status).toBe('completed'))
+    expect(port.search).toHaveBeenCalledWith(3, 'indentation')
+    expect(executeTool).not.toHaveBeenCalled()
+    const reply = (await store.read(session.id))?.messages.find((message) => message.id === sent.reply.id)
+    const part = reply?.contentParts.find((p) => p.type === 'tool-call' && p.toolCallId === 'call-1') as
+      | { state?: string; modelOutputText?: string }
+      | undefined
+    expect(part?.state).toBe('result')
+    expect(part?.modelOutputText).toContain('Source: guide.md')
+    expect(reply?.basicChatRun?.tainted).toBe(true)
   })
 })
 
