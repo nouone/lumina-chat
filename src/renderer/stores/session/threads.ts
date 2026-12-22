@@ -1,6 +1,5 @@
 import { type CurrentThreadTarget, ThreadService } from '@chatbox/core/application/session'
 import { isActionAvailableInMode, resolveSessionMode } from '@chatbox/core/session/mode-policy'
-import * as defaults from '@shared/defaults'
 import type { SessionThread } from '@shared/types'
 import { v4 as uuidv4 } from 'uuid'
 import { rendererApplication } from '@/app/renderer-application'
@@ -19,7 +18,9 @@ const threadService = new ThreadService({
   },
   createId: uuidv4,
   now: Date.now,
-  getDefaultSystemPrompt: defaults.getDefaultPrompt,
+  // A new thread carries the chat's own system prompt; a chat without one stays without one
+  // instead of getting the built-in 'You are a helpful assistant.'
+  getDefaultSystemPrompt: () => '',
   getLiveMessageIds: (sessionId) =>
     new Set(rendererApplication.generationRuntime.list(sessionId).map((entry) => entry.messageId)),
   subscribeGenerationRuntime: (listener) => rendererApplication.generationRuntime.subscribe(listener),

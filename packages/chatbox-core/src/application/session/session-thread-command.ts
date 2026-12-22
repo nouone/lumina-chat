@@ -155,7 +155,8 @@ export async function planThreadStructure(
     if (systemId && !system) throw new Error('Missing system prompt message')
     const content = system ? getMessageText(system) : operation.summary ? '' : operation.defaultSystemPrompt
     const messages: Message[] = []
-    if (!operation.summary || content)
+    // No system message when there is no prompt to carry: an empty one would show as a blank bubble.
+    if (content)
       messages.push({
         id: operation.systemMessageId,
         role: 'system',
