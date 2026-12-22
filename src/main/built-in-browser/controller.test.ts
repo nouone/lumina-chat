@@ -153,6 +153,7 @@ vi.mock('electron', () => {
     webRequest: {
       // Site and origin policy blocks install here; the fake allows every request.
       onBeforeRequest: () => undefined,
+      onHeadersReceived: () => undefined,
       onResponseStarted: (listener: (details: RequestDetails) => void) => webRequest.responseStarted.push(listener),
       onErrorOccurred: (listener: (details: RequestDetails) => void) => webRequest.failed.push(listener),
     },
