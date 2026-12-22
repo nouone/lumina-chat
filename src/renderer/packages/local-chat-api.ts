@@ -114,9 +114,26 @@ async function webQueueItems(chatId: string): Promise<{ id: string; text: string
 export async function handleLocalChatCall(call: LocalChatCall): Promise<LocalChatResult> {
   const sessions = rendererApplication.sessions
   try {
+    if (call.action === 'models') {
+      return { status: 200, body: await chatModelChoices() }
+    }
     if (call.action === 'create') {
+      if (call.provider || call.modelId) {
+        const { items } = await chatModelChoices()
+        if (!items.some((item) => item.provider === call.provider && item.modelId === call.modelId))
+          return { status: 404, body: { error: 'Model not found' } }
+      }
       const { createEmpty } = await import('@/stores/session/crud')
       const session = await createEmpty('chat')
+      if (call.provider && call.modelId) {
+        // The same per-chat selection the desktop model picker writes.
+        const provider = call.provider
+        const modelId = call.modelId
+        await sessions.updateSessionHeader(session.id, (current) => {
+          if (!current) throw new Error('Session not found')
+          return { ...current, settings: { ...(current.settings || {}), provider, modelId } }
+        })
+      }
       if (call.folderId) {
         // The picker's chosen project is validated against the real folder
         // list; an unknown id is an error, not a silent unfiled fallback.
@@ -779,4 +796,45 @@ async function applyThinkingEffort(sessionId: string, level: 'off' | 'low' | 'me
       },
     }
   })
+}
+
+/**
+ * The chat models the phone page can pick for a new chat: every model of each provider Desktop
+ * can use (a key, sign-in or local engine with models), the same filter as the desktop picker.
+ */
+async function chatModelChoices(): Promise<{
+  items: { provider: string; providerName: string; modelId: string; name: string }[]
+  default: { provider: string; modelId: string } | null
+}> {
+  const [{ SystemProviders }, { isUsingOAuth, mergeSharedOAuthProviderSettings }, { CREDENTIAL_FREE_PROVIDER_IDS }, { ModelProviderEnum }, { default: platform }] =
+    await Promise.all([
+      import('@shared/defaults'),
+      import('@shared/oauth'),
+      import('@shared/providers/local-engine-defaults'),
+      import('@shared/types'),
+      import('@/platform'),
+    ])
+  const settings = settingsStore.getState().getSettings()
+  const items: { provider: string; providerName: string; modelId: string; name: string }[] = []
+  for (const provider of [...SystemProviders(), ...(settings.customProviders ?? [])]) {
+    if (provider.id === ModelProviderEnum.ChatboxAI) continue
+    const providerSettings = mergeSharedOAuthProviderSettings(provider.id, settings.providers)
+    const usable =
+      (!provider.isCustom &&
+        (providerSettings?.apiKey ||
+          isUsingOAuth(providerSettings || {}, platform.type) ||
+          (provider.id === ModelProviderEnum.Bedrock && providerSettings?.accessKey && providerSettings?.secretKey))) ||
+      ((provider.isCustom || CREDENTIAL_FREE_PROVIDER_IDS.has(provider.id)) && providerSettings?.models?.length)
+    if (!usable) continue
+    for (const model of providerSettings?.models || provider.defaultSettings?.models || []) {
+      items.push({
+        provider: provider.id,
+        providerName: provider.name,
+        modelId: model.modelId,
+        name: model.nickname || model.modelId,
+      })
+    }
+  }
+  const fallback = settings.defaultChatModel
+  return { items, default: fallback ? { provider: fallback.provider, modelId: fallback.model } : null }
 }

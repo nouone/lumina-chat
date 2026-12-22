@@ -16,6 +16,7 @@ export type LocalChatCall = {
     | 'judge'
     | 'approvals'
     | 'answer-approval'
+    | 'models'
   messageId?: string
   /** Approval answer route: the request id from the URL and the strict decision. */
   approvalRequestId?: string
@@ -49,6 +50,9 @@ export type LocalChatCall = {
   /** New-chat create call: files the chat under this project (folder). The
    * page's picker sends it; an unknown id is rejected, not ignored. */
   folderId?: string
+  /** New-chat create call: the chat model, one of the `models` call's items. Unknown pairs are rejected. */
+  provider?: string
+  modelId?: string
   /** Existing-chat web-browsing flip (set-web-browsing call): the phone globe
    * toggle applied to the chat currently open, through the same persisted
    * per-session switch the desktop Web-browsing button writes. `webSearch`

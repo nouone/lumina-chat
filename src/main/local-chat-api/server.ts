@@ -242,8 +242,24 @@ export async function startLocalChatApi(options: {
           reply(res, 400, { error: 'folderId must be a string (max 200 characters)' })
           return
         }
-        call = { action: 'create', ...(webSearch ? { webSearch: true } : {}), ...(folderId ? { folderId } : {}) }
-      } else if (req.method === 'GET' && url.pathname === '/api/chats') call = { action: 'list' }
+        // Chat model for the new chat: both fields or neither; the dispatch checks the pair exists.
+        const provider = (input as { provider?: unknown } | null)?.provider
+        const modelId = (input as { modelId?: unknown } | null)?.modelId
+        if (
+          (provider !== undefined || modelId !== undefined) &&
+          (typeof provider !== 'string' || typeof modelId !== 'string' || provider.length > 200 || modelId.length > 300)
+        ) {
+          reply(res, 400, { error: 'provider and modelId must be strings, given together' })
+          return
+        }
+        call = {
+          action: 'create',
+          ...(webSearch ? { webSearch: true } : {}),
+          ...(folderId ? { folderId } : {}),
+          ...(typeof provider === 'string' && typeof modelId === 'string' ? { provider, modelId } : {}),
+        }
+      } else if (req.method === 'GET' && url.pathname === '/api/models') call = { action: 'models' }
+      else if (req.method === 'GET' && url.pathname === '/api/chats') call = { action: 'list' }
       else if (req.method === 'GET' && match && !match[2])
         call = { action: 'read', chatId: decodeURIComponent(match[1]) }
       else if (req.method === 'GET' && match?.[2] === '/approvals')
