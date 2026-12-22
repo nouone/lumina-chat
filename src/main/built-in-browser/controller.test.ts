@@ -189,6 +189,15 @@ function flush() {
   return new Promise((resolve) => setTimeout(resolve, 0))
 }
 
+// These tests cover the controller without the run-history policy (site filter, origin approval);
+// a shell with VITE_RUN_HISTORY=1 set would otherwise turn them on.
+beforeEach(() => {
+  vi.stubEnv('VITE_RUN_HISTORY', '')
+})
+afterEach(() => {
+  vi.unstubAllEnvs()
+})
+
 describe('BuiltInBrowserController reads', () => {
   let controller: InstanceType<typeof BuiltInBrowserController>
   let host: FakeHost
