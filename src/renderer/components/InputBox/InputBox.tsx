@@ -461,9 +461,7 @@ const InputBox = forwardRef<InputBoxRef, InputBoxProps>(
     // Agent mode value for conditional toolbar rendering
     const agentModeEntry = useSessionAgentMode(currentSessionId || 'new')
     const sessionMode = resolveSessionMode(agentModeEntry.value)
-    // Chat mode has no message queue (mode policy): streaming keeps the Stop
-    // control and submits are blocked with the standard generating notice.
-    // Items already queued before the mode split still drain in order.
+    // Both modes queue while a reply runs (mode policy); queued items drain in order.
     const queueEnabled = isActionAvailableInMode('queue-message', sessionMode)
     // Same mode policy as the queue bar's "Send now": interjecting into the
     // running reply is a work-mode capability.

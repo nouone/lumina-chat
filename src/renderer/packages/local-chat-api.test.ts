@@ -318,10 +318,10 @@ it('reads history from the shared session repository, including partial assistan
   })
 })
 
-it('marks steerable only for work-mode sessions, matching the desktop queue rule', async () => {
+it('marks chat and work sessions steerable, matching the desktop queue rule', async () => {
   mocks.history.mockResolvedValueOnce({ messages: [], older: null })
   const plain = await handleLocalChatCall({ action: 'read', chatId: 'chat', limit: 50 })
-  expect(plain.body).toMatchObject({ steerable: false })
+  expect(plain.body).toMatchObject({ steerable: true })
   mocks.header.mockResolvedValueOnce({
     header: { id: 'chat', name: 'Work chat', type: 'chat', settings: { agentMode: { value: 'on' } } },
     revision: 5,

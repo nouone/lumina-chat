@@ -4296,7 +4296,6 @@ export class BasicChatRunService {
       const clearSteerRequests = this.store.clearQueuedSteerRequests?.bind(this.store)
       const initialReplyId = run.reply.id
       if (
-        !toolLoopEnabled &&
         insertMessageAfter &&
         splitGeneratingReply &&
         setSteerRequested &&
@@ -4415,6 +4414,47 @@ export class BasicChatRunService {
               },
             })
           : undefined
+      /**
+       * Ends the current assistant segment at a steering point: the finished segment stays
+       * above the steered user messages and a new continuation reply below them carries the run.
+       */
+      const splitForSteer = async (
+        contentParts: MessageContentParts,
+        usage: Message['usage'],
+        afterMessageId: string
+      ): Promise<void> => {
+        // A finalized segment is history: it must not keep the run marker,
+        // or reads report a stale 'running' run beside the live continuation.
+        const { basicChatRun: _basicChatRun, ...segment } = run.reply
+        const prefix: Message = {
+          ...segment,
+          generating: false,
+          contentParts,
+          status: [],
+          finishReason: 'steered',
+          usage: usage ?? run.reply.usage,
+        }
+        const continuation: Message = {
+          ...createMessage('assistant'),
+          generating: true,
+          ...(run.reply.model !== undefined ? { model: run.reply.model } : {}),
+          ...(run.reply.modelId !== undefined ? { modelId: run.reply.modelId } : {}),
+          ...(run.reply.suppressDesktopAutoRead !== undefined
+            ? { suppressDesktopAutoRead: run.reply.suppressDesktopAutoRead }
+            : {}),
+          basicChatRun: {
+            id: run.id,
+            commandId: run.commandId,
+            userId: run.user.id,
+            status: run.status,
+            ...(run.tainted || tainted ? { tainted: true } : {}),
+          },
+        }
+        if (!splitGeneratingReply) throw new Error('Steering segment split is unavailable')
+        await splitGeneratingReply(session.id, { prefix, continuation, afterMessageId })
+        run.reply = continuation
+        steering?.admitAnchor(continuation.id)
+      }
       for (;;) {
         stepNumber += 1
         // The request about to go out, numbered like the stream processor numbers steps,
@@ -4523,8 +4563,10 @@ export class BasicChatRunService {
           // received content and duplicates none of it. The stream is finished
           // once finishReason is set, so a request arriving then simply waits
           // for turn-end delivery instead of splitting a completed reply.
+          // Tool-loop runs steer at step boundaries instead (below), never inside a step's stream.
           if (
             steering &&
+            !toolLoopEnabled &&
             state.finishReason === undefined &&
             !signal.aborted &&
             this.steerSignals.delete(session.id)
@@ -4602,41 +4644,7 @@ export class BasicChatRunService {
         if (steer) {
         const lastSteered = steer.consumed[steer.consumed.length - 1]
         if (steer.hasOutput) {
-          // A finalized segment is history: it must not keep the run marker,
-          // or reads report a stale 'running' run beside the live continuation.
-          const { basicChatRun: _basicChatRun, ...segment } = run.reply
-          const prefix: Message = {
-            ...segment,
-            generating: false,
-            contentParts: steer.contentParts,
-            status: [],
-            finishReason: 'steered',
-            usage: steer.usage ?? run.reply.usage,
-          }
-          const continuation: Message = {
-            ...createMessage('assistant'),
-            generating: true,
-            ...(run.reply.model !== undefined ? { model: run.reply.model } : {}),
-            ...(run.reply.modelId !== undefined ? { modelId: run.reply.modelId } : {}),
-            ...(run.reply.suppressDesktopAutoRead !== undefined
-              ? { suppressDesktopAutoRead: run.reply.suppressDesktopAutoRead }
-              : {}),
-            basicChatRun: {
-              id: run.id,
-              commandId: run.commandId,
-              userId: run.user.id,
-              status: run.status,
-              ...(run.tainted || tainted ? { tainted: true } : {}),
-            },
-          }
-          if (!splitGeneratingReply) throw new Error('Steering segment split is unavailable')
-          await splitGeneratingReply(session.id, {
-            prefix,
-            continuation,
-            afterMessageId: lastSteered.id,
-          })
-          run.reply = continuation
-          steering?.admitAnchor(continuation.id)
+          await splitForSteer(steer.contentParts, steer.usage, lastSteered.id)
         } else {
           // The empty reply row was reparented below the steered messages by the
           // insert-after writes; it stays the continuation segment.
@@ -4932,6 +4940,24 @@ export class BasicChatRunService {
             requestPrompt = [...requestPrompt, ...this.mainHostStepMessages(state.contentParts.slice(stepStart))]
             baseParts = state.contentParts
             toolSteps += 1
+            // Steering point: the step's tool results are in, the next model call has not gone out.
+            // Steered messages join the conversation here and the reply continues below them.
+            if (steering && !signal.aborted && this.steerSignals.delete(session.id)) {
+              let outcome: Awaited<ReturnType<GenerationSteeringConsumer['inject']>> | undefined
+              try {
+                outcome = await steering.inject(requestPrompt, run.reply.id)
+              } catch (error) {
+                this.reportError(error)
+              }
+              if (outcome?.consumed.length) {
+                const lastSteered = outcome.consumed[outcome.consumed.length - 1]
+                run.reply.contentParts = state.contentParts
+                await splitForSteer(state.contentParts, state.usage, lastSteered.id)
+                steerAnchorId = lastSteered.id
+                if (outcome.messages) requestPrompt = outcome.messages
+                baseParts = run.reply.contentParts
+              }
+            }
             if (toolSteps >= MAIN_HOST_MAX_TOOL_STEPS) {
               // Never end a capped turn as a silent "Completed": say why it stopped.
               throw new RunSurfaceError(

@@ -35,9 +35,9 @@ describe('isActionAvailableInMode', () => {
     expect(isActionAvailableInMode('delete-message', 'chat')).toBe(true)
   })
 
-  it('removes queueing and steering from chat mode', () => {
+  it('offers queueing and steering in both modes', () => {
     for (const action of ['queue-message', 'steer-queued-message'] as const) {
-      expect(isActionAvailableInMode(action, 'chat')).toBe(false)
+      expect(isActionAvailableInMode(action, 'chat')).toBe(true)
       expect(isActionAvailableInMode(action, 'work')).toBe(true)
     }
   })

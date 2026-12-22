@@ -966,6 +966,52 @@ describe('main-host memory tools and chat-mode toolset (Slice 7l.2)', () => {
   })
 })
 
+describe('main-host tool-loop steering', () => {
+  it('injects a steered message at the next step boundary and continues below it', async () => {
+    let release!: () => void
+    const held = new Promise<void>((resolve) => {
+      release = resolve
+    })
+    const { service, session, store, calls } = await setupWorkMode({
+      settings: { commandApprovalMode: 'full_access' },
+      beforeStep: async (index) => {
+        if (index === 0) await held
+      },
+      script: [
+        [toolCallPart('call-1', 'read_file', { file_path: 'note.txt' }), toolFinish()],
+        [text('Done.')],
+      ],
+    })
+    const first = await service.send(command(session.id))
+    if (!('user' in first)) throw new Error('Expected admission')
+    const steerId = randomUUID()
+    await expect(service.send({ sessionId: session.id, commandId: steerId, text: 'Use the other file' })).resolves.toEqual({
+      status: 'queued',
+      entryId: steerId,
+    })
+    await expect(service.requestSteer({ sessionId: session.id, entryId: steerId })).resolves.toBe(true)
+    release()
+    await vi.waitFor(async () => expect((await service.read(session.id))?.runs[0].status).toBe('completed'))
+    expect(calls).toHaveLength(2)
+    const lastPrompt = calls[1]
+    const lastUser = lastPrompt[lastPrompt.length - 1]
+    expect(lastUser).toMatchObject({ role: 'user' })
+    expect(JSON.stringify(lastUser)).toContain('Use the other file')
+    // The tool step stays above the steered message; the continuation answers below it.
+    const read = await store.read(session.id)
+    const transcript = read?.messages.filter((m) => m.role !== 'system') ?? []
+    expect(transcript.map((m) => [m.role, m.steered === true])).toEqual([
+      ['user', false],
+      ['assistant', false],
+      ['user', true],
+      ['assistant', false],
+    ])
+    expect(transcript[1]).toMatchObject({ finishReason: 'steered', generating: false })
+    expect(transcript[1].contentParts.some((part) => part.type === 'tool-call')).toBe(true)
+    expect(await store.readQueuedRequests(session.id)).toEqual([])
+  })
+})
+
 describe('main-host browser tool (7i)', () => {
   const chatMode = { agentMode: { value: 'off', locked: false, lockReason: null } }
   beforeEach(() => {

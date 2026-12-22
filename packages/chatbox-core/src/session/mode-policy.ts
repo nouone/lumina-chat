@@ -62,7 +62,8 @@ const WORK_MODE_UNAVAILABLE: ReadonlySet<ModePolicyAction> = new Set([
   'thread-history',
 ])
 
-const CHAT_MODE_UNAVAILABLE: ReadonlySet<ModePolicyAction> = new Set(['queue-message', 'steer-queued-message'])
+// Chat mode runs tools on the main host too (web, memory, browser), so it queues and steers like Work Mode.
+const CHAT_MODE_UNAVAILABLE: ReadonlySet<ModePolicyAction> = new Set()
 
 export function isActionAvailableInMode(action: ModePolicyAction, mode: SessionMode): boolean {
   return !(mode === 'work' ? WORK_MODE_UNAVAILABLE : CHAT_MODE_UNAVAILABLE).has(action)
