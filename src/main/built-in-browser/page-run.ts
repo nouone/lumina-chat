@@ -44,7 +44,7 @@ function executeWithin(contents: WebContents, source: string, timeoutMs: number)
  */
 export class PageRun {
   readonly outcome: Promise<BuiltInBrowserRunResult>
-  private readonly operationKey: string
+  readonly operationKey: string
   private readonly failedRequests: FailedRequest[] = []
   private navigated = false
   /** The document the script runs in went away: replaced, turned into an error page, or its renderer died. */

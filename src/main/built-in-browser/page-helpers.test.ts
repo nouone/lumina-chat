@@ -213,4 +213,40 @@ describe('built-in browser page helpers', () => {
       'Timed out after 150ms waiting for the condition'
     )
   })
+
+  it('sends real input through the host in call order and falls back when it cannot deliver', async () => {
+    document.body.innerHTML = '<input id="q" value="old"><button id="b">Go</button>'
+    const sent: string[] = []
+    const operation: { cancelled: boolean; key: string; inputDone?: (id: number, error: string | null) => void } = {
+      cancelled: false,
+      key: 'k',
+    }
+    vi.stubGlobal('__luminaInput', (payload: string) => {
+      const request = JSON.parse(payload)
+      sent.push(request.kind)
+      setTimeout(() => {
+        if (request.kind === 'insertText') (document.activeElement as HTMLInputElement).value = request.text
+        // The host cannot deliver keys here: press falls back to synthetic events.
+        operation.inputDone?.(request.id, request.kind === 'key' ? 'no key' : null)
+      }, 1)
+    })
+    document.elementFromPoint = () => document.getElementById('b')
+    const helpers = loadHelpers(operation) as unknown as {
+      click(target: string): Promise<string>
+      fill(target: string, text: string): Promise<string>
+      press(key: string): Promise<void>
+    }
+    const keys: string[] = []
+    document.getElementById('q')?.addEventListener('keydown', (event) => keys.push(event.key))
+    const clicked = helpers.click('#b')
+    const filled = helpers.fill('#q', 'new')
+    const pressed = helpers.press('Enter')
+    expect(await clicked).toBe('Go')
+    expect(await filled).toBe('new')
+    await pressed
+    expect(sent).toEqual(['click', 'insertText', 'key'])
+    expect(keys).toEqual(['Enter'])
+    expect(() => helpers.click('#missing')).toThrow('No element matches #missing')
+    vi.unstubAllGlobals()
+  })
 })

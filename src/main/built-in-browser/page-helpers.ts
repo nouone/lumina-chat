@@ -1,3 +1,4 @@
+import { PAGE_INPUT_BINDING } from './page-input'
 import { PAGE_REFS_SOURCE, REF_PATTERN_SOURCE } from './page-snapshot'
 
 /**
@@ -9,7 +10,10 @@ import { PAGE_REFS_SOURCE, REF_PATTERN_SOURCE } from './page-snapshot'
  * `operation` is an expression for the run's `{ cancelled }` record. Once the host stops waiting it
  * sets `cancelled`, and waiting helpers throw so the script stops at its next wait.
  *
- * Events dispatched here are synthetic (`isTrusted` is false) and trigger no default key actions.
+ * With the host's input binding, click, fill and press send real (trusted) input through main, one
+ * action at a time in call order, and return promises; a script that does not await them still sees
+ * them finish before it reports. Without the binding, or when the host cannot deliver an action,
+ * they dispatch synthetic events (`isTrusted` false, no default key actions) and return directly.
  */
 export function pageHelpersSource(operation: string): string {
   return `const browser = ((operation) => {
@@ -120,6 +124,121 @@ export function pageHelpersSource(operation: string): string {
       element = inner;
     }
   };
+  const syntheticClick = (element) => {
+    const point = pointAt(element);
+    fire(element, 'pointerover', point);
+    fire(element, 'mouseover', point);
+    fire(element, 'pointerdown', { ...point, button: 0, buttons: 1 });
+    fire(element, 'mousedown', { ...point, button: 0, buttons: 1 });
+    if (typeof element.focus === 'function') element.focus({ preventScroll: true });
+    fire(element, 'pointerup', { ...point, button: 0 });
+    fire(element, 'mouseup', { ...point, button: 0 });
+    fire(element, 'click', { ...point, button: 0, detail: 1 });
+  };
+  const syntheticPress = (key, element) => {
+    const init = { key, bubbles: true, cancelable: true, composed: true };
+    const KeyEvent = (element.ownerDocument.defaultView || window).KeyboardEvent;
+    // As in a browser, a canceled keydown suppresses keypress, and either one cancels the default action.
+    let proceed = element.dispatchEvent(new KeyEvent('keydown', init));
+    if (proceed && (key.length === 1 || key === 'Enter')) proceed = element.dispatchEvent(new KeyEvent('keypress', init));
+    element.dispatchEvent(new KeyEvent('keyup', init));
+    if (proceed && key === 'Enter' && element.localName === 'input' && element.form) element.form.requestSubmit();
+  };
+  // Real input through the host: the binding main installs, one action at a time in call order.
+  const hostInput = typeof globalThis[${JSON.stringify(PAGE_INPUT_BINDING)}] === 'function' ? globalThis[${JSON.stringify(PAGE_INPUT_BINDING)}] : null;
+  const inputWaiters = new Map();
+  let inputSeq = 0;
+  let inputChain = Promise.resolve();
+  operation.inputDone = (id, error) => {
+    const done = inputWaiters.get(id);
+    if (done) done(error);
+  };
+  operation.flushInput = () => inputChain;
+  // Resolves true once the host delivered the input, false when it could not.
+  const host = (request) => new Promise((resolve) => {
+    const id = ++inputSeq;
+    const timer = setTimeout(() => finish('timeout'), 3000);
+    const finish = (error) => {
+      clearTimeout(timer);
+      inputWaiters.delete(id);
+      resolve(!error);
+    };
+    inputWaiters.set(id, finish);
+    try {
+      hostInput(JSON.stringify({ operation: operation.key, id, ...request }));
+    } catch {
+      finish('unavailable');
+    }
+  });
+  const act = (work, fallback) => {
+    if (!hostInput) return fallback();
+    const run = inputChain.then(() => {
+      checkCancelled();
+      return work();
+    });
+    inputChain = run.then(() => undefined, () => undefined);
+    return run;
+  };
+  // The element's centre in top-level viewport coordinates, when a real click there lands on it.
+  const hostPoint = (element, point) => {
+    const doc = element.ownerDocument;
+    let hit = doc.elementFromPoint(point.clientX, point.clientY);
+    while (hit && hit.shadowRoot) {
+      const inner = hit.shadowRoot.elementFromPoint(point.clientX, point.clientY);
+      if (!inner || inner === hit) break;
+      hit = inner;
+    }
+    let onTarget = false;
+    for (let node = hit; node; node = node.parentNode || node.host) {
+      if (node === element) {
+        onTarget = true;
+        break;
+      }
+    }
+    if (!onTarget) return null;
+    let x = point.clientX;
+    let y = point.clientY;
+    for (let view = doc.defaultView; view && view !== window; ) {
+      const frame = view.frameElement;
+      if (!frame) return null;
+      const rect = frame.getBoundingClientRect();
+      x += rect.left + frame.clientLeft;
+      y += rect.top + frame.clientTop;
+      view = frame.ownerDocument.defaultView;
+    }
+    return { x, y };
+  };
+  const syntheticFill = (element, value) => {
+    // A same-origin frame's elements come from that frame's realm and document.
+    const frame = element.ownerDocument.defaultView || window;
+    const frameDocument = element.ownerDocument;
+    element.scrollIntoView({ block: 'center' });
+    if (typeof element.focus === 'function') element.focus({ preventScroll: true });
+    if (element instanceof frame.HTMLSelectElement) {
+      const option = Array.from(element.options).find((item) => item.value === value || item.text.trim() === value);
+      if (!option) throw new Error('No option ' + value + ' in ' + nameForError(element));
+      element.value = option.value;
+    } else if (element instanceof frame.HTMLInputElement || element instanceof frame.HTMLTextAreaElement) {
+      const prototype = element instanceof frame.HTMLTextAreaElement ? frame.HTMLTextAreaElement.prototype : frame.HTMLInputElement.prototype;
+      Object.getOwnPropertyDescriptor(prototype, 'value').set.call(element, value);
+    } else if (element.isContentEditable) {
+      const selection = frame.getSelection();
+      const range = frameDocument.createRange();
+      range.selectNodeContents(element);
+      selection.removeAllRanges();
+      selection.addRange(range);
+      if (!frameDocument.execCommand('insertText', false, value)) {
+        element.textContent = value;
+        element.dispatchEvent(new frame.InputEvent('input', { bubbles: true, composed: true, inputType: 'insertText', data: value }));
+      }
+      return element.innerText;
+    } else {
+      throw new Error(nameForError(element) + ' is not a text field, select or editable element.');
+    }
+    element.dispatchEvent(new frame.InputEvent('input', { bubbles: true, composed: true, inputType: 'insertText', data: value }));
+    element.dispatchEvent(new frame.Event('change', { bubbles: true }));
+    return element.value;
+  };
   const scrollableArea = () => {
     const root = document.scrollingElement || document.documentElement;
     if (root.scrollHeight > root.clientHeight + 1) return root;
@@ -166,61 +285,58 @@ export function pageHelpersSource(operation: string): string {
     click: (target) => {
       checkCancelled();
       const element = resolve(target);
-      const point = pointAt(element);
-      fire(element, 'pointerover', point);
-      fire(element, 'mouseover', point);
-      fire(element, 'pointerdown', { ...point, button: 0, buttons: 1 });
-      fire(element, 'mousedown', { ...point, button: 0, buttons: 1 });
-      if (typeof element.focus === 'function') element.focus({ preventScroll: true });
-      fire(element, 'pointerup', { ...point, button: 0 });
-      fire(element, 'mouseup', { ...point, button: 0 });
-      fire(element, 'click', { ...point, button: 0, detail: 1 });
-      return labelFor(element);
+      const label = labelFor(element);
+      return act(async () => {
+        const at = hostPoint(element, pointAt(element));
+        if (!at || !(await host({ kind: 'click', x: at.x, y: at.y }))) syntheticClick(element);
+        return label;
+      }, () => {
+        syntheticClick(element);
+        return label;
+      });
     },
     fill: (target, text) => {
       checkCancelled();
       const element = resolve(target);
       const value = String(text);
-      // A same-origin frame's elements come from that frame's realm and document.
       const frame = element.ownerDocument.defaultView || window;
-      const frameDocument = element.ownerDocument;
-      element.scrollIntoView({ block: 'center' });
-      if (typeof element.focus === 'function') element.focus({ preventScroll: true });
+      const isField = element instanceof frame.HTMLInputElement || element instanceof frame.HTMLTextAreaElement;
       if (element instanceof frame.HTMLSelectElement) {
-        const option = Array.from(element.options).find((item) => item.value === value || item.text.trim() === value);
-        if (!option) throw new Error('No option ' + value + ' in ' + nameForError(element));
-        element.value = option.value;
-      } else if (element instanceof frame.HTMLInputElement || element instanceof frame.HTMLTextAreaElement) {
-        const prototype = element instanceof frame.HTMLTextAreaElement ? frame.HTMLTextAreaElement.prototype : frame.HTMLInputElement.prototype;
-        Object.getOwnPropertyDescriptor(prototype, 'value').set.call(element, value);
-      } else if (element.isContentEditable) {
-        const selection = frame.getSelection();
-        const range = frameDocument.createRange();
-        range.selectNodeContents(element);
-        selection.removeAllRanges();
-        selection.addRange(range);
-        if (!frameDocument.execCommand('insertText', false, value)) {
-          element.textContent = value;
-          element.dispatchEvent(new frame.InputEvent('input', { bubbles: true, composed: true, inputType: 'insertText', data: value }));
-        }
-        return element.innerText;
-      } else {
+        if (!Array.from(element.options).some((item) => item.value === value || item.text.trim() === value))
+          throw new Error('No option ' + value + ' in ' + nameForError(element));
+      } else if (!isField && !element.isContentEditable) {
         throw new Error(nameForError(element) + ' is not a text field, select or editable element.');
       }
-      element.dispatchEvent(new frame.InputEvent('input', { bubbles: true, composed: true, inputType: 'insertText', data: value }));
-      element.dispatchEvent(new frame.Event('change', { bubbles: true }));
-      return element.value;
+      if (!value || !(isField || element.isContentEditable)) return act(async () => syntheticFill(element, value), () => syntheticFill(element, value));
+      return act(async () => {
+        // Select the current contents, then type over them as real text input.
+        element.scrollIntoView({ block: 'center' });
+        if (typeof element.focus === 'function') element.focus({ preventScroll: true });
+        if (isField) {
+          try {
+            element.select();
+          } catch {}
+        } else {
+          const selection = frame.getSelection();
+          const range = element.ownerDocument.createRange();
+          range.selectNodeContents(element);
+          selection.removeAllRanges();
+          selection.addRange(range);
+        }
+        if (!(await host({ kind: 'insertText', text: value }))) return syntheticFill(element, value);
+        if (!isField) return element.innerText;
+        element.dispatchEvent(new frame.Event('change', { bubbles: true }));
+        return element.value;
+      }, () => syntheticFill(element, value));
     },
     press: (key, target) => {
       checkCancelled();
-      const element = target ? resolve(target) : focusedElement();
-      const init = { key, bubbles: true, cancelable: true, composed: true };
-      const KeyEvent = (element.ownerDocument.defaultView || window).KeyboardEvent;
-      // As in a browser, a canceled keydown suppresses keypress, and either one cancels the default action.
-      let proceed = element.dispatchEvent(new KeyEvent('keydown', init));
-      if (proceed && (key.length === 1 || key === 'Enter')) proceed = element.dispatchEvent(new KeyEvent('keypress', init));
-      element.dispatchEvent(new KeyEvent('keyup', init));
-      if (proceed && key === 'Enter' && element.localName === 'input' && element.form) element.form.requestSubmit();
+      const element = target ? resolve(target) : null;
+      return act(async () => {
+        if (element && typeof element.focus === 'function') element.focus({ preventScroll: true });
+        const focused = element || focusedElement();
+        if (!(await host({ kind: 'key', key: String(key) }))) syntheticPress(key, focused);
+      }, () => syntheticPress(key, element || focusedElement()));
     },
     scroll: (amount, within) => {
       checkCancelled();

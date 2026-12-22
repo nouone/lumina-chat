@@ -68,6 +68,8 @@ export class PageTracker {
   private pendingSource: BuiltInBrowserNavigationSource | null = null
   private userInteracted = false
   private lastInputAt = 0
+  /** Input main is sending on a run's behalf; it is not the user's. */
+  private hostInputs = 0
   private running: RunningScript | null = null
   readonly downloads: PageDownloads
 
@@ -129,12 +131,25 @@ export class PageTracker {
       if (isMainFrame && contents.getURL() !== this.currentRef?.url) renew()
     })
     contents.on('input-event', (_event, input) => {
-      if (!USER_INPUT_TYPES.has(input.type)) return
+      if (!USER_INPUT_TYPES.has(input.type) || this.hostInputs > 0) return
       this.userInteracted = true
       this.lastInputAt = Date.now()
       this.downloads.endLingeringCapture()
     })
     contents.on('render-process-gone', (_event, details) => this.fail(`The page crashed (${details.reason})`))
+  }
+
+  /** Runs `send`, which delivers input for a run, without counting that input as the user's. */
+  async withHostInput<T>(send: () => Promise<T>): Promise<T> {
+    this.hostInputs += 1
+    try {
+      return await send()
+    } finally {
+      // The page's input events can be reported just after the command resolves.
+      setTimeout(() => {
+        this.hostInputs -= 1
+      }, 100)
+    }
   }
 
   /** The document shown is ready and no navigation is replacing it. */

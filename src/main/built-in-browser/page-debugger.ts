@@ -13,6 +13,18 @@ export class PageDebugger {
   private readonly listeners = new Set<EventListener>()
   private attached = false
   private endSession: (() => void) | null = null
+  private sessionCount = 0
+
+  /** Numbers the current attachment; 0 while detached. State set by commands lasts one session. */
+  get session(): number {
+    return this.attached ? this.sessionCount : 0
+  }
+
+  /** Calls `listener` with every event of every session until the returned function is called. */
+  onEvent(listener: EventListener): () => void {
+    this.listeners.add(listener)
+    return () => this.listeners.delete(listener)
+  }
 
   constructor(private readonly contents: WebContents) {}
 
@@ -79,6 +91,7 @@ export class PageDebugger {
       throw new DebuggerUnavailableError(error instanceof Error ? error.message : String(error))
     }
     this.attached = true
+    this.sessionCount += 1
     const onMessage = (_event: Electron.Event, method: string, params: unknown) => {
       for (const listener of [...this.listeners]) listener(method, params)
     }

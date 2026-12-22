@@ -49,7 +49,7 @@ export function runScriptSource(code: string, expectedUrl: string, operationKey:
   const key = JSON.stringify(operationKey)
   return `(async () => {
     if (location.href !== ${JSON.stringify(expectedUrl)}) return { kind: 'page_changed' };
-    const __chatboxOperation = { cancelled: false, violations: [] };
+    const __chatboxOperation = { key: ${key}, cancelled: false, violations: [] };
     Object.defineProperty(window, ${key}, { value: __chatboxOperation, configurable: true });
     const __chatboxOnViolation = (event) => {
       if (__chatboxOperation.violations.length >= ${MAX_DIAGNOSTIC_ENTRIES}) return;
@@ -67,6 +67,8 @@ export function runScriptSource(code: string, expectedUrl: string, operationKey:
       let result;
       try {
         result = await (async () => {\n${code}\n})();
+        // Clicks and keys the script did not await still finish before it reports.
+        if (typeof __chatboxOperation.flushInput === 'function') await __chatboxOperation.flushInput();
       } catch (error) {
         await __chatboxDrain();
         return __chatboxFail('', error);
