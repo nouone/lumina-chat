@@ -1019,6 +1019,23 @@ describe('main-host command admission follows the session approval mode', () => 
   )
 })
 
+describe('scheduled_tasks admission (Phase 2)', () => {
+  const safety = defaultSafety()
+  const decide = (action: string, approvalMode: 'smart' | 'always_ask' | 'full_access', tainted = false) =>
+    evaluateMainHostToolAdmission({ toolName: 'scheduled_tasks', args: { action }, safety, approvalMode, tainted })
+
+  it('asks before saving a scheduled prompt outside Full access', () => {
+    for (const action of ['create', 'update']) {
+      expect(decide(action, 'smart')).toMatchObject({ outcome: 'approval-required', reason: 'Approve this scheduled task.' })
+      expect(decide(action, 'full_access').outcome).toBe('allowed')
+    }
+  })
+
+  it('lists, pauses and deletes without asking', () => {
+    for (const action of ['list', 'pause', 'delete', 'run_now']) expect(decide(action, 'smart').outcome).toBe('allowed')
+  })
+})
+
 describe('main-host MCP tool approval (7g pass 3)', () => {
   const mcpToolName = 'mcp__fixture__echo'
   const mcpArgs = { text: 'hello' }
