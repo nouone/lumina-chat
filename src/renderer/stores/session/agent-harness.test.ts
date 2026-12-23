@@ -1761,8 +1761,8 @@ describe('session prompt context snapshot', () => {
     const serialized = JSON.stringify(prepared.coreMessages)
     expect(serialized).toContain('You are Chatbox agent')
     expect(serialized).toContain('## Soul')
-    // Untouched template falls back to the default persona.
-    expect(serialized).toContain('Be genuinely helpful, not performatively helpful')
+    // A new profile's Soul is the owner's own (DEFAULT_SOUL), used as written.
+    expect(serialized).toContain('## Personality & Tone')
     expect(serialized).toContain('Session context captured:')
     // A session system prompt without a Copilot stays out of the agent request.
     expect(serialized).not.toContain('You are a pirate copilot.')

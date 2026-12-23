@@ -55,7 +55,10 @@ vi.mock('@/components/common/Avatar', () => ({ AssistantAvatar: () => <div /> })
 vi.mock('@/components/Image', () => ({ handleImageInputAndSave: vi.fn(), ImageInStorage: () => <div /> }))
 vi.mock('@/components/ui/tooltip', () => ({ AppTooltip: ({ children }: { children: ReactNode }) => children }))
 vi.mock('@/adapters/CurrentBlobStorage', () => ({ currentBlobStorage: { set: vi.fn() } }))
-vi.mock('@/storage/StoreStorage', () => ({ StorageKeyGenerator: { picture: (key: string) => `picture:${key}` } }))
+vi.mock('@/storage/StoreStorage', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@/storage/StoreStorage')>()),
+  StorageKeyGenerator: { picture: (key: string) => `picture:${key}` },
+}))
 
 vi.mock('@/app/renderer-application', () => ({
   rendererApplication: {

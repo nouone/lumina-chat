@@ -21,8 +21,8 @@ describe('defaults', () => {
     expect(result.messageLayout).toBe('bubble')
   })
 
-  it('settings() returns allowReportingAndTracking as true', () => {
-    expect(settings().allowReportingAndTracking).toBe(true)
+  it('settings() turns reporting and tracking off', () => {
+    expect(settings().allowReportingAndTracking).toBe(false)
   })
 
   it('uses default interface colors for legacy settings', () => {
@@ -114,11 +114,12 @@ describe('defaults', () => {
     expect(settings().defaultPrompt).toBe(getDefaultPrompt())
   })
 
-  it('chatSessionSettings() returns provider and modelId', () => {
+  it('chatSessionSettings() leaves the model to the user and keeps all context', () => {
     const result: SessionSettings = chatSessionSettings()
 
-    expect(result.provider).toBe(ModelProviderEnum.ChatboxAI)
-    expect(result.modelId).toBe('chatboxai-4')
+    expect(result.provider).toBeUndefined()
+    expect(result.modelId).toBeUndefined()
+    expect(result.maxContextMessageCount).toBe(Number.MAX_SAFE_INTEGER)
   })
 
   it('pictureSessionSettings() returns provider, modelId, dalleStyle, imageGenerateNum', () => {
