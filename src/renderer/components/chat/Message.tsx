@@ -911,11 +911,11 @@ const _Message: FC<Props> = (props) => {
   const isClassicMessage = isClassicLayout && (msg.role === 'assistant' || msg.role === 'user')
   const isRightAlignedMessage = shouldRightAlignMessage(messageLayout, msg.role)
   const messageRoleClass = getMessageRoleClass(msg.role)
-  const shouldShowAvatar = showAvatar ?? true
+  const shouldShowAvatar = showAvatar ?? false
   // Small screens put a smaller assistant avatar above the reply so the text keeps the full width.
   const stackAssistantAvatar = isSmallScreen && shouldShowAvatar && msg.role === 'assistant'
   const stackedAssistantAvatar = stackAssistantAvatar && (
-    <Box className={cn('relative mb-1 w-fit self-start', msg.generating && 'animate-pulse')}>
+    <Box className={cn('relative mb-1 w-fit self-start')}>
       <AssistantAvatar
         size={24}
         avatarKey={assistantAvatarKey}
@@ -1465,7 +1465,7 @@ const _Message: FC<Props> = (props) => {
       >
         <Flex gap="xs" align="flex-start" className="w-full min-w-0">
           {shouldShowAvatar && !stackAssistantAvatar && (
-            <Box className={cn('relative shrink-0', msg.role !== 'assistant' ? 'mt-1' : 'mt-2', msg.role === 'assistant' && msg.generating && 'animate-pulse')}>
+            <Box className={cn('relative shrink-0', msg.role !== 'assistant' ? 'mt-1' : 'mt-2')}>
               {msg.role === 'assistant' ? (
                 <AssistantAvatar
                   avatarKey={assistantAvatarKey}
@@ -1522,7 +1522,7 @@ const _Message: FC<Props> = (props) => {
       <Grid container wrap="nowrap" spacing={1.5}>
         {shouldShowAvatar && !stackAssistantAvatar && (
           <Grid item>
-            <Box className={cn('relative', msg.role !== 'assistant' ? 'mt-1' : 'mt-2', msg.role === 'assistant' && msg.generating && 'animate-pulse')}>
+            <Box className={cn('relative', msg.role !== 'assistant' ? 'mt-1' : 'mt-2')}>
               {
                 {
                   assistant: (

@@ -94,7 +94,7 @@ export function createDefaultSettings(): Settings {
     showModelName: true,
     showMessageTimestamp: false,
     showFirstTokenLatency: false,
-    showAvatar: true,
+    showAvatar: false,
     hideSystemPromptMessage: false,
     messageLayout: 'bubble',
     autoScrollNewMessagesToTop: false,

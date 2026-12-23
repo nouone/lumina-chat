@@ -265,7 +265,7 @@ export function RouteComponent() {
         <SettingSwitchRow
           id="show-avatar"
           label={t('Show Avatar')}
-          checked={settings.showAvatar ?? true}
+          checked={settings.showAvatar ?? false}
           onChange={(checked) => setSettings({ showAvatar: checked })}
         />
         <SettingSwitchRow
