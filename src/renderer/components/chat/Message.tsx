@@ -205,7 +205,6 @@ const _Message: FC<Props> = (props) => {
   const enableMarkdownRendering = useSettingsStore((state) => state.enableMarkdownRendering)
   const enableLaTeXRendering = useSettingsStore((state) => state.enableLaTeXRendering)
   const enableMermaidRendering = useSettingsStore((state) => state.enableMermaidRendering)
-  const showAvatar = useSettingsStore((state) => state.showAvatar)
   const messageLayout = useSettingsStore((state) => state.messageLayout)
   const generationRuntimeActive = useIsGenerationRuntimeActive(sessionId, msg.id)
   // Read aloud keeps the action bar pinned visible while its audio is being
@@ -911,7 +910,7 @@ const _Message: FC<Props> = (props) => {
   const isClassicMessage = isClassicLayout && (msg.role === 'assistant' || msg.role === 'user')
   const isRightAlignedMessage = shouldRightAlignMessage(messageLayout, msg.role)
   const messageRoleClass = getMessageRoleClass(msg.role)
-  const shouldShowAvatar = showAvatar ?? false
+  const shouldShowAvatar = false // Lumina shows no message avatars, like ChatGPT and Claude
   // Small screens put a smaller assistant avatar above the reply so the text keeps the full width.
   const stackAssistantAvatar = isSmallScreen && shouldShowAvatar && msg.role === 'assistant'
   const stackedAssistantAvatar = stackAssistantAvatar && (

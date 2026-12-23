@@ -263,12 +263,6 @@ export function RouteComponent() {
           }
         />
         <SettingSwitchRow
-          id="show-avatar"
-          label={t('Show Avatar')}
-          checked={settings.showAvatar ?? false}
-          onChange={(checked) => setSettings({ showAvatar: checked })}
-        />
-        <SettingSwitchRow
           id="auto-scroll"
           label={t('Auto-scroll new messages to top')}
           checked={settings.autoScrollNewMessagesToTop}
