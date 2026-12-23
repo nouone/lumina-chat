@@ -315,31 +315,31 @@ const ModelEdit = NiceModal.create((props: { model?: ProviderModelInfo; provider
           </Text>
         ) : null}
 
+        {testState.basicTest?.status === 'success' ? (
+          <Text c="chatbox-success" size="xs">
+            {t('Test successful')}
+          </Text>
+        ) : testState.basicTest?.status === 'error' ? (
+          <Tooltip label={testState.basicTest.error} multiline maw={300} zIndex={3000} openOnTouch>
+            <UnstyledButton
+              type="button"
+              c="chatbox-error"
+              style={{ cursor: 'help', textAlign: 'left' }}
+              className="inline-block"
+            >
+              {t('Test failed')}
+            </UnstyledButton>
+          </Tooltip>
+        ) : null}
         <AdaptiveModal.Actions>
-          {testState.basicTest?.status === 'success' ? (
-            <Text c="chatbox-success" className="text-center">
-              {t('Test successful')}
-            </Text>
-          ) : testState.basicTest?.status === 'error' ? (
-            <Tooltip label={testState.basicTest.error} multiline maw={300} zIndex={3000} openOnTouch>
-              <UnstyledButton
-                type="button"
-                c="chatbox-error"
-                style={{ cursor: 'help', textAlign: 'center' }}
-                className="inline-block"
-              >
-                {t('Test failed')}
-              </UnstyledButton>
-            </Tooltip>
-          ) : null}
-          <AdaptiveModal.CloseButton onClick={handleCancel} />
-          <Button data-testid={TestId.settings.providerModelEditorDetect} variant="light" onClick={handleDetectModel}>
+          <AdaptiveModal.CloseButton className="shrink-0" onClick={handleCancel} />
+          <Button data-testid={TestId.settings.providerModelEditorDetect} variant="light" className="shrink-0" onClick={handleDetectModel}>
             {detectState.detecting ? <Loader size="xs" /> : t('Detect Model')}
           </Button>
-          <Button variant="light" onClick={handleTestModel}>
+          <Button variant="light" className="shrink-0" miw={110} onClick={handleTestModel}>
             {testState.testing && !basicTestDone ? <Loader size="xs" /> : t('Test Model')}
           </Button>
-          <Button data-testid={TestId.settings.providerModelEditorSave} onClick={handleSave}>
+          <Button data-testid={TestId.settings.providerModelEditorSave} className="shrink-0" onClick={handleSave}>
             {t('Save')}
           </Button>
         </AdaptiveModal.Actions>
