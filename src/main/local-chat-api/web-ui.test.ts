@@ -695,7 +695,7 @@ it('collapses and re-expands the conversation nav on wide screens', async () => 
   expect(toggle.getAttribute('aria-expanded')).toBe('true')
 })
 
-it('keeps the mobile header to a title plus an icon-only connection control, with chat switching left to the drawer', async () => {
+it('keeps the header to menu, title with a connection dot, and New chat; settings rows live in the drawer', async () => {
   await setup()
   const header = document.querySelector('header')!
   expect(document.getElementById('mobile-chats')).toBeNull()
@@ -713,13 +713,14 @@ it('keeps the mobile header to a title plus an icon-only connection control, wit
 
   const credentials = document.getElementById('credentials')!
   expect(credentials.querySelector('svg')).not.toBeNull()
-  expect(credentials.getAttribute('aria-label')).toBe('Connection')
-  // Connection is icon-only at every width now: no text label in the markup.
-  expect(credentials.querySelector('.conn-label')).toBeNull()
-  // The theme toggle sits beside it in the header, not in the sidebar.
+  // Connection, theme and notifications moved out of the header into the drawer footer.
+  expect(credentials.closest('aside')).not.toBeNull()
+  expect(header.querySelectorAll('button').length).toBe(2)
+  expect(header.querySelector('#conn-dot')).not.toBeNull()
   const themeToggle = document.getElementById('theme-toggle')!
-  expect(themeToggle.closest('header')).not.toBeNull()
-  expect(themeToggle.closest('aside')).toBeNull()
+  expect(themeToggle.closest('header')).toBeNull()
+  expect(themeToggle.closest('aside')).not.toBeNull()
+  expect(document.getElementById('push-toggle')!.closest('aside')).not.toBeNull()
   fireEvent.click(credentials) // the connection sheet still opens
   expect(document.getElementById('login')!.hidden).toBe(false)
   expect((document.getElementById('token') as HTMLInputElement).hidden).toBe(false)
@@ -730,12 +731,12 @@ it('keeps the mobile header to a title plus an icon-only connection control, wit
   expect(base).toContain('header{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:15px 28px;')
   // The toggle and New chat sit in the header flow on every width: no absolute
   // pin that could overlap the sidebar brand or drift from the title baseline.
-  expect(base).toContain('#nav-toggle,#new-chat,#theme-toggle,#credentials{flex:none;')
+  expect(base).toContain('#nav-toggle,#new-chat{flex:none;')
   expect(base).not.toContain('#nav-toggle{position:absolute')
   expect(base).toContain('.header-text{flex:1;min-width:0}')
   expect(base).toContain('h1{font-size:17px;margin:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;')
   expect(mobile).toContain('header{padding:9px 12px;') // no gutter guesswork: the button is in the flow
-  expect(mobile).toContain('#nav-toggle,#new-chat,#theme-toggle,#credentials{width:44px;height:44px;') // 44px touch targets
+  expect(mobile).toContain('#nav-toggle,#new-chat{width:44px;height:44px;') // 44px touch targets
   expect(mobile).toContain('.header-text{flex:1;min-width:0}') // the title takes the rest and ellipsises
 
   // Page must never scroll sideways: only code blocks and tables get a scrollbar.

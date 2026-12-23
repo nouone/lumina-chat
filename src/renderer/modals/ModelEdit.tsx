@@ -66,8 +66,12 @@ const ModelEdit = NiceModal.create((props: { model?: ProviderModelInfo; provider
     setDetectState({ detecting: false })
   }, [props])
 
+  // The spinner covers the basic test only; vision and tool-use probes keep running
+  // quietly after "Test successful" and tick their capability boxes when they pass.
+  const basicTestDone = testState.basicTest?.status === 'success' || testState.basicTest?.status === 'error'
+
   const handleTestModel = async () => {
-    if (!modelId || !props.providerId) return
+    if (!modelId || !props.providerId || testState.testing) return
 
     const configs = await platform.getConfig()
     const dependencies = await createModelDependencies()
@@ -333,7 +337,7 @@ const ModelEdit = NiceModal.create((props: { model?: ProviderModelInfo; provider
             {detectState.detecting ? <Loader size="xs" /> : t('Detect Model')}
           </Button>
           <Button variant="light" onClick={handleTestModel}>
-            {testState.testing ? <Loader size="xs" /> : t('Test Model')}
+            {testState.testing && !basicTestDone ? <Loader size="xs" /> : t('Test Model')}
           </Button>
           <Button data-testid={TestId.settings.providerModelEditorSave} onClick={handleSave}>
             {t('Save')}
