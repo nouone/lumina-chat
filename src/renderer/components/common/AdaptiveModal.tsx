@@ -62,7 +62,7 @@ function AdaptiveModalActions({ children }: { children: ReactNode }) {
   }
 
   return (
-    <Flex gap="md" mt="md" justify="flex-end" align="center">
+    <Flex gap="md" mt="md" justify="flex-end" align="center" wrap="wrap">
       {children}
     </Flex>
   )
