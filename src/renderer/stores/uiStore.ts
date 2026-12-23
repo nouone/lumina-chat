@@ -158,8 +158,9 @@ export const uiStore = createStore(
         lastMonitorOpen: false,
         // Width of the conversation side panel in px; null uses min(560px, 45%).
         sessionPanelWidth: null as number | null,
-        // Hides the conversation-id hash under each chat's name in the sidebar.
-        hideConversationIds: false,
+        // Hides the conversation-id hash beside each chat's name in the sidebar.
+        // Hidden by default; the Chats menu's "Show conversation IDs" brings it back.
+        hideConversationIds: true,
       },
       (set, get) => ({
         addToast: (content: string, duration?: number, action?: Toast['action']) => {
