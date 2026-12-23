@@ -280,6 +280,7 @@ export function registerBasicChatRunHandlers(
             // keep the tool-admission gate satisfied.
             (event) => {
               hub.emit(event.sessionId, 'run', event)
+              approvalNotifier?.notifyRun(event, async () => (await storage.readSessionHeader(event.sessionId))?.header.name)
               const owner = getOwner()
               if (owner && !owner.isDestroyed()) owner.send(basicChatRunMirror, event)
             },

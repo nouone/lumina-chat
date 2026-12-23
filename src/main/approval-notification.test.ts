@@ -101,3 +101,81 @@ describe('approval notification (Slice 7j)', () => {
     ).toBe('Fixture / echo')
   })
 })
+
+describe('run notifications', () => {
+  function setup(focused = false) {
+    let clock = 0
+    const show = vi.fn()
+    const openTarget = vi.fn()
+    const notifier = createApprovalNotifier({
+      isSupported: () => true,
+      isWindowPresentAndFocused: () => focused,
+      show,
+      openTarget,
+      now: () => clock,
+    })
+    const run = (status: 'running' | 'waiting' | 'completed' | 'failed' | 'canceled') =>
+      notifier.notifyRun({ sessionId: 's1', userMessageId: 'u1', replyId: 'r1', status }, async () => 'Trip plan')
+    return { show, openTarget, notifier, run, tick: (ms: number) => (clock += ms) }
+  }
+  const flush = () => new Promise((resolve) => setTimeout(resolve, 0))
+
+  it('notifies a run that finished after 20s, with the chat name, and opens the chat on click', async () => {
+    const { show, openTarget, run, tick } = setup()
+    run('running')
+    tick(25_000)
+    run('completed')
+    await flush()
+    expect(show).toHaveBeenCalledOnce()
+    expect(show.mock.calls[0][0].title).toBe('Trip plan — Finished')
+    expect(show.mock.calls[0][0].body).toBe('Finished in 25s.')
+    show.mock.calls[0][0].onClick()
+    expect(openTarget).toHaveBeenCalledWith({ sessionId: 's1' })
+  })
+
+  it('stays quiet for quick runs, canceled runs and while the window is focused', async () => {
+    const quick = setup()
+    quick.run('running')
+    quick.tick(5_000)
+    quick.run('completed')
+    quick.run('running')
+    quick.tick(60_000)
+    quick.run('canceled')
+    const focused = setup(true)
+    focused.run('running')
+    focused.run('failed')
+    await flush()
+    expect(quick.show).not.toHaveBeenCalled()
+    expect(focused.show).not.toHaveBeenCalled()
+  })
+
+  it('notifies failures immediately', async () => {
+    const { show, run } = setup()
+    run('running')
+    run('failed')
+    await flush()
+    expect(show.mock.calls[0][0].title).toBe('Trip plan — Failed')
+  })
+
+  it('notifies a pause unless an approval notice just went out for the chat', async () => {
+    vi.useFakeTimers()
+    try {
+      const plain = setup()
+      plain.run('running')
+      plain.run('waiting')
+      await vi.advanceTimersByTimeAsync(2_000)
+      expect(plain.show).toHaveBeenCalledOnce()
+      expect(plain.show.mock.calls[0][0].title).toBe('Trip plan — Waiting for you')
+
+      const approval = setup()
+      approval.run('running')
+      approval.notifier.notify({ sessionId: 's1', request: request({ sessionId: 's1' }) })
+      approval.run('waiting')
+      await vi.advanceTimersByTimeAsync(2_000)
+      expect(approval.show).toHaveBeenCalledOnce()
+      expect(approval.show.mock.calls[0][0].title).toBe('Lumina Chat — Approval required')
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+})
