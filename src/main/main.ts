@@ -13,6 +13,7 @@ import './profile'
 // Migrate legacy databases before Chromium can remove the old databases directory.
 import './legacy-database-migration'
 import { getLocalChatPush, registerLocalChatApi } from './local-chat-api/desktop'
+import { startScheduledTasks } from './scheduled-tasks-host'
 import { registerFileTransferIpc } from './file-transfer-ipc'
 
 /* eslint global-require: off, no-console: off, promise/always-return: off */
@@ -964,6 +965,8 @@ if (quitForInstallRequested) {
       const startLocalApi = registerLocalChatApi(() => mainWindow)
       await createWindow()
       void startLocalApi?.().catch((error) => console.error('[Wao API] Could not start:', error.message))
+      // Phase 2: scheduled tasks start once the window exists; sends wait for the chat controller.
+      startScheduledTasks(() => mainWindow)
       startupWindowCreated = true
       await initializeSessionAttachmentRagAfterAppReady()
       ensureTray()

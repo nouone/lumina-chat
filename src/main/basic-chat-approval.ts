@@ -140,6 +140,8 @@ export interface BasicChatApprovalOptions {
   browser?: (sessionId: string) => import('./built-in-browser').MainHostBrowser | undefined
   /** The knowledge_base tool for a session's attached knowledge base, or undefined when none is attached. */
   knowledgeBase?: (sessionId: string) => Promise<{ tools: import('ai').ToolSet } | undefined>
+  /** The scheduled_tasks tool (Phase 2), or undefined before the scheduler starts. */
+  scheduledTasks?: () => { tools: import('ai').ToolSet } | undefined
   /** Display-only push of the in-progress reply while a model step streams. */
   onReplyStream?: (event: import('@shared/basic-chat-runs').BasicChatReplyStreamEvent) => void
   /** Pushes run_program progress events (basic-chat:tool-progress). */
@@ -271,6 +273,15 @@ export function approvalUiPayload(
       preview: `${UNVERIFIABLE_EFFECTS_WARNING}\n\nWhile it runs, the page may reach any site that is not on your blocked list.\n\n${code}`,
     }
   }
+  if (toolName === 'scheduled_tasks') {
+    const schedule = args.schedule && typeof args.schedule === 'object' ? JSON.stringify(args.schedule) : '(unchanged)'
+    return {
+      type: 'app_action_approval',
+      action: 'scheduled_tasks.save',
+      title: `${args.action === 'update' ? 'Update' : 'Create'} scheduled task: ${typeof args.name === 'string' ? args.name : String(args.id ?? '')}`,
+      preview: `This prompt will run on its own on a schedule, without you watching.\n\nSchedule: ${schedule}${typeof args.assistant === 'string' ? `\nAssistant: ${args.assistant}` : ''}\n\n${typeof args.prompt === 'string' ? args.prompt : '(prompt unchanged)'}`,
+    }
+  }
   throw new Error('No main-host approval payload is defined for this tool')
 }
 
@@ -329,9 +340,10 @@ export function approvalDeniedResult(
     }
   }
   if (payload.type === 'app_action_approval') {
+    const what = payload.action === 'browser.script' ? 'Browser script' : 'Action'
     return {
       status: 'not_started',
-      error: expired ? 'Browser script not run. The approval expired.' : reason ? `Browser script denied: ${reason}` : 'Browser script denied by user.',
+      error: expired ? `${what} not run. The approval expired.` : reason ? `${what} denied: ${reason}` : `${what} denied by user.`,
     }
   }
   if (payload.type === 'mcp_tool_approval') {

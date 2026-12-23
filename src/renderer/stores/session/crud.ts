@@ -4,7 +4,7 @@ import {
   findGroupSuccessor,
   getSessionListGroup,
 } from '@chatbox/core/utils/session-sort'
-import type { Message, SessionHeader } from '@shared/types'
+import { createMessage, type Message, type SessionHeader } from '@shared/types'
 import { getDefaultStore } from 'jotai'
 import { rendererApplication } from '@/app/renderer-application'
 import platform from '@/platform'
@@ -110,6 +110,29 @@ async function create(newSession: Omit<SessionHeader, 'id'> & { messages: readon
 /**
  * Create a new empty session
  */
+/**
+ * A new chat for API callers: optionally started with a saved Assistant (its prompt as the
+ * system message, its name and id, like "Use this Assistant") and optionally without switching
+ * the desktop to it (scheduled tasks must not take over the open chat).
+ */
+export async function createInBackground(options: { copilotId?: string; name?: string; switchTo?: boolean }) {
+  const base = initEmptyChatSession()
+  if (options.copilotId) {
+    const { readMyCopilots } = await import('@/stores/copilotStore')
+    const copilot = (await readMyCopilots()).find((item) => item.id === options.copilotId)
+    if (!copilot) throw new Error('Assistant not found')
+    base.copilotId = copilot.id
+    base.name = copilot.name
+    base.messages = copilot.prompt.trim() ? [createMessage('system', copilot.prompt)] : []
+  }
+  if (options.name) base.name = options.name
+  const session = await rendererApplication.sessions.createSession(base, undefined, {
+    copilotName: options.copilotId ? base.name : undefined,
+  })
+  if (options.switchTo) switchCurrentSession(session.id)
+  return session
+}
+
 export function createEmpty(type: 'chat') {
   if (type !== 'chat') {
     throw new Error('Legacy picture sessions can no longer be created')

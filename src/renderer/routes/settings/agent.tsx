@@ -3,6 +3,8 @@ import { useTranslation } from 'react-i18next'
 import { CopilotMemoriesSection, MemoriesSection, SoulEditor } from '@/components/settings/agent-persona'
 import { SettingSwitchRow, SettingsListItem, SettingsPage, SettingsSection } from '@/components/settings/SettingsLayout'
 import { RunBudgetSettings } from '@/components/settings/RunBudgetSettings'
+import { ScheduledTasksSettings } from '@/components/settings/ScheduledTasksSettings'
+import platform from '@/platform'
 import { runHistoryEnabled } from '@/stores/run-history'
 import { useSettingsStore } from '@/stores/settingsStore'
 import { useUIStore } from '@/stores/uiStore'
@@ -57,6 +59,19 @@ export function RouteComponent() {
         >
           <SettingsListItem className="!block">
             <SoulEditor />
+          </SettingsListItem>
+        </SettingsSection>
+      )}
+
+      {platform.type === 'desktop' && (
+        <SettingsSection
+          title={t('Scheduled tasks')}
+          description={t(
+            'Prompts that run on their own while Lumina is open or in the tray. Each run lands in the task\'s own chat, and you get a notification on the desktop and phone.'
+          )}
+        >
+          <SettingsListItem className="!block">
+            <ScheduledTasksSettings />
           </SettingsListItem>
         </SettingsSection>
       )}

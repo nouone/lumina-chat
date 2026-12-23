@@ -115,6 +115,11 @@ const memoryTokens = createMirroredListAtom<CopilotMemoryStateToken>(
   parseCopilotMemoryStateTokens
 )
 
+/** The saved Assistants (My Assistants), read from storage. */
+export async function readMyCopilots(): Promise<CopilotDetail[]> {
+  return [...(await myCopilots.read())]
+}
+
 export async function getCopilotName(copilotId: string): Promise<string | undefined> {
   return (await myCopilots.read()).find((copilot) => copilot.id === copilotId)?.name
 }

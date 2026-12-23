@@ -38,9 +38,11 @@ In progress / next, in order:
 
 Known backlog items parked deliberately rather than built now (tracked in `docs/phase1-progress.md`): RunLedger → SQLite migration (needed before session delete can clean up run history), an allowed-commands settings UI, and finishing the Chatbox→Lumina naming cleanup (~940 files, done in three ordered passes: user-visible strings first, then agent-visible text, internal package/provider names last if ever).
 
-## Phase 2 — Autonomy (not yet scoped)
+## Phase 2 — Autonomy (in progress)
 
-Scheduled Copilots, notifications, mobile approvals, ambient monitoring.
+Scheduled Assistants, notifications, mobile approvals, ambient monitoring. Design: `docs/Phase-2-scheduled-assistants.md`.
+
+Shipped: desktop and phone (Web Push over Tailscale HTTPS) notifications for approvals and finished/failed/paused runs; phone approvals (from 7j); scheduled tasks (scheduler in main, `scheduled_tasks` chat tool, Settings → Agent list). Not yet: ambient monitoring, Activity view.
 
 ## Phase 3 — Intelligence (not yet scoped)
 

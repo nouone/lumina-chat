@@ -17,6 +17,7 @@ export type LocalChatCall = {
     | 'approvals'
     | 'answer-approval'
     | 'models'
+    | 'assistants'
   messageId?: string
   /** Approval answer route: the request id from the URL and the strict decision. */
   approvalRequestId?: string
@@ -53,6 +54,12 @@ export type LocalChatCall = {
   /** New-chat create call: the chat model, one of the `models` call's items. Unknown pairs are rejected. */
   provider?: string
   modelId?: string
+  /** New-chat create call from the scheduler: make the chat without switching the desktop to it. */
+  background?: boolean
+  /** New-chat create call: start the chat with this saved Assistant (prompt, name, id). */
+  copilotId?: string
+  /** New-chat create call: the chat's name. */
+  name?: string
   /** Existing-chat web-browsing flip (set-web-browsing call): the phone globe
    * toggle applied to the chat currently open, through the same persisted
    * per-session switch the desktop Web-browsing button writes. `webSearch`

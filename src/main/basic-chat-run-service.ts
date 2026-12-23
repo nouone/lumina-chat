@@ -1682,7 +1682,11 @@ export class BasicChatRunService {
       const intentRequest = intent.request
       let result: unknown
       try {
-        if (request.toolName === BUILT_IN_BROWSER_TOOL_NAME) {
+        if (request.toolName === 'scheduled_tasks') {
+          const scheduled = this.approvals?.scheduledTasks?.()?.tools.scheduled_tasks
+          if (!scheduled?.execute) throw new Error('Scheduled tasks are unavailable.')
+          result = await scheduled.execute(partArgs, { toolCallId: request.toolCallId, messages: [] } as never)
+        } else if (request.toolName === BUILT_IN_BROWSER_TOOL_NAME) {
           // An approved browser script runs on the side-panel page, under the run's origin scope.
           const boundRun = read.session.runs.find((candidate) => candidate.id === request.runId)
           const browserTool = this.mainHostBrowserTool(
@@ -2506,6 +2510,10 @@ export class BasicChatRunService {
     const browserTool = this.mainHostBrowserTool(sessionId, '', '', 'parse_link' in tools)
     if (browserTool) {
       tools[BUILT_IN_BROWSER_TOOL_NAME] = { description: browserTool.description, inputSchema: browserTool.inputSchema } as ToolSet[string]
+    }
+    // Scheduled tasks (Phase 2), in both modes; execute stays in main.
+    for (const [name, tool] of Object.entries(this.approvals.scheduledTasks?.()?.tools ?? {})) {
+      tools[name] = { description: tool.description, inputSchema: tool.inputSchema } as ToolSet[string]
     }
     // The chat's attached knowledge base, in both modes; execute stays in main.
     const knowledgeBaseSet = await this.approvals.knowledgeBase?.(sessionId).catch(() => undefined)
@@ -4773,6 +4781,7 @@ export class BasicChatRunService {
                 toolName === 'save_memory' ||
                 toolName === 'delete_memory' ||
                 toolName === 'knowledge_base' ||
+                toolName === 'scheduled_tasks' ||
                 toolName === BUILT_IN_BROWSER_TOOL_NAME
               ) {
                 // Memory, knowledge-base and browser tools run their own execute closures in main.
@@ -4785,7 +4794,9 @@ export class BasicChatRunService {
                 try {
                   const memoryTool = isBrowser
                     ? this.mainHostBrowserTool(session.id, run.id, getMessageText(run.user), 'parse_link' in (mainHostTools ?? {}))
-                    : isKnowledgeBase
+                    : toolName === 'scheduled_tasks'
+                      ? this.approvals?.scheduledTasks?.()?.tools[toolName]
+                      : isKnowledgeBase
                       ? (await this.approvals?.knowledgeBase?.(session.id))?.tools[toolName]
                       : (await this.approvals?.memory?.(session.copilotId))?.tools[toolName]
                   if (!memoryTool?.execute) {

@@ -103,12 +103,44 @@ async function dispatchMain(
  * installed (flag on); renderer-only actions keep the IPC bridge, and with the
  * flag off every call takes the renderer path unchanged.
  */
+let sharedDispatch: ((call: LocalChatCall, client: LocalApiClient) => Promise<LocalChatResult>) | undefined
+let sharedReady = false
+const readyWaiters = new Set<() => void>()
+
+/**
+ * The phone/HTTP dispatch for in-app callers (the scheduler). Waits for the desktop chat
+ * controller after launch instead of failing with 503.
+ */
+export async function dispatchLocalChat(call: LocalChatCall, client: LocalApiClient): Promise<LocalChatResult> {
+  if (!sharedReady) {
+    await new Promise<void>((resolve, reject) => {
+      const done = () => {
+        clearTimeout(timer)
+        readyWaiters.delete(done)
+        resolve()
+      }
+      const timer = setTimeout(() => {
+        readyWaiters.delete(done)
+        reject(new Error('Desktop chat controller is not ready'))
+      }, 120_000)
+      readyWaiters.add(done)
+    })
+  }
+  if (!sharedDispatch) throw new Error('Desktop chat controller is not ready')
+  return sharedDispatch(call, client)
+}
+
 export function registerLocalChatApi(getWindow: () => BrowserWindow | null) {
   let ready = false
+  const setReady = (value: boolean) => {
+    ready = value
+    sharedReady = value
+    if (value) for (const waiter of [...readyWaiters]) waiter()
+  }
   const pending = new Map<string, { resolve: (value: LocalChatResult) => void; timer: ReturnType<typeof setTimeout> }>()
   ipcMain.on('wao-api:ready', (event) => {
     if (event.sender === getWindow()?.webContents && event.senderFrame === getWindow()?.webContents.mainFrame) {
-      ready = true
+      setReady(true)
       console.info('[Wao API] Desktop controller ready')
     }
   })
@@ -150,6 +182,7 @@ export function registerLocalChatApi(getWindow: () => BrowserWindow | null) {
     }
     return await dispatchRenderer(call)
   }
+  sharedDispatch = dispatch
   const profile = app.getPath('userData')
   const tokenPath = path.join(profile, 'local-api-token.txt')
   const preferencesPath = path.join(profile, 'local-api-settings.json')
@@ -257,7 +290,7 @@ export function registerLocalChatApi(getWindow: () => BrowserWindow | null) {
   return async () => {
     getWindow()?.webContents.on('did-start-navigation', (_event, _url, isInPlace, isMainFrame) => {
       // Iframes and hash navigation must not invalidate the initialized chat controller.
-      if (isMainFrame && !isInPlace) ready = false
+      if (isMainFrame && !isInPlace) setReady(false)
     })
     const state = await manager.start()
     if (state.error) console.error('[Wao API]', state.error)

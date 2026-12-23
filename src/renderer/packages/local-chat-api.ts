@@ -114,6 +114,10 @@ async function webQueueItems(chatId: string): Promise<{ id: string; text: string
 export async function handleLocalChatCall(call: LocalChatCall): Promise<LocalChatResult> {
   const sessions = rendererApplication.sessions
   try {
+    if (call.action === 'assistants') {
+      const { readMyCopilots } = await import('@/stores/copilotStore')
+      return { status: 200, body: { items: (await readMyCopilots()).map(({ id, name }) => ({ id, name })) } }
+    }
     if (call.action === 'models') {
       return { status: 200, body: await chatModelChoices() }
     }
@@ -123,8 +127,10 @@ export async function handleLocalChatCall(call: LocalChatCall): Promise<LocalCha
         if (!items.some((item) => item.provider === call.provider && item.modelId === call.modelId))
           return { status: 404, body: { error: 'Model not found' } }
       }
-      const { createEmpty } = await import('@/stores/session/crud')
-      const session = await createEmpty('chat')
+      const { createEmpty, createInBackground } = await import('@/stores/session/crud')
+      const session = call.background || call.copilotId || call.name
+        ? await createInBackground({ copilotId: call.copilotId, name: call.name, switchTo: !call.background })
+        : await createEmpty('chat')
       if (call.provider && call.modelId) {
         // The same per-chat selection the desktop model picker writes.
         const provider = call.provider

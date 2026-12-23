@@ -29,6 +29,8 @@ import { BasicChatRunService, setBasicChatStepTrace } from './basic-chat-run-ser
 import { openBasicChatStorage } from './basic-chat-session-storage'
 import { inferenceScheduler, mainInferenceSchedulingEnabled } from './inference-scheduling'
 import { getDefaultRerankModelString } from './rag-default-models'
+import { createScheduledTasksToolSet } from './scheduled-tasks-tool'
+import { getTaskScheduler, listSavedAssistants } from './scheduled-tasks-host'
 import type { ApprovalNotifier } from './approval-notification'
 import { BasicChatEventHub, setMainBasicChatEventHub } from './basic-chat-event-hub'
 import {
@@ -315,6 +317,10 @@ export function registerBasicChatRunHandlers(
                 const knowledgeBase = knowledgeBases[sessionId]
                 if (!knowledgeBase) return undefined
                 return createKnowledgeBaseToolSet(mainKnowledgeBaseToolPort, knowledgeBase.id, knowledgeBase.name)
+              },
+              scheduledTasks: () => {
+                const scheduler = getTaskScheduler()
+                return scheduler ? createScheduledTasksToolSet(scheduler, listSavedAssistants) : undefined
               },
               executeTool: (input) =>
                 executeMainHostTool(input, {

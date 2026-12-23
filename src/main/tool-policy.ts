@@ -44,6 +44,8 @@ export function classifyMainHostToolAction(toolName: string, args: Record<string
     if (args.command === 'upload') return 'irreversible-external'
     return 'read'
   }
+  // Scheduled tasks: listing reads; anything else changes the app's own task list.
+  if (toolName === 'scheduled_tasks') return args.action === 'list' ? 'read' : 'reversible-write'
   if (MAIN_HOST_EXTERNAL_TOOLS.has(toolName)) return 'irreversible-external'
   if (MAIN_HOST_WRITE_TOOLS.has(toolName)) return 'reversible-write'
   if (MAIN_HOST_READ_TOOLS.has(toolName)) return 'read'
@@ -138,6 +140,16 @@ export function evaluateMainHostToolAdmission(input: {
     input.approvalMode !== 'full_access'
   ) {
     return { ...decision, outcome: 'approval-required', reason: 'Approve this browser script.' }
+  }
+  // A scheduled prompt runs later with nobody watching, so saving one asks first outside Full Access.
+  if (
+    decision.outcome === 'allowed' &&
+    input.toolName === 'scheduled_tasks' &&
+    (input.args.action === 'create' || input.args.action === 'update') &&
+    !input.approved &&
+    input.approvalMode !== 'full_access'
+  ) {
+    return { ...decision, outcome: 'approval-required', reason: 'Approve this scheduled task.' }
   }
   return decision
 }
