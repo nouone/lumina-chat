@@ -16,7 +16,7 @@ import {
 } from '@chatbox/core/session/mode-policy'
 import type { PromptCacheDeleteTarget } from '@chatbox/core/session/prompt-cache-policy'
 import NiceModal from '@ebay/nice-modal-react'
-import { ActionIcon, type ActionIconProps, Anchor, Button, Flex, Loader, Modal, Stack, Text } from '@mantine/core'
+import { ActionIcon, type ActionIconProps, Anchor, Button, Flex, Modal, Stack, Text } from '@mantine/core'
 import { Box, Grid, useTheme } from '@mui/material'
 import { TestId } from '@shared/automation/testids'
 import type { Message, MessageBackgroundTask, MessageTextPart, MessageToolCallPart, SessionType } from '@shared/types'
@@ -915,7 +915,7 @@ const _Message: FC<Props> = (props) => {
   // Small screens put a smaller assistant avatar above the reply so the text keeps the full width.
   const stackAssistantAvatar = isSmallScreen && shouldShowAvatar && msg.role === 'assistant'
   const stackedAssistantAvatar = stackAssistantAvatar && (
-    <Box className="relative mb-1 w-fit self-start">
+    <Box className={cn('relative mb-1 w-fit self-start', msg.generating && 'animate-pulse')}>
       <AssistantAvatar
         size={24}
         avatarKey={assistantAvatarKey}
@@ -923,11 +923,6 @@ const _Message: FC<Props> = (props) => {
         sessionType={props.sessionType}
         onClick={onClickAssistantAvatar}
       />
-      {msg.generating && (
-        <Flex className="absolute top-1/2 left-1/2 -translate-x-1/2 -translate-y-1/2">
-          <Loader size={28} classNames={{ root: "after:content-[''] after:border-[2px]" }} />
-        </Flex>
-      )}
     </Box>
   )
   const statusElements = <MessageStatuses statuses={leadingStatuses} />
@@ -1470,7 +1465,7 @@ const _Message: FC<Props> = (props) => {
       >
         <Flex gap="xs" align="flex-start" className="w-full min-w-0">
           {shouldShowAvatar && !stackAssistantAvatar && (
-            <Box className={cn('relative shrink-0', msg.role !== 'assistant' ? 'mt-1' : 'mt-2')}>
+            <Box className={cn('relative shrink-0', msg.role !== 'assistant' ? 'mt-1' : 'mt-2', msg.role === 'assistant' && msg.generating && 'animate-pulse')}>
               {msg.role === 'assistant' ? (
                 <AssistantAvatar
                   avatarKey={assistantAvatarKey}
@@ -1480,11 +1475,6 @@ const _Message: FC<Props> = (props) => {
                 />
               ) : (
                 <UserAvatar avatarKey={userAvatarKey} onClick={() => navigateToSettings('/appearance')} />
-              )}
-              {msg.role === 'assistant' && msg.generating && (
-                <Flex className="absolute top-1/2 left-1/2 -translate-x-1/2 -translate-y-1/2">
-                  <Loader size={32} className=" " classNames={{ root: "after:content-[''] after:border-[2px]" }} />
-                </Flex>
               )}
             </Box>
           )}
@@ -1532,7 +1522,7 @@ const _Message: FC<Props> = (props) => {
       <Grid container wrap="nowrap" spacing={1.5}>
         {shouldShowAvatar && !stackAssistantAvatar && (
           <Grid item>
-            <Box className={cn('relative', msg.role !== 'assistant' ? 'mt-1' : 'mt-2')}>
+            <Box className={cn('relative', msg.role !== 'assistant' ? 'mt-1' : 'mt-2', msg.role === 'assistant' && msg.generating && 'animate-pulse')}>
               {
                 {
                   assistant: (
@@ -1550,11 +1540,6 @@ const _Message: FC<Props> = (props) => {
                   tool: null,
                 }[msg.role]
               }
-              {msg.role === 'assistant' && msg.generating && (
-                <Flex className="absolute top-1/2 left-1/2 -translate-x-1/2 -translate-y-1/2">
-                  <Loader size={32} className=" " classNames={{ root: "after:content-[''] after:border-[2px]" }} />
-                </Flex>
-              )}
             </Box>
           </Grid>
         )}

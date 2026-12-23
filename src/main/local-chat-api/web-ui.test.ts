@@ -721,7 +721,11 @@ it('keeps the header to menu, title with a connection dot, and New chat; setting
   expect(themeToggle.closest('header')).toBeNull()
   expect(themeToggle.closest('aside')).not.toBeNull()
   expect(document.getElementById('push-toggle')!.closest('aside')).not.toBeNull()
-  fireEvent.click(credentials) // the connection sheet still opens
+  fireEvent.click(credentials) // "This device" opens a status sheet, not the token box
+  expect(document.getElementById('device-sheet')!.hidden).toBe(false)
+  expect(document.getElementById('login')!.hidden).toBe(true)
+  fireEvent.click(document.getElementById('device-token')!) // the token box is still one tap away
+  expect(document.getElementById('device-sheet')!.hidden).toBe(true)
   expect(document.getElementById('login')!.hidden).toBe(false)
   expect((document.getElementById('token') as HTMLInputElement).hidden).toBe(false)
 
