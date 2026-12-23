@@ -2,8 +2,12 @@
 # Output: release\build\LuminaChat-1.0.0-x64-Setup.exe
 #
 # Notes:
-# - Prepends the fnm Node v22.23.4 install to PATH so pnpm's engines check passes
-#   (pnpm requires Node 22.x; the default host Node may be newer).
+# - Needs Node 22.x and pnpm 10.33.0 on PATH (package.json engines / packageManager).
+# - Turns off Node's built-in TypeScript loading for the build: with it on, Node 22.18+
+#   loads electron.vite.config.ts itself and electron-vite reports
+#   "config must export or return an object".
+# - electron-builder unpacks winCodeSign, which contains symlinks: needs Windows
+#   Developer Mode (Settings > System > For developers) or an admin shell.
 # - --config.npmRebuild=false avoids the MSVC rebuild step (per verified build sequence).
 
 $ErrorActionPreference = 'Stop'
@@ -13,16 +17,14 @@ $env:VITE_RUN_HISTORY = '1'
 $env:LUMINA_MAIN_BASIC_CHAT='1'
 
 $RepoRoot  = 'H:\Lumina Chat'
-$NodePath  = 'C:\Users\nou1\AppData\Roaming\fnm\node-versions\v22.23.4\installation'
-$NodePath  = 'C:\Users\nou1\AppData\Roaming\fnm\node-versions\v22.24.0\installation'
-
 $SetupPath = Join-Path $RepoRoot 'release\build\LuminaChat-1.0.0-x64-Setup.exe'
 
-if (-not (Test-Path $NodePath)) {
-    Write-Warning "Node path not found: $NodePath (continuing with current PATH)"
-} else {
-    $env:Path = "$NodePath;$env:Path"
+if ($env:NODE_OPTIONS -notmatch 'no-experimental-strip-types') {
+    $env:NODE_OPTIONS = ("$env:NODE_OPTIONS --no-experimental-strip-types").Trim()
 }
+
+$nodeVersion = (& node -v) 2>$null
+if ($nodeVersion -notmatch '^v22\.') { throw "Node 22.x is required (found: $nodeVersion)" }
 
 Push-Location $RepoRoot
 try {
