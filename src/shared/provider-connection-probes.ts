@@ -38,6 +38,24 @@ export type ConnectionProbeOptions = {
   signal?: AbortSignal
 }
 
+/**
+ * Each capability probe gets its own deadline: a model that never answers one probe
+ * (a reasoning model thinking at length, or a server that stalls on an image) marks
+ * that probe failed instead of leaving Test Model spinning forever.
+ */
+export const CAPABILITY_PROBE_TIMEOUT_MS = 60_000
+
+function probeSignal(signal?: AbortSignal): AbortSignal {
+  const deadline = AbortSignal.timeout(CAPABILITY_PROBE_TIMEOUT_MS)
+  return signal ? AbortSignal.any([signal, deadline]) : deadline
+}
+
+function probeError(e: unknown): string {
+  const error = e as { responseBody?: string; message?: string; name?: string }
+  if (error?.name === 'TimeoutError') return `No answer within ${CAPABILITY_PROBE_TIMEOUT_MS / 1000} s.`
+  return error?.responseBody || error?.message || String(e)
+}
+
 function visionProbeMessages(): ModelMessage[] {
   return [
     {
@@ -160,18 +178,11 @@ async function testBasicRequest(
   signal?: AbortSignal
 ): Promise<ModelConnectionTestState> {
   try {
-    await modelInstance.chat([{ role: 'user', content: 'Hi' }], { onResultChange: undefined, signal })
+    await modelInstance.chat([{ role: 'user', content: 'Hi' }], { onResultChange: undefined, signal: probeSignal(signal) })
 
     return { ...state, basicTest: { status: 'success' } }
   } catch (e: unknown) {
-    const error = e as { responseBody?: string; message?: string }
-    return {
-      ...state,
-      basicTest: {
-        status: 'error',
-        error: error?.responseBody || error?.message || String(e),
-      },
-    }
+    return { ...state, basicTest: { status: 'error', error: probeError(e) } }
   }
 }
 
@@ -181,21 +192,10 @@ async function testVisionRequest(
   signal?: AbortSignal
 ): Promise<ModelConnectionTestState> {
   try {
-    await modelInstance.chat(visionProbeMessages(), { onResultChange: () => {}, signal })
-    return {
-      ...state,
-      visionTest: { status: 'success' },
-    }
+    await modelInstance.chat(visionProbeMessages(), { onResultChange: () => {}, signal: probeSignal(signal) })
+    return { ...state, visionTest: { status: 'success' } }
   } catch (e: unknown) {
-    const error = e as { responseBody?: string; message?: string }
-
-    return {
-      ...state,
-      visionTest: {
-        status: 'error',
-        error: error?.responseBody || error?.message || String(e),
-      },
-    }
+    return { ...state, visionTest: { status: 'error', error: probeError(e) } }
   }
 }
 
@@ -209,17 +209,10 @@ async function testToolUseRequest(
       tools: testWeatherTools,
       onResultChange: () => {},
       maxSteps: 1,
-      signal,
+      signal: probeSignal(signal),
     })
     return { ...state, toolTest: { status: 'success' } }
   } catch (e: unknown) {
-    const error = e as { responseBody?: string; message?: string }
-    return {
-      ...state,
-      toolTest: {
-        status: 'error',
-        error: error?.responseBody || error?.message || String(e),
-      },
-    }
+    return { ...state, toolTest: { status: 'error', error: probeError(e) } }
   }
 }
