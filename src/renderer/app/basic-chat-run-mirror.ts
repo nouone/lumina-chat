@@ -49,15 +49,17 @@ async function applyMirrorEvent(event: BasicChatRunMirrorEvent): Promise<void> {
     })
     // A resumed turn (after an approval) reuses the existing run: move it back
     // from 'waiting' to 'running' instead of leaving the waiting badge up.
+    // A retried turn (Retry/regenerate) reopens the finished run and links the new reply,
+    // so tool admission finds an active run for it.
     if (!run) {
+      await ledger.reopen(key)
       await ledger.setStatus(key, 'running')
-      return
     }
     await ledger.linkReply(
-        run.id,
-        event.replyId,
-        event.model ? { model: event.model, ...(event.provider ? { provider: event.provider } : {}) } : undefined
-      )
+      key,
+      event.replyId,
+      event.model ? { model: event.model, ...(event.provider ? { provider: event.provider } : {}) } : undefined
+    )
     return
   }
   await ledger.setStatus(key, event.status, undefined, false, event.toolCounts)

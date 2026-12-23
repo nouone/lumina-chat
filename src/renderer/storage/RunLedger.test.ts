@@ -46,6 +46,20 @@ describe('Run ledger', () => {
     expect(await ledger.listAttempts('old')).toEqual([])
   })
 
+  it('reopens a finished run for a retried turn and links the new reply', async () => {
+    const store = createRunLedger(new IDBFactory())
+    const run = (await store.start({ sessionId: 's', userMessageId: 'u' }))!
+    await store.linkReply(run.id, 'first-reply')
+    await store.setStatus(run.id, 'failed')
+    expect(await store.start({ sessionId: 's', userMessageId: 'u' })).toBeUndefined()
+    expect(await store.reopen(run.id)).toBe(true)
+    await store.linkReply(run.id, 'retry-reply')
+    const reopened = await store.get(run.id)
+    expect(reopened).toMatchObject({ status: 'running', replyId: 'retry-reply' })
+    expect(reopened?.finishedAt).toBeUndefined()
+    expect(await store.reopen(run.id)).toBe(false) // already running
+  })
+
   it('atomically deduplicates concurrent sends and retains ordered events after reopening', async () => {
     const factory = new IDBFactory()
     const a = createRunLedger(factory, 'test', () => 100)

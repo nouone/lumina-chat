@@ -520,6 +520,27 @@ export function createRunLedger(factory: IDBFactory, name = 'lumina-run-ledger',
       run.finishedAt = now()
       return 'interrupted'
     }),
+    /** Puts a finished run back to running for a retried turn (same user message, new reply). */
+    async reopen(id: string): Promise<boolean> {
+      const reopened = await transact<boolean>('readwrite', (store, done, attempts) => {
+        const request = store.get(id)
+        request.onsuccess = () => {
+          const run = request.result as Run | undefined
+          if (!run || isRunActive(run.status)) return done(false)
+          const at = now()
+          run.status = 'running'
+          run.finishedAt = undefined
+          run.budgetStop = undefined
+          run.approvalExpiresAt = undefined
+          append(run, 'running', at)
+          store.put(run)
+          attempts!.add({ runId: run.id, id: crypto.randomUUID(), startedAt: at } satisfies RunAttempt)
+          done(true)
+        }
+      }, true)
+      if (reopened) listeners.forEach((listener) => listener())
+      return reopened
+    },
     linkReply: (id: string | [string, string], replyId: string, model?: Pick<Run, 'model' | 'provider'>) => update(id, (run) => {
       if (run.replyId === replyId) return
       run.replyId = replyId
