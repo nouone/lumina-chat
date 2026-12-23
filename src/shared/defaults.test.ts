@@ -109,8 +109,9 @@ describe('defaults', () => {
     expect(result.uuid).toMatch(UUID_REGEX)
   })
 
-  it('getDefaultPrompt() returns expected string', () => {
-    expect(getDefaultPrompt()).toBe('You are a helpful assistant.')
+  it('getDefaultPrompt() returns the owner\'s system prompt', () => {
+    expect(getDefaultPrompt()).toMatch(/^# System Instructions/)
+    expect(settings().defaultPrompt).toBe(getDefaultPrompt())
   })
 
   it('chatSessionSettings() returns provider and modelId', () => {

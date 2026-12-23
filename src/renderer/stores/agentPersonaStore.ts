@@ -4,11 +4,11 @@ import {
   type SessionPromptContextSnapshot,
   SOUL_MAX_CHARS,
 } from '@shared/types/agent-persona'
-import { t } from 'i18next'
 import { z } from 'zod'
 import { buildWorkspaceInstructions, normalizeWorkspaceDirectory } from '@/packages/model-calls/workspace-instructions'
 import platform from '@/platform'
 import storage from '@/storage'
+import { DEFAULT_SOUL } from './default-soul'
 import { rendererMemoryService } from './memoryRuntime'
 
 /**
@@ -34,30 +34,9 @@ const SoulRecordSchema = z.object({
 
 type SoulRecord = z.infer<typeof SoulRecordSchema>
 
-/**
- * Seed template, localized with the user's current UI language at first access.
- * Headings, blockquote guidance, and HTML comments are all scaffolding that
- * `extractSoulContent` strips, so an unedited template still falls back to the
- * default persona instead of injecting placeholder text.
- */
+/** The Soul a new profile is seeded with, and what "Reset to template" restores. */
 export function buildSoulTemplate(): string {
-  return `# Soul
-
-> ${t('This file defines who your Lumina Chat agent is. It is loaded when an agent session starts.')}
-> ${t('Keep it short and sharp — operating rules belong in your workspace AGENTS.md, not here.')}
-
-## ${t('Personality & Tone')}
-
-<!-- ${t('e.g. Concise and direct. Has opinions. Skips filler like "Great question!"')} -->
-
-## ${t('Principles')}
-
-<!-- ${t('e.g. Be resourceful before asking. Verify before claiming something is done.')} -->
-
-## ${t('Boundaries')}
-
-<!-- ${t('e.g. Ask before any external or public action. Private things stay private.')} -->
-`
+  return DEFAULT_SOUL
 }
 
 async function readSoulRecord(): Promise<SoulRecord> {
