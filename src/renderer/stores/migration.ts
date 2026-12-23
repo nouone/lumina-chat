@@ -23,14 +23,8 @@ import oldStore from 'store'
 import { v5 as uuidv5 } from 'uuid'
 import { sessionRepository } from '@/app/renderer-application'
 import {
-  artifactSessionCN,
-  artifactSessionEN,
   defaultSessionsForCN,
   defaultSessionsForEN,
-  imageCreatorSessionForCN,
-  imageCreatorSessionForEN,
-  mermaidSessionCN,
-  mermaidSessionEN,
 } from '@/packages/initial_data'
 import platform from '@/platform'
 import type { Storage } from '@/platform/interfaces'
@@ -290,21 +284,8 @@ async function migrate_0_to_1(dataStore: MigrateStore) {
   }
 }
 
-async function migrate_1_to_2(dataStore: MigrateStore) {
-  const sessions = await dataStore.getData<Session[]>(StorageKey.ChatSessions, [])
-  const lang = await platform.getLocale()
-  if (lang.startsWith('zh')) {
-    if (sessions.find((session) => session.id === imageCreatorSessionForCN.id)) {
-      return
-    }
-    await dataStore.setData(StorageKey.ChatSessions, [...sessions, imageCreatorSessionForCN])
-  } else {
-    if (sessions.find((session) => session.id === imageCreatorSessionForEN.id)) {
-      return
-    }
-    await dataStore.setData(StorageKey.ChatSessions, [...sessions, imageCreatorSessionForEN])
-  }
-}
+// Used to add the Chatbox image-creator demo chat; Lumina starts with its own welcome chat.
+async function migrate_1_to_2(_dataStore: MigrateStore) {}
 
 async function migrate_2_to_3(dataStore: MigrateStore) {
   // The Electron app originally stored image base64 data in IndexedDB; now it uses local file storage
@@ -325,15 +306,8 @@ async function migrate_2_to_3(dataStore: MigrateStore) {
   }
 }
 
-async function migrate_3_to_4(dataStore: MigrateStore) {
-  const sessions = await dataStore.getData<Session[]>(StorageKey.ChatSessions, [])
-  const lang = await platform.getLocale()
-  const targetSession = lang.startsWith('zh') ? artifactSessionCN : artifactSessionEN
-  if (sessions.find((session) => session.id === targetSession.id)) {
-    return
-  }
-  await dataStore.setData(StorageKey.ChatSessions, [...sessions, targetSession])
-}
+// Used to add the Chatbox artifact demo chat (Snake Game); no longer added.
+async function migrate_3_to_4(_dataStore: MigrateStore) {}
 
 // Already migrated to storage migration
 async function migrate_4_to_5(dataStore: MigrateStore): Promise<boolean> {
@@ -355,15 +329,8 @@ async function migrate_4_to_5(dataStore: MigrateStore): Promise<boolean> {
   return true
 }
 
-async function migrate_5_to_6(dataStore: MigrateStore) {
-  const sessions = await dataStore.getData<Session[]>(StorageKey.ChatSessions, [])
-  const lang = await platform.getLocale()
-  const targetSession = lang.startsWith('zh') ? mermaidSessionCN : mermaidSessionEN
-  if (sessions.find((session) => session.id === targetSession.id)) {
-    return
-  }
-  await dataStore.setData(StorageKey.ChatSessions, [...sessions, targetSession])
-}
+// Used to add the Chatbox Mermaid demo chat (ChartWhiz); no longer added.
+async function migrate_5_to_6(_dataStore: MigrateStore) {}
 
 // For mobile: migrate from store to sqlite
 // Solve the capacity limits
