@@ -1,19 +1,19 @@
-import type { SessionMode } from '@chatbox/core/session/mode-policy'
 import { type Dispatch, type SetStateAction, useEffect, useState } from 'react'
 
+/**
+ * A finished reply folds its working steps (searches, page reads, narration) behind one
+ * "Worked for …" row, in every mode, so the answer stands apart from the work.
+ */
 export function useProcessTimelineCollapse(
-  sessionMode: SessionMode | undefined,
   generating: boolean | undefined
 ): [boolean, Dispatch<SetStateAction<boolean>>] {
-  const [collapsed, setCollapsed] = useState(sessionMode === 'work')
+  const [collapsed, setCollapsed] = useState(true)
 
   // The summary is hidden during generation. Reset it at the start of each run
-  // so it first appears collapsed when the Work Mode reply completes.
+  // so it first appears collapsed when the reply completes.
   useEffect(() => {
-    if (sessionMode === 'work' && generating) {
-      setCollapsed(true)
-    }
-  }, [generating, sessionMode])
+    if (generating) setCollapsed(true)
+  }, [generating])
 
   return [collapsed, setCollapsed]
 }

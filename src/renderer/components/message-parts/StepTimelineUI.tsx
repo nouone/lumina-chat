@@ -65,11 +65,11 @@ type CopyReasoningHandler = (content: string) => (e: React.MouseEvent<HTMLButton
 type RenderStepText = (part: MessageTextPart, index: number) => ReactNode
 
 // What the assistant said between steps. It is the narration the activity rows sit
-// between, so it reads as body text rather than as another step in a list.
+// between. It is set smaller and dimmer than the answer so the two never blur together.
 const TimelineTextStep: FC<{ children: ReactNode }> = ({ children }) => (
   <Box
-    className="text-sm break-words [overflow-wrap:anywhere] [&_p]:!my-0 [&>*:first-child]:!mt-0 [&>*:last-child]:!mb-0"
-    style={{ minWidth: 0, lineHeight: 1.65, color: 'var(--chatbox-tint-primary)' }}
+    className="text-[13px] break-words [overflow-wrap:anywhere] [&_p]:!my-0 [&>*:first-child]:!mt-0 [&>*:last-child]:!mb-0"
+    style={{ minWidth: 0, lineHeight: 1.6, color: 'var(--chatbox-tint-secondary)' }}
   >
     {children}
   </Box>
