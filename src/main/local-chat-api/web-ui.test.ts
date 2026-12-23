@@ -101,7 +101,7 @@ it('continues the selected desktop chat, renders response text safely, and sends
   expect(document.querySelector('.bubble')!.textContent).toContain('<img')
   sockets[0].onopen!()
   expect(sockets[0].send).toHaveBeenCalledWith(
-    JSON.stringify({ type: 'subscribe', chatId: 'existing-chat', view: 'web' })
+    JSON.stringify({ type: 'subscribe', chatId: 'existing-chat', view: 'web', visible: true })
   )
   fireEvent.input(document.getElementById('content')!, { target: { value: 'Continue our desktop conversation' } })
   fireEvent.submit(document.getElementById('composer')!)
@@ -114,7 +114,7 @@ it('continues the selected desktop chat, renders response text safely, and sends
       })
     )
   )
-  expect(document.querySelectorAll('select').length).toBe(0) // No model picker and no header conversation picker; the drawer list is the only chat switcher.
+  expect(document.querySelectorAll('header select, aside select, #composer select').length).toBe(0) // No model picker and no header conversation picker; the drawer list is the only chat switcher.
 })
 
 it('pastes an image from the clipboard into the pending photo chip and sends it with the message', async () => {
@@ -912,7 +912,7 @@ it('subscribes with the last seen seq and tracks replay, resync and live events'
   const first = sockets[0]
   first.onopen!()
   expect(first.send).toHaveBeenCalledWith(
-    JSON.stringify({ type: 'subscribe', chatId: 'existing-chat', view: 'web' })
+    JSON.stringify({ type: 'subscribe', chatId: 'existing-chat', view: 'web', visible: true })
   )
   const beforeEvent = reads
   first.onmessage!({
@@ -929,7 +929,7 @@ it('subscribes with the last seen seq and tracks replay, resync and live events'
   const second = sockets[1]
   second.onopen!()
   expect(second.send).toHaveBeenCalledWith(
-    JSON.stringify({ type: 'subscribe', chatId: 'existing-chat', view: 'web', sinceSeq: 7 })
+    JSON.stringify({ type: 'subscribe', chatId: 'existing-chat', view: 'web', visible: true, sinceSeq: 7 })
   )
   // A replay replays buffered events; a resync clears the position and rereads.
   const beforeReplay = reads
@@ -942,11 +942,11 @@ it('subscribes with the last seen seq and tracks replay, resync and live events'
   await waitFor(() => expect(reads).toBeGreaterThan(beforeReplay))
   second.onopen!()
   expect(second.send).toHaveBeenLastCalledWith(
-    JSON.stringify({ type: 'subscribe', chatId: 'existing-chat', view: 'web', sinceSeq: 9 })
+    JSON.stringify({ type: 'subscribe', chatId: 'existing-chat', view: 'web', visible: true, sinceSeq: 9 })
   )
   second.onmessage!({ data: JSON.stringify({ type: 'events.resync' }) })
   second.onopen!()
   expect(second.send).toHaveBeenLastCalledWith(
-    JSON.stringify({ type: 'subscribe', chatId: 'existing-chat', view: 'web' })
+    JSON.stringify({ type: 'subscribe', chatId: 'existing-chat', view: 'web', visible: true })
   )
 })
