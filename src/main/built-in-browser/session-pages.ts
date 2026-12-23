@@ -39,6 +39,8 @@ export class SessionPages {
   private nextTab = 1
   /** Latest tab opened for the model. */
   private ownTab: string | undefined
+  /** Tabs the model opened; they close when its run ends. */
+  private readonly modelTabs = new Set<string>()
   /** Tab the panel shows, if the user is looking at one. */
   private shownTab: string | undefined
 
@@ -91,8 +93,9 @@ export class SessionPages {
     return id
   }
 
+  /** A finished run closes the tabs the model opened and any tab it scripted. */
   endRun(runId: string): void {
-    for (const [id, tab] of this.tabs) if (tab.ownsRunTab(runId)) this.closeTab(id)
+    for (const [id, tab] of this.tabs) if (this.modelTabs.has(id) || tab.ownsRunTab(runId)) this.closeTab(id)
   }
 
   closeTab(id: string): void {
@@ -100,6 +103,7 @@ export class SessionPages {
     if (!controller) return
     controller.dispose()
     this.tabs.delete(id)
+    this.modelTabs.delete(id)
     if (this.ownTab === id) this.ownTab = undefined
     if (this.shownTab === id) this.shownTab = undefined
     this.push()
@@ -226,6 +230,7 @@ export class SessionPages {
   private openOwnTab(): string {
     const tab = this.openTab()
     this.ownTab = tab
+    this.modelTabs.add(tab)
     return tab
   }
 
