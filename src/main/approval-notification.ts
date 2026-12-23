@@ -46,6 +46,8 @@ export interface ApprovalNotifierDeps {
   show(options: { title: string; body: string; onClick(): void }): void
   openTarget(target: { sessionId: string; requestId?: string }): void
   now?(): number
+  /** Phone push for the same notice; sent whether or not the desktop window is focused. */
+  push?(notice: { sessionId: string; title: string; body: string; tag: string }): void
 }
 
 export function createApprovalNotifier(deps: ApprovalNotifierDeps) {
@@ -56,6 +58,7 @@ export function createApprovalNotifier(deps: ApprovalNotifierDeps) {
   /** sessionId -> when an approval notice last went out for it. */
   const approvalNotifiedAt = new Map<string, number>()
   const showRun = (event: BasicChatRunMirrorEvent, title: string, body: string, chatName?: string) => {
+    deps.push?.({ sessionId: event.sessionId, title: chatName ? `${chatName} — ${title}` : title, body, tag: event.sessionId })
     if (!deps.isSupported() || deps.isWindowPresentAndFocused()) return
     deps.show({
       title: chatName ? `${chatName} — ${title}` : `Lumina Chat — ${title}`,
@@ -106,6 +109,12 @@ export function createApprovalNotifier(deps: ApprovalNotifierDeps) {
       if (notified.has(request.requestId)) return
       notified.add(request.requestId)
       approvalNotifiedAt.set(request.sessionId, now())
+      deps.push?.({
+        sessionId: request.sessionId,
+        title: 'Approval required',
+        body: pendingApprovalSummary(request),
+        tag: request.sessionId,
+      })
       if (notified.size > 512) {
         const oldest = notified.values().next().value
         if (oldest !== undefined) notified.delete(oldest)

@@ -179,3 +179,27 @@ describe('run notifications', () => {
     }
   })
 })
+
+describe('phone push from the notifier', () => {
+  it('pushes approvals and run notices even while the desktop window is focused', async () => {
+    let clock = 0
+    const push = vi.fn()
+    const show = vi.fn()
+    const notifier = createApprovalNotifier({
+      isSupported: () => true,
+      isWindowPresentAndFocused: () => true,
+      show,
+      openTarget: vi.fn(),
+      now: () => clock,
+      push,
+    })
+    notifier.notify({ sessionId: 'session-1', request: request() })
+    notifier.notifyRun({ sessionId: 's1', userMessageId: 'u', replyId: 'r', status: 'running' })
+    clock += 30_000
+    notifier.notifyRun({ sessionId: 's1', userMessageId: 'u', replyId: 'r', status: 'completed' }, async () => 'Trip plan')
+    await new Promise((resolve) => setTimeout(resolve, 0))
+    expect(show).not.toHaveBeenCalled()
+    expect(push.mock.calls.map((c) => c[0].title)).toEqual(['Approval required', 'Trip plan — Finished'])
+    expect(push.mock.calls[0][0].body).toBe('git commit -m x')
+  })
+})

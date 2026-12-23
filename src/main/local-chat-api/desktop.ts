@@ -9,6 +9,17 @@ import type { BasicChatQueueState } from '../../shared/basic-chat-runs'
 import { getMainBasicChatEventHub } from '../basic-chat-event-hub'
 import { getMainBasicChatGateway, type BasicChatRunGateway } from '../basic-chat-run-gateway'
 import { startLocalChatApi } from './server'
+import { createWebPush, type WebPush } from './web-push'
+
+let localChatPush: WebPush | undefined
+/** Phone push (Web Push): VAPID keys and subscriptions live in the profile folder. */
+export function getLocalChatPush(): WebPush {
+  localChatPush ??= createWebPush({
+    file: path.join(app.getPath('userData'), 'web-push.json'),
+    log: (message) => log.info(message),
+  })
+  return localChatPush
+}
 import { createLocalApiManager } from './manager'
 
 const errorMessage = (error: unknown) => (error instanceof Error ? error.message : String(error))
@@ -192,6 +203,7 @@ export function registerLocalChatApi(getWindow: () => BrowserWindow | null) {
         publicOrigin,
         lanAddress,
         events: getMainBasicChatEventHub(),
+        push: getLocalChatPush(),
         // Streaming voice (the web page's dumb-pipe mode): configured via
         // WAO_ASR_STREAM='{"binPath":"...exe","modelDir":"..."}' in the
         // launch environment (C:\ProgramData\wao-launch.cmd on this host).

@@ -12,7 +12,7 @@ import './profile'
 
 // Migrate legacy databases before Chromium can remove the old databases directory.
 import './legacy-database-migration'
-import { registerLocalChatApi } from './local-chat-api/desktop'
+import { getLocalChatPush, registerLocalChatApi } from './local-chat-api/desktop'
 import { registerFileTransferIpc } from './file-transfer-ipc'
 
 /* eslint global-require: off, no-console: off, promise/always-return: off */
@@ -1575,6 +1575,9 @@ const approvalNotifier = createApprovalNotifier({
       onClick()
     })
     notification.show()
+  },
+  push: (notice) => {
+    void getLocalChatPush().send(notice)
   },
   openTarget: ({ sessionId, requestId }) => {
     void restoreFromTray().then(() => {

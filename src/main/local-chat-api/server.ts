@@ -15,6 +15,26 @@ import { EnergyEndpointer, SAMPLE_RATE } from './asr-endpoint'
 import { SherpaEngine } from './asr-sherpa'
 import { VOICE_WORKLET_CODE } from './voice-worklet'
 import type { BasicChatEventHub, BasicChatHubEvent } from '../basic-chat-event-hub'
+import { parseSubscription, type WebPush } from './web-push'
+
+/** Service worker for phone notifications: shows each push, and a tap opens that chat. */
+const PUSH_SERVICE_WORKER = `self.addEventListener('install',function(){self.skipWaiting()});
+self.addEventListener('activate',function(e){e.waitUntil(self.clients.claim())});
+self.addEventListener('push',function(e){var d={};try{d=e.data?e.data.json():{}}catch(x){}
+e.waitUntil(self.registration.showNotification(d.title||'Lumina Chat',{body:d.body||'',tag:d.tag||undefined,data:{chat:d.sessionId||''}}))});
+self.addEventListener('notificationclick',function(e){e.notification.close();var chat=(e.notification.data&&e.notification.data.chat)||'';
+e.waitUntil(self.clients.matchAll({type:'window',includeUncontrolled:true}).then(function(list){
+for(var i=0;i<list.length;i++){list[i].postMessage({type:'open-chat',chat:chat});return list[i].focus()}
+return self.clients.openWindow('/#chat='+encodeURIComponent(chat))}))});`
+const WEB_MANIFEST = JSON.stringify({
+  name: 'Lumina Chat',
+  short_name: 'Lumina',
+  start_url: '/',
+  scope: '/',
+  display: 'standalone',
+  background_color: '#111111',
+  theme_color: '#111111',
+})
 
 class RequestError extends Error {
   constructor(
@@ -61,6 +81,8 @@ export async function startLocalChatApi(options: {
   voiceStream?: { binPath: string; modelDir: string; port?: number } | null
   /** Replayable run-event hub (Slice 7j); when present, snapshots refresh from events. */
   events?: BasicChatEventHub
+  /** Phone push: subscribe routes, and the push stays quiet while a visible page shows that chat. */
+  push?: WebPush
 }) {
   if (options.token.length < 32) throw new Error('The API token must have at least 32 characters.')
   let currentToken = options.token
@@ -139,7 +161,7 @@ export async function startLocalChatApi(options: {
             // and was rejected with a bare SecurityError (field #21:
             // "mic fail [worklet]: SecurityError | ctx=y stream=y").
             // 'self' adds no remote origins; the page has no other scripts.
-            "default-src 'none'; script-src 'self' 'unsafe-inline'; style-src 'unsafe-inline'; connect-src 'self'; media-src 'self' blob:; img-src 'self' data: blob: https:; base-uri 'none'; frame-ancestors 'none'; form-action 'none'",
+            "default-src 'none'; script-src 'self' 'unsafe-inline'; style-src 'unsafe-inline'; connect-src 'self'; manifest-src 'self'; worker-src 'self'; media-src 'self' blob:; img-src 'self' data: blob: https:; base-uri 'none'; frame-ancestors 'none'; form-action 'none'",
         })
         res.end(LOCAL_CHAT_WEB_UI)
         return
@@ -154,6 +176,21 @@ export async function startLocalChatApi(options: {
             "default-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'none'",
         })
         res.end(VOICE_WORKLET_CODE)
+        return
+      }
+      if (req.method === 'GET' && url.pathname === '/sw.js') {
+        res.writeHead(200, {
+          'Content-Type': 'text/javascript; charset=utf-8',
+          'Cache-Control': 'no-cache',
+          'Service-Worker-Allowed': '/',
+          'X-Content-Type-Options': 'nosniff',
+        })
+        res.end(PUSH_SERVICE_WORKER)
+        return
+      }
+      if (req.method === 'GET' && url.pathname === '/manifest.webmanifest') {
+        res.writeHead(200, { 'Content-Type': 'application/manifest+json', 'Cache-Control': 'no-cache' })
+        res.end(WEB_MANIFEST)
         return
       }
       if (req.method === 'POST' && url.pathname === '/api/pair') {
@@ -187,6 +224,25 @@ export async function startLocalChatApi(options: {
         const remembered = body?.remember === true
         res.setHeader('Set-Cookie', browserCookie(pairing.issue(remembered), remembered, secureCookie(req)))
         reply(res, 200, { paired: true })
+        return
+      }
+      if (url.pathname === '/api/push/key' && req.method === 'GET') {
+        if (!options.push) return reply(res, 404, { error: 'Push is unavailable' })
+        reply(res, 200, { publicKey: options.push.publicKey() })
+        return
+      }
+      if ((url.pathname === '/api/push/subscribe' || url.pathname === '/api/push/unsubscribe') && req.method === 'POST') {
+        if (!options.push) return reply(res, 404, { error: 'Push is unavailable' })
+        const body = await readJson(req, 8192)
+        if (url.pathname === '/api/push/unsubscribe') {
+          if (typeof body?.endpoint === 'string') options.push.unsubscribe(body.endpoint)
+          reply(res, 200, { subscribed: false })
+          return
+        }
+        const subscription = parseSubscription(body)
+        if (!subscription) return reply(res, 400, { error: 'Invalid push subscription' })
+        options.push.subscribe(subscription)
+        reply(res, 200, { subscribed: true })
         return
       }
       let call: LocalChatCall
@@ -467,6 +523,11 @@ export async function startLocalChatApi(options: {
   })
   server.requestTimeout = 15000
   server.headersTimeout = 10000
+  /** Open event sockets and the chat each shows, so a push skips a chat you are looking at. */
+  const watchers = new Set<{ chatId: string | undefined; visible: boolean; ws: WebSocket }>()
+  options.push?.setWatching((sessionId) =>
+    [...watchers].some((w) => w.chatId === sessionId && w.visible && w.ws.readyState === WebSocket.OPEN)
+  )
   const sockets = new WebSocketServer({ noServer: true, maxPayload: 4096, handleProtocols: () => 'wao-api' })
   // Streaming voice session: the page ships raw Int16 PCM; the endpointer
   // segments by energy (calibrated per connection), SherpaEngine transcribes
@@ -562,6 +623,9 @@ export async function startLocalChatApi(options: {
   sockets.on('connection', (ws: WebSocket, _req: IncomingMessage, client: LocalApiClient) => {
     let chatId: string | undefined
     let browserView = false
+    const watcher = { chatId: undefined as string | undefined, visible: true, ws }
+    watchers.add(watcher)
+    ws.on('close', () => watchers.delete(watcher))
     let busy = false
     let previous = ''
     // Liveness: unanswered pings mean the peer is gone (mobile NAT drops idle
@@ -584,6 +648,10 @@ export async function startLocalChatApi(options: {
     ws.on('message', (data) => {
       try {
         const message = JSON.parse(data.toString())
+        if (message.type === 'visibility' && typeof message.visible === 'boolean') {
+          watcher.visible = message.visible
+          return
+        }
         if (message.type !== 'subscribe' || typeof message.chatId !== 'string' || message.chatId.length > 200)
           throw new Error()
         const id: string = message.chatId
@@ -591,6 +659,8 @@ export async function startLocalChatApi(options: {
         if (sinceSeq !== undefined && (typeof sinceSeq !== 'number' || !Number.isInteger(sinceSeq) || sinceSeq < 0))
           throw new Error()
         chatId = id
+        watcher.chatId = id
+        watcher.visible = message.visible !== false
         browserView = message.view === 'web'
         previous = ''
         eventsRefresh = true
