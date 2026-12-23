@@ -46,11 +46,40 @@ export async function repairToolCallJsonInput(
   return null
 }
 
+/**
+ * Some models address tools as `namespace.tool` or `tool.action` (e.g. `functions.web_search`,
+ * `web_search.web_search`, `scheduled_tasks.create`). Map such a name back to a real tool; when
+ * the real tool is the first segment, the rest is passed as its `action` if the call has none.
+ */
+export function resolveDottedToolName(name: string, toolNames: string[]): { name: string; action?: string } | undefined {
+  if (toolNames.includes(name) || !name.includes('.')) return undefined
+  const parts = name.split('.').filter(Boolean)
+  const last = parts[parts.length - 1]
+  if (last && toolNames.includes(last)) return { name: last }
+  const first = parts[0]
+  if (first && toolNames.includes(first) && parts.length === 2) return { name: first, action: parts[1] }
+  return undefined
+}
+
 export const repairToolCallJson: ToolCallRepairFunction<ToolSet> = async ({ toolCall, tools }) => {
-  const tool = tools[toolCall.toolName]
-  if (!tool) return null
-  const repaired = await repairToolCallJsonInput(toolCall)
-  if (!repaired || repaired.input === toolCall.input) return null
+  let call = toolCall
+  if (!tools[call.toolName]) {
+    const resolved = resolveDottedToolName(call.toolName, Object.keys(tools))
+    if (!resolved) return null
+    let input = call.input
+    if (resolved.action) {
+      const parsed = (await repairToolCallJsonInput(call))?.input ?? call.input
+      try {
+        const value = JSON.parse(parsed || '{}')
+        if (isJsonObject(value) && value.action === undefined) input = JSON.stringify({ ...value, action: resolved.action })
+      } catch {
+        // leave the input as sent; the SDK validates it again
+      }
+    }
+    call = { ...call, toolName: resolved.name, input }
+  }
+  const repaired = await repairToolCallJsonInput(call)
+  if (repaired && repaired.input !== call.input) return repaired
   // The SDK validates this candidate again before execution, including after JSON syntax repair.
-  return repaired
+  return call === toolCall ? null : call
 }
