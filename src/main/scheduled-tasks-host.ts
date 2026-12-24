@@ -4,11 +4,17 @@ import { app, ipcMain, type BrowserWindow } from 'electron'
 import log from 'electron-log/main'
 import type { LocalChatResult } from '@shared/local-chat-api'
 import { SCHEDULED_TASK_CHANNELS, ScheduledTaskInputSchema } from '@shared/scheduled-tasks'
-import type { BasicChatRunMirrorEvent } from '@shared/basic-chat-runs'
+import type { BasicChatRunMirrorEvent, BasicChatAuxiliaryResult, BasicChatSession } from '@shared/basic-chat-runs'
+import { getMessageText } from '@shared/utils/message'
 import { getMainBasicChatEventHub } from './basic-chat-event-hub'
 import { getMainBasicChatGateway } from './basic-chat-run-gateway'
 import { dispatchLocalChat } from './local-chat-api/desktop'
 import { createTaskScheduler, type TaskScheduler } from './scheduled-tasks'
+import { learnFromRun, statsFromReply } from './scheduled-task-learning'
+import { desktopSettings } from './store-node'
+
+/** Task chats are filed in this project so they stay out of the main list. */
+const TASKS_PROJECT = 'Scheduled tasks'
 
 const client = { id: 'scheduler' }
 let scheduler: TaskScheduler | undefined
@@ -36,7 +42,9 @@ export function startScheduledTasks(getWindow: () => BrowserWindow | null): Task
         {
           action: 'create',
           background: true,
-          name: task.name,
+          // Learning runs get a chat each, so the date tells them apart.
+          name: task.learning ? `${task.name} · ${new Date().toLocaleDateString(undefined, { month: 'short', day: 'numeric' })}` : task.name,
+          folderName: TASKS_PROJECT,
           ...(task.copilotId ? { copilotId: task.copilotId } : {}),
           ...(task.provider && task.modelId ? { provider: task.provider, modelId: task.modelId } : {}),
         },
@@ -55,6 +63,30 @@ export function startScheduledTasks(getWindow: () => BrowserWindow | null): Task
     },
     async cancel(chatId) {
       await getMainBasicChatGateway()?.cancelSession(chatId)
+    },
+    async onRunFinished(task, chatId, status) {
+      const gateway = getMainBasicChatGateway()
+      if (!gateway) return
+      const session = (await gateway.read(chatId)) as BasicChatSession | undefined
+      const run = session?.runs.at(-1)
+      if (!session || !run) return
+      const executor = session.selection
+      const judgeSettings = desktopSettings.readForOperation().settings.executorJudge
+      const judge =
+        judgeSettings?.judgeProvider && judgeSettings.judgeModelId
+          ? { provider: judgeSettings.judgeProvider, modelId: judgeSettings.judgeModelId }
+          : executor
+      await learnFromRun(task, statsFromReply(run.reply, status), getMessageText(run.reply), async (role, system, user) => {
+        const result = (await gateway.auxiliary({
+          purpose: 'summary',
+          selection: role === 'judge' ? judge : executor,
+          messages: [
+            { role: 'system', content: system },
+            { role: 'user', content: user },
+          ],
+        })) as BasicChatAuxiliaryResult
+        return result.text
+      })
     },
     onChange(list) {
       const window = getWindow()
@@ -83,6 +115,11 @@ export function startScheduledTasks(getWindow: () => BrowserWindow | null): Task
   ipcMain.handle(SCHEDULED_TASK_CHANNELS.remove, (event, id: unknown) => {
     fromWindow(event)
     return typeof id === 'string' && tasks.remove(id)
+  })
+  ipcMain.handle(SCHEDULED_TASK_CHANNELS.clearNotes, (event, id: unknown) => {
+    fromWindow(event)
+    if (typeof id !== 'string') throw new Error('Task id required')
+    return tasks.clearNotes(id)
   })
   ipcMain.handle(SCHEDULED_TASK_CHANNELS.runNow, (event, id: unknown) => {
     fromWindow(event)

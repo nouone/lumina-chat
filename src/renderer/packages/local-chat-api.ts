@@ -148,6 +148,12 @@ export async function handleLocalChatCall(call: LocalChatCall): Promise<LocalCha
           return { status: 404, body: { error: 'Project not found' } }
         await sessions.updateSessionHeader(session.id, { folderId: call.folderId })
       }
+      if (call.folderName && !call.folderId) {
+        const { createSessionFolder } = await import('@/stores/session')
+        const existing = (await sessions.listSessionFolders()).find((folder) => folder.name === call.folderName)
+        const folder = existing ?? (await createSessionFolder(call.folderName))
+        if (folder) await sessions.updateSessionHeader(session.id, { folderId: folder.id })
+      }
       if (call.webSearch) {
         // The same switch the desktop Web-browsing toggle writes; the map is
         // persisted, so the chat keeps web search across restarts, and the

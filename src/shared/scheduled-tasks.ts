@@ -23,6 +23,8 @@ export const ScheduledTaskInputSchema = z.object({
   provider: z.string().max(256).optional(),
   modelId: z.string().max(512).optional(),
   enabled: z.boolean().optional(),
+  /** Self-learning: each run starts fresh in its own chat, reads the task notes, and a Judge-checked reflection keeps them sharp. */
+  learning: z.boolean().optional(),
 })
 export type ScheduledTaskInput = z.infer<typeof ScheduledTaskInputSchema>
 
@@ -36,7 +38,32 @@ export interface ScheduledTask extends ScheduledTaskInput {
   lastRunAt?: number
   lastOutcome?: ScheduledTaskOutcome
   lastError?: string
+  /** Self-learning state (only when `learning` is on). */
+  notes?: TaskNote[]
+  /** The finished runs counted so far, for the first-runs trigger. */
+  runCount?: number
+  lastStats?: TaskRunStats
+  /** The last run's answer, trimmed: the handoff the next run reads instead of the chat history. */
+  lastResult?: string
+  /** Newest first, short lines such as "kept: put today's date in queries (−18 steps)". */
+  learningLog?: string[]
 }
+
+/** One learned note. A `trial` note is kept only if the next run's Judge check says it helped. */
+export interface TaskNote {
+  text: string
+  status: 'trial' | 'kept'
+  addedAt: number
+}
+
+export interface TaskRunStats {
+  ok: boolean
+  steps: number
+  errors: number
+  durationMs: number
+}
+
+export const TASK_NOTES_MAX = 10
 
 /** Running time a scheduled run may use (approval waits excluded). */
 export const SCHEDULED_RUN_MAX_MS = 30 * 60_000
@@ -87,5 +114,6 @@ export const SCHEDULED_TASK_CHANNELS = {
   save: 'scheduled-tasks:save',
   remove: 'scheduled-tasks:remove',
   runNow: 'scheduled-tasks:run-now',
+  clearNotes: 'scheduled-tasks:clear-notes',
   changed: 'scheduled-tasks:changed',
 } as const

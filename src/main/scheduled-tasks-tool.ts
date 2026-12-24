@@ -21,6 +21,7 @@ interface ToolInput {
   name?: string
   prompt?: string
   assistant?: string
+  learning?: boolean
   schedule?: { kind: 'once' | 'every' | 'daily'; at?: string; in_minutes?: number; minutes?: number; time?: string; days?: string[] }
 }
 
@@ -47,6 +48,7 @@ function summary(task: ScheduledTask) {
     lastRun: task.lastRunAt ? `${new Date(task.lastRunAt).toLocaleString()} (${task.lastOutcome})` : null,
     ...(task.lastError ? { lastError: task.lastError } : {}),
     prompt: task.prompt,
+    ...(task.learning ? { learning: true, notes: (task.notes ?? []).map((n) => n.text) } : {}),
   }
 }
 
@@ -84,6 +86,7 @@ export function createScheduledTasksToolSet(
         name: { type: 'string', description: 'create/update: short task name.' },
         prompt: { type: 'string', description: 'create/update: the complete self-contained instruction to run.' },
         assistant: { type: 'string', description: 'create/update: saved Assistant name (optional).' },
+        learning: { type: 'boolean', description: 'create/update: self-learning on or off (optional; off by default).' },
         schedule: {
           type: 'object',
           properties: {
@@ -114,6 +117,7 @@ export function createScheduledTasksToolSet(
               prompt: input.prompt,
               schedule: toSchedule(input.schedule, now()),
               ...(input.assistant ? { copilotId: await resolveAssistant(input.assistant) } : {}),
+              ...(input.learning !== undefined ? { learning: input.learning } : {}),
             }
             return { created: summary(scheduler.save(task)) }
           }
@@ -127,6 +131,7 @@ export function createScheduledTasksToolSet(
               provider: current.provider,
               modelId: current.modelId,
               enabled: current.enabled,
+              learning: input.learning ?? current.learning,
             }
             return { updated: summary(scheduler.save(task, current.id)) }
           }

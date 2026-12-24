@@ -14,6 +14,7 @@ import {
   ScheduledTaskInputSchema,
   type ScheduledTaskOutcome,
 } from '@shared/scheduled-tasks'
+import { buildRunPrompt } from './scheduled-task-learning'
 
 export interface TaskSchedulerDeps {
   file: string
@@ -24,6 +25,8 @@ export interface TaskSchedulerDeps {
   send(chatId: string, prompt: string): Promise<void>
   cancel(chatId: string): Promise<void>
   onChange?(tasks: ScheduledTask[]): void
+  /** A learning task's run ended: learn from it (updates the task in place; the scheduler saves). */
+  onRunFinished?(task: ScheduledTask, chatId: string, status: string): Promise<void>
   log?(message: string): void
 }
 
@@ -55,6 +58,8 @@ export function createTaskScheduler(deps: TaskSchedulerDeps) {
   /** chatId -> run state, fed by run events. */
   const runs = new Map<string, RunState>()
   const firing = new Set<string>()
+  /** chatId -> task id, for runs whose end feeds self-learning. */
+  const learningRuns = new Map<string, string>()
   let timer: ReturnType<typeof setInterval> | undefined
 
   const plan = (task: ScheduledTask, after: number) => {
@@ -78,9 +83,11 @@ export function createTaskScheduler(deps: TaskSchedulerDeps) {
         record(task, 'skipped-busy')
         return
       }
-      if (!task.chatId || !(await deps.chatExists(task.chatId))) task.chatId = await deps.createChat(task)
+      // Learning runs start fresh in a chat of their own; the notes carry what matters forward.
+      if (task.learning || !task.chatId || !(await deps.chatExists(task.chatId))) task.chatId = await deps.createChat(task)
       runs.set(task.chatId, { active: true, usedMs: 0 })
-      await deps.send(task.chatId, task.prompt)
+      if (task.learning) learningRuns.set(task.chatId, task.id)
+      await deps.send(task.chatId, buildRunPrompt(task))
       record(task, outcome)
     } catch (error) {
       if (task.chatId) runs.delete(task.chatId)
@@ -130,6 +137,27 @@ export function createTaskScheduler(deps: TaskSchedulerDeps) {
       if (run.runningSince !== undefined) run.usedMs += at - run.runningSince
       run.runningSince = event.status === 'running' ? at : undefined
       run.active = event.status === 'running' || event.status === 'waiting'
+      const taskId = learningRuns.get(event.sessionId)
+      const task = taskId ? tasks.find((t) => t.id === taskId) : undefined
+      if (!run.active && task && deps.onRunFinished) {
+        learningRuns.delete(event.sessionId)
+        void deps
+          .onRunFinished(task, event.sessionId, event.status)
+          .then(save)
+          .catch((error) => deps.log?.(`[scheduled] learning failed for ${task.name}: ${String(error)}`))
+      }
+    },
+    /** Forget what a task has learned. */
+    clearNotes(id: string): ScheduledTask {
+      const task = tasks.find((t) => t.id === id)
+      if (!task) throw new Error(`No scheduled task ${id}`)
+      task.notes = []
+      task.lastResult = undefined
+      task.lastStats = undefined
+      task.runCount = 0
+      task.learningLog = []
+      save()
+      return { ...task }
     },
     save(input: ScheduledTaskInput, id?: string): ScheduledTask {
       const parsed = ScheduledTaskInputSchema.parse(input)

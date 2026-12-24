@@ -51,6 +51,8 @@ export type LocalChatCall = {
   /** New-chat create call: files the chat under this project (folder). The
    * page's picker sends it; an unknown id is rejected, not ignored. */
   folderId?: string
+  /** New-chat create call from the scheduler: file the chat under the project with this name, making it if missing. */
+  folderName?: string
   /** New-chat create call: the chat model, one of the `models` call's items. Unknown pairs are rejected. */
   provider?: string
   modelId?: string

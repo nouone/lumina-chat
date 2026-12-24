@@ -25,6 +25,7 @@ type Draft = {
   days: string[]
   copilotId: string | null
   enabled: boolean
+  learning: boolean
 }
 
 const localInput = (ms: number) => {
@@ -42,6 +43,7 @@ const emptyDraft = (): Draft => ({
   days: [],
   copilotId: null,
   enabled: true,
+  learning: false,
 })
 
 function toDraft(task: ScheduledTask): Draft {
@@ -59,6 +61,7 @@ function toDraft(task: ScheduledTask): Draft {
     days: s.kind === 'daily' ? (s.days ?? []).map(String) : [],
     copilotId: task.copilotId ?? null,
     enabled: task.enabled,
+    learning: task.learning === true,
   }
 }
 
@@ -76,6 +79,7 @@ function toInput(draft: Draft, current?: ScheduledTask): ScheduledTaskInput {
     ...(draft.copilotId ? { copilotId: draft.copilotId } : {}),
     ...(current?.provider ? { provider: current.provider, modelId: current.modelId } : {}),
     enabled: draft.enabled,
+    learning: draft.learning,
   }
 }
 
@@ -148,6 +152,35 @@ export function ScheduledTasksSettings() {
                 {task.lastError ? ` · ${task.lastError}` : ''}
               </Text>
             )}
+            {task.learning && (
+              <Stack gap={2} mt={4}>
+                <Text size="xs" fw={600}>
+                  {t('Self-learning')} · {t('{{count}} notes', { count: task.notes?.length ?? 0 })}
+                </Text>
+                {(task.notes ?? []).map((note, index) => (
+                  <Text key={index} size="xs" c="dimmed">
+                    • {note.text}
+                    {note.status === 'trial' ? ` (${t('on trial')})` : ''}
+                  </Text>
+                ))}
+                {task.learningLog?.[0] && (
+                  <Text size="xs" c="dimmed" fs="italic">
+                    {t('Latest')}: {task.learningLog[0]}
+                  </Text>
+                )}
+                {(task.notes?.length || task.lastResult) ? (
+                  <Button
+                    size="compact-xs"
+                    variant="subtle"
+                    color="red"
+                    w="fit-content"
+                    onClick={() => void call(SCHEDULED_TASK_CHANNELS.clearNotes, task.id).then(refresh)}
+                  >
+                    {t('Forget what it learned')}
+                  </Button>
+                ) : null}
+              </Stack>
+            )}
           </Stack>
           <Group gap={4} wrap="nowrap">
             <Switch
@@ -218,6 +251,12 @@ export function ScheduledTasksSettings() {
             value={draft.copilotId}
             data={copilots.map((c) => ({ value: c.id, label: c.name }))}
             onChange={(copilotId) => setDraft({ ...draft, copilotId })}
+          />
+          <Switch
+            label={t('Self-learning')}
+            description={t('Each run starts fresh in its own chat and keeps short notes on what worked. Your Judge model checks every change, and a note stays only if the next run is as good or better with less work.')}
+            checked={draft.learning}
+            onChange={(e) => setDraft({ ...draft, learning: e.currentTarget.checked })}
           />
           <Group justify="flex-end">
             <Button variant="default" onClick={() => setDraft(undefined)}>
