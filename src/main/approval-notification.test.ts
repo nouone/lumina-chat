@@ -40,7 +40,7 @@ describe('approval notification (Slice 7j)', () => {
     expect(show).toHaveBeenCalledOnce()
     expect(show.mock.calls[0][0]).toMatchObject({
       title: 'Lumina Chat — Approval required',
-      body: 'git commit -m x',
+      body: 'Run command: git commit -m x',
     })
     show.mock.calls[0][0].onClick()
     expect(openTarget).toHaveBeenCalledWith({ sessionId: 'session-1', requestId: 'req-1' })
@@ -80,7 +80,7 @@ describe('approval notification (Slice 7j)', () => {
   })
 
   it('summarizes each approval payload kind', () => {
-    expect(pendingApprovalSummary(request())).toBe('git commit -m x')
+    expect(pendingApprovalSummary(request())).toBe('Run command: git commit -m x')
     expect(
       pendingApprovalSummary(
         request({ uiPayload: { type: 'file_mutation_approval', title: 'write note.txt', preview: '', } })
@@ -98,7 +98,35 @@ describe('approval notification (Slice 7j)', () => {
           },
         })
       )
-    ).toBe('Fixture / echo')
+    ).toBe('Fixture / echo: {}')
+    expect(
+      pendingApprovalSummary(
+        request({
+          uiPayload: {
+            type: 'app_action_approval',
+            action: 'scheduled_tasks.save',
+            title: 'Create scheduled task: AI news',
+            preview: 'This prompt will run on its own.\n\nSchedule: {}\n\nSummarize the top AI news',
+          },
+        })
+      )
+    ).toBe('Create scheduled task: AI news — Summarize the top AI news')
+  })
+
+  it('names the chat in the notice when it is known', async () => {
+    const show = vi.fn()
+    const push = vi.fn()
+    const notifier = createApprovalNotifier({
+      isSupported: () => true,
+      isWindowPresentAndFocused: () => false,
+      show,
+      push,
+      openTarget: vi.fn(),
+    })
+    notifier.notify({ sessionId: 'session-1', request: request() }, async () => 'AI news')
+    await vi.waitFor(() => expect(push).toHaveBeenCalled())
+    expect(push.mock.calls[0][0]).toMatchObject({ title: 'AI news — Approval required', body: 'Run command: git commit -m x' })
+    expect(show.mock.calls[0][0].title).toBe('AI news — Approval required')
   })
 })
 

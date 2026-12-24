@@ -352,7 +352,7 @@ export function registerBasicChatRunHandlers(
             // the event hub and (for a new pending request) the desktop notifier.
             (event) => {
               hub.emit(event.sessionId, 'approval', event)
-              approvalNotifier?.notify(event)
+              approvalNotifier?.notify(event, async () => (await storage.readSessionHeader(event.sessionId))?.header.name)
               const owner = getOwner()
               if (owner && !owner.isDestroyed()) owner.send(basicChatApprovalMirror, event)
             },

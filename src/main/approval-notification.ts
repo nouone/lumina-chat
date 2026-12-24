@@ -20,20 +20,26 @@ function formatDuration(ms: number): string {
   return minutes < 60 ? `${minutes}m ${seconds % 60}s` : `${Math.floor(minutes / 60)}h ${minutes % 60}m`
 }
 
+const clip = (text: string, max: number) => (text.length > max ? `${text.slice(0, max - 1)}…` : text)
+
 /** One-line summary of the reviewed action for the notification body. */
 export function pendingApprovalSummary(request: BasicChatApprovalRequest): string {
   const payload = request.uiPayload
   switch (payload.type) {
     case 'user_exec_approval':
-    case 'command_escalation_approval': {
-      const command = payload.command.trim()
-      return command.length > 180 ? `${command.slice(0, 177)}...` : command
-    }
+    case 'command_escalation_approval':
+      return `Run command: ${clip(payload.command.trim(), 160)}`
     case 'file_mutation_approval':
+      return payload.title
     case 'app_action_approval':
+      // Scheduled tasks: say what will run, not only its name.
+      if (payload.action === 'scheduled_tasks.save') {
+        const prompt = payload.preview.split('\n\n').at(-1)?.trim() ?? ''
+        return prompt ? `${payload.title} — ${clip(prompt, 120)}` : payload.title
+      }
       return payload.title
     case 'mcp_tool_approval':
-      return `${payload.serverName} / ${payload.toolName}`
+      return `${payload.serverName} / ${payload.toolName}: ${clip(payload.argsPreview, 120)}`
     default:
       return 'Approval required'
   }
@@ -103,30 +109,30 @@ export function createApprovalNotifier(deps: ApprovalNotifierDeps) {
         void name().then((chat) => showRun(event, 'Failed', 'The run failed. Open the chat to see the error.', chat))
       }
     },
-    notify(event: BasicChatApprovalMirrorEvent): void {
+    notify(event: BasicChatApprovalMirrorEvent, chatName?: () => Promise<string | undefined>): void {
       const request = event.request
       if (request.status !== 'pending') return
       if (notified.has(request.requestId)) return
       notified.add(request.requestId)
       approvalNotifiedAt.set(request.sessionId, now())
-      deps.push?.({
-        sessionId: request.sessionId,
-        title: 'Approval required',
-        body: pendingApprovalSummary(request),
-        tag: request.sessionId,
-      })
+      const send = (chat?: string) => {
+        const title = chat ? `${chat} — Approval required` : 'Approval required'
+        deps.push?.({ sessionId: request.sessionId, title, body: pendingApprovalSummary(request), tag: request.sessionId })
+        if (!deps.isSupported()) return
+        if (deps.isWindowPresentAndFocused()) return
+        const target = { sessionId: request.sessionId, requestId: request.requestId }
+        deps.show({
+          title: chat ? title : 'Lumina Chat — Approval required',
+          body: pendingApprovalSummary(request),
+          onClick: () => deps.openTarget(target),
+        })
+      }
+      if (chatName) void chatName().then(send, () => send())
+      else send()
       if (notified.size > 512) {
         const oldest = notified.values().next().value
         if (oldest !== undefined) notified.delete(oldest)
       }
-      if (!deps.isSupported()) return
-      if (deps.isWindowPresentAndFocused()) return
-      const target = { sessionId: request.sessionId, requestId: request.requestId }
-      deps.show({
-        title: 'Lumina Chat — Approval required',
-        body: pendingApprovalSummary(request),
-        onClick: () => deps.openTarget(target),
-      })
     },
   }
 }
